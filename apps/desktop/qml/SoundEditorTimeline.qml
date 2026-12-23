@@ -1,0 +1,972 @@
+//! Direct-manipulation owner for one adjustment draft. Viewport state,
+//! timeline projection, pointer gestures, and their transient readouts stay
+//! here; persistence and playback lifecycle remain in SoundEditingWorkspace.
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import EchoDesktop
+
+Rectangle {
+    id: timeline
+
+    required property var waveformLevels
+    required property int sourceDurationMillis
+    required property int trimStartMillis
+    required property int trimEndMillis
+    required property int fadeInMillis
+    required property int fadeOutMillis
+    required property int fadeInCurve
+    required property int fadeOutCurve
+    required property int gainCentibels
+    required property int playbackPositionMillis
+    required property bool isPlaying
+    required property var draft
+
+    property real zoomFactor: 1.0
+    property real viewStartMillis: 0.0
+    property bool followPlayhead: true
+    property bool loopSelection: false
+    property bool hasTimeSelection: false
+    property int selectionStartMillis: 0
+    property int selectionEndMillis: 0
+    property string activeGesture: ""
+    property string gestureReadout: ""
+
+    readonly property real maximumZoomFactor: Math.max(1, Math.min(4096, sourceDurationMillis / 1000))
+    readonly property real viewDurationMillis: sourceDurationMillis > 0 ? sourceDurationMillis / Math.max(1, zoomFactor) : 1
+    readonly property real viewEndMillis: Math.min(sourceDurationMillis, viewStartMillis + viewDurationMillis)
+    readonly property real maximumViewStartMillis: Math.max(0, sourceDurationMillis - viewDurationMillis)
+    readonly property int minimumSelectionMillis: Math.min(1000, Math.max(50, Math.round(sourceDurationMillis / 10000)))
+    readonly property real viewStartRatio: sourceDurationMillis > 0 ? viewStartMillis / sourceDurationMillis : 0
+    readonly property real viewEndRatio: sourceDurationMillis > 0 ? viewEndMillis / sourceDurationMillis : 1
+    readonly property int tickIntervalMillis: chooseTickInterval()
+    readonly property int firstTickMillis: tickIntervalMillis > 0 ? Math.ceil(viewStartMillis / tickIntervalMillis) * tickIntervalMillis : 0
+    readonly property int tickCount: tickIntervalMillis > 0 ? Math.ceil(viewDurationMillis / tickIntervalMillis) + 2 : 0
+    readonly property bool showNavigator: zoomFactor > 1 && height >= 250
+
+    signal trimRequested(int startMillis, int endMillis)
+    signal fadeRequested(int fadeInMillis, int fadeOutMillis)
+    signal gainRequested(int gainCentibels)
+    signal seekRequested(int millis)
+    signal playPauseRequested
+    signal editGestureStarted
+    signal editGestureFinished
+    signal undoRequested
+    signal redoRequested
+
+    implicitHeight: 440
+    color: Theme.panelRaised
+    radius: Theme.panelRadius
+    border.color: Theme.border
+    clip: true
+    focus: true
+
+    function clamp(value: real, minimum: real, maximum: real): real {
+        return Math.max(minimum, Math.min(maximum, value));
+    }
+
+    function formatTime(millis: real, detailed: bool): string {
+        const safeMillis = Math.max(0, Math.round(millis));
+        const totalSeconds = Math.floor(safeMillis / 1000);
+        const hours = Math.floor(totalSeconds / 3600);
+        const minutes = Math.floor((totalSeconds % 3600) / 60);
+        const seconds = totalSeconds % 60;
+        const tenths = Math.floor((safeMillis % 1000) / 100);
+        if (hours > 0) {
+            return hours + ":" + String(minutes).padStart(2, "0") + ":" + String(seconds).padStart(2, "0") + (detailed ? "." + tenths : "");
+        }
+        return minutes + ":" + String(seconds).padStart(2, "0") + (detailed ? "." + tenths : "");
+    }
+
+    function formatGain(centibels: int): string {
+        return (centibels >= 0 ? "+" : "") + (centibels / 100).toFixed(1) + " dB";
+    }
+
+    function curveValue(progress: real, curve: int): real {
+        const bounded = clamp(progress, 0, 1);
+        if (curve === 1) {
+            return bounded * bounded * (3 - 2 * bounded);
+        }
+        if (curve === 2) {
+            return Math.sin(bounded * Math.PI / 2);
+        }
+        return bounded;
+    }
+
+    function appendEnvelopePath(context: var, beginWithMove: bool): void {
+        const startX = timeToX(trimStartMillis);
+        const endX = timeToX(trimEndMillis);
+        const fadeInX = timeToX(trimStartMillis + fadeInMillis);
+        const fadeOutX = timeToX(trimEndMillis - fadeOutMillis);
+        const gainY = gainToY(gainCentibels);
+        const silenceY = trackSurface.height - 18;
+        const startY = fadeInMillis > 0 ? silenceY : gainY;
+        if (beginWithMove)
+            context.moveTo(startX, startY);
+        else
+            context.lineTo(startX, startY);
+
+        if (fadeInMillis > 0) {
+            for (let index = 1; index <= 32; ++index) {
+                const progress = index / 32;
+                const amplitude = curveValue(progress, fadeInCurve);
+                context.lineTo(startX + (fadeInX - startX) * progress, silenceY + (gainY - silenceY) * amplitude);
+            }
+        }
+        context.lineTo(fadeOutX, gainY);
+        if (fadeOutMillis > 0) {
+            for (let index = 1; index <= 32; ++index) {
+                const progress = index / 32;
+                const amplitude = curveValue(1 - progress, fadeOutCurve);
+                context.lineTo(fadeOutX + (endX - fadeOutX) * progress, silenceY + (gainY - silenceY) * amplitude);
+            }
+        } else {
+            context.lineTo(endX, gainY);
+        }
+    }
+
+    function chooseTickInterval(): int {
+        const candidates = [100, 250, 500, 1000, 2000, 5000, 10000, 15000, 30000, 60000, 120000, 300000, 600000, 1800000, 3600000];
+        const target = viewDurationMillis / Math.max(2, trackSurface.width / 90);
+        for (let index = 0; index < candidates.length; ++index) {
+            if (candidates[index] >= target) {
+                return candidates[index];
+            }
+        }
+        return candidates[candidates.length - 1];
+    }
+
+    function timeToX(millis: real): real {
+        if (trackSurface.width <= 0 || viewDurationMillis <= 0) {
+            return 0;
+        }
+        return (millis - viewStartMillis) / viewDurationMillis * trackSurface.width;
+    }
+
+    function xToTime(x: real): int {
+        if (trackSurface.width <= 0) {
+            return 0;
+        }
+        return Math.round(clamp(viewStartMillis + x / trackSurface.width * viewDurationMillis, 0, sourceDurationMillis));
+    }
+
+    function gainToY(centibels: int): real {
+        const top = 22;
+        const bottom = Math.max(top + 1, trackSurface.height - 22);
+        const normalized = (1200 - clamp(centibels, -2400, 1200)) / 3600;
+        return top + normalized * (bottom - top);
+    }
+
+    function yToGain(y: real): int {
+        const top = 22;
+        const bottom = Math.max(top + 1, trackSurface.height - 22);
+        const normalized = clamp((y - top) / (bottom - top), 0, 1);
+        return Math.round((1200 - normalized * 3600) / 50) * 50;
+    }
+
+    function setViewStart(millis: real, manual: bool): void {
+        viewStartMillis = clamp(millis, 0, maximumViewStartMillis);
+        if (manual) {
+            followPlayhead = false;
+        }
+    }
+
+    function setZoomAround(anchorX: real, requestedZoom: real, manual: bool): void {
+        if (sourceDurationMillis <= 0 || trackSurface.width <= 0) {
+            return;
+        }
+        const anchorRatio = clamp(anchorX / trackSurface.width, 0, 1);
+        const anchorTime = viewStartMillis + anchorRatio * viewDurationMillis;
+        zoomFactor = clamp(requestedZoom, 1, maximumZoomFactor);
+        const nextDuration = sourceDurationMillis / zoomFactor;
+        viewStartMillis = clamp(anchorTime - anchorRatio * nextDuration, 0, Math.max(0, sourceDurationMillis - nextDuration));
+        if (manual) {
+            followPlayhead = false;
+        }
+    }
+
+    function fitAll(): void {
+        zoomFactor = 1;
+        viewStartMillis = 0;
+        followPlayhead = true;
+    }
+
+    function fitSelection(): void {
+        const start = hasTimeSelection ? selectionStartMillis : trimStartMillis;
+        const end = hasTimeSelection ? selectionEndMillis : trimEndMillis;
+        if (sourceDurationMillis <= 0 || end <= start) {
+            return;
+        }
+        const selected = end - start;
+        const paddedDuration = Math.min(sourceDurationMillis, selected * 1.18);
+        zoomFactor = clamp(sourceDurationMillis / Math.max(1, paddedDuration), 1, maximumZoomFactor);
+        const actualDuration = sourceDurationMillis / zoomFactor;
+        viewStartMillis = clamp(start - (actualDuration - selected) / 2, 0, Math.max(0, sourceDurationMillis - actualDuration));
+        followPlayhead = false;
+    }
+
+    function scrollBy(deltaMillis: real, manual: bool): void {
+        setViewStart(viewStartMillis + deltaMillis, manual);
+    }
+
+    function beginGesture(kind: string, readout: string): void {
+        activeGesture = kind;
+        gestureReadout = readout;
+        forceActiveFocus();
+        editGestureStarted();
+    }
+
+    function endGesture(): void {
+        activeGesture = "";
+        gestureReadout = "";
+        editGestureFinished();
+    }
+
+    readonly property alias exactTimeDialog: timeRange
+    TimeRangeDialog {
+        id: timeRange
+        minimumMillis: timeline.trimStartMillis; maximumMillis: timeline.trimEndMillis
+        contextKey: draft.asset ? String(draft.asset.id) + ":" + String(draft.asset.path) : ""
+        onRequested: (start,end) => timeline.selectExactRange(start,end)
+    }
+    function presentExactRange(): void {
+        timeRange.present(hasTimeSelection ? selectionStartMillis : trimStartMillis,
+                          hasTimeSelection ? selectionEndMillis : trimEndMillis);
+    }
+    function selectExactRange(start: real, end: real): bool {
+        if (!Number.isFinite(start) || !Number.isFinite(end) || start < trimStartMillis || end > trimEndMillis || end <= start) return false;
+        const first = Math.round(start), last = Math.round(end);
+        if (last <= first) return false;
+        selectionStartMillis = first; selectionEndMillis = last;
+        hasTimeSelection = true; fitSelection(); forceActiveFocus(); return true;
+    }
+    function constrainSelection(): void {
+        if (!hasTimeSelection) return;
+        const start = Math.max(trimStartMillis, selectionStartMillis);
+        const end = Math.min(trimEndMillis, selectionEndMillis);
+        if (end <= start) { clearTimeSelection(); return; }
+        selectionStartMillis = start; selectionEndMillis = end;
+    }
+    function clearTimeSelection(): void {
+        hasTimeSelection = false;
+        selectionStartMillis = 0;
+        selectionEndMillis = 0;
+        loopSelection = false;
+    }
+
+    function runSourceEditCommand(command: string): bool {
+        if (command !== "split" && !hasTimeSelection)
+            return false;
+        draft.beginGesture();
+        if (command === "split") {
+            if (hasTimeSelection)
+                draft.splitSelection(selectionStartMillis, selectionEndMillis);
+            else
+                draft.splitAt(playbackPositionMillis);
+        } else if (command === "hide") {
+            draft.setSelectionState(selectionStartMillis, selectionEndMillis, 2);
+        } else if (command === "mute") {
+            draft.setSelectionState(selectionStartMillis, selectionEndMillis, 1);
+        } else if (command === "restore") {
+            draft.setSelectionState(selectionStartMillis, selectionEndMillis, 0);
+        }
+        draft.endGesture();
+        return true;
+    }
+
+    function setSelectionBoundary(millis: int, isStart: bool): void {
+        const value = Math.round(clamp(millis, trimStartMillis, trimEndMillis));
+        if (!hasTimeSelection) {
+            selectionStartMillis = isStart ? value : trimStartMillis;
+            selectionEndMillis = isStart ? trimEndMillis : value;
+            hasTimeSelection = selectionEndMillis > selectionStartMillis;
+            return;
+        }
+        if (isStart)
+            selectionStartMillis = Math.min(value, selectionEndMillis - 1);
+        else
+            selectionEndMillis = Math.max(value, selectionStartMillis + 1);
+    }
+
+    onSourceDurationMillisChanged: fitAll()
+    onTrimStartMillisChanged: { envelopeCanvas.requestPaint(); Qt.callLater(constrainSelection); }
+    onTrimEndMillisChanged: { envelopeCanvas.requestPaint(); Qt.callLater(constrainSelection); }
+    onFadeInMillisChanged: envelopeCanvas.requestPaint()
+    onFadeOutMillisChanged: envelopeCanvas.requestPaint()
+    onFadeInCurveChanged: envelopeCanvas.requestPaint()
+    onFadeOutCurveChanged: envelopeCanvas.requestPaint()
+    onGainCentibelsChanged: envelopeCanvas.requestPaint()
+    onViewStartMillisChanged: envelopeCanvas.requestPaint()
+    onViewDurationMillisChanged: envelopeCanvas.requestPaint()
+    onPlaybackPositionMillisChanged: {
+        if (!isPlaying || !followPlayhead || zoomFactor <= 1) {
+            return;
+        }
+        if (playbackPositionMillis >= viewEndMillis) {
+            setViewStart(playbackPositionMillis - viewDurationMillis * 0.12, false);
+        } else if (playbackPositionMillis < viewStartMillis) {
+            setViewStart(playbackPositionMillis, false);
+        }
+    }
+
+    Keys.onPressed: function (event) {
+        const noModifiers = event.modifiers === Qt.NoModifier;
+        if (event.key === Qt.Key_Space && noModifiers) {
+            timeline.playPauseRequested();
+            event.accepted = true;
+        } else if (event.key === Qt.Key_I && noModifiers) {
+            timeline.setSelectionBoundary(timeline.playbackPositionMillis, true);
+            event.accepted = true;
+        } else if (event.key === Qt.Key_O && noModifiers) {
+            timeline.setSelectionBoundary(timeline.playbackPositionMillis, false);
+            event.accepted = true;
+        } else if (event.key === Qt.Key_Escape) {
+            timeline.clearTimeSelection();
+            event.accepted = true;
+        } else if (event.key === Qt.Key_Z && (event.modifiers & (Qt.MetaModifier | Qt.ControlModifier))) {
+            if (event.modifiers & Qt.ShiftModifier)
+                timeline.redoRequested();
+            else
+                timeline.undoRequested();
+            event.accepted = true;
+        } else if (event.key === Qt.Key_S && noModifiers) {
+            event.accepted = timeline.runSourceEditCommand("split");
+        } else if ((event.key === Qt.Key_Delete || event.key === Qt.Key_Backspace) && noModifiers) {
+            event.accepted = timeline.runSourceEditCommand("hide");
+        } else if (event.key === Qt.Key_M && noModifiers) {
+            event.accepted = timeline.runSourceEditCommand("mute");
+        } else if (event.key === Qt.Key_R && noModifiers) {
+            event.accepted = timeline.runSourceEditCommand("restore");
+        }
+    }
+
+    ColumnLayout {
+        anchors.fill: parent
+        anchors.margins: 10
+        spacing: 0
+
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.preferredHeight: 36
+            spacing: 8
+
+            Text {
+                text: qsTr("Timeline")
+                color: Theme.textPrimary
+                font.pixelSize: Theme.fontBody
+                font.bold: true
+            }
+
+            Text {
+                text: timeline.formatTime(timeline.viewStartMillis, true) + " — " + timeline.formatTime(timeline.viewEndMillis, true)
+                color: Theme.textSecondary
+                font.pixelSize: Theme.fontMeta
+            }
+
+            Item {
+                Layout.fillWidth: true
+            }
+
+            EchoIconButton {
+                objectName: "exactTimeRangeButton"
+                source: "qrc:/EchoDesktop/icons/clock.svg"
+                toolTipText: qsTr("Select exact time range")
+                enabled: timeline.trimEndMillis > timeline.trimStartMillis
+                onClicked: timeline.presentExactRange()
+            }
+            EchoIconButton {
+                source: "qrc:/EchoDesktop/icons/follow-playhead.svg"
+                toolTipText: qsTr("Follow")
+                accessibleName: toolTipText
+                checkable: true
+                checked: timeline.followPlayhead
+                onClicked: timeline.followPlayhead = !timeline.followPlayhead
+            }
+
+            EchoIconButton {
+                source: "qrc:/EchoDesktop/icons/loop.svg"
+                toolTipText: qsTr("Loop")
+                accessibleName: toolTipText
+                checkable: true
+                enabled: timeline.hasTimeSelection
+                checked: timeline.loopSelection
+                onClicked: timeline.loopSelection = !timeline.loopSelection
+            }
+
+            EchoIconButton {
+                source: "qrc:/EchoDesktop/icons/clear-selection.svg"
+                toolTipText: qsTr("Clear selection")
+                accessibleName: toolTipText
+                visible: timeline.hasTimeSelection
+                onClicked: timeline.clearTimeSelection()
+            }
+
+            EchoIconButton {
+                source: "qrc:/EchoDesktop/icons/fit-selection.svg"
+                toolTipText: qsTr("Fit selection")
+                accessibleName: toolTipText
+                enabled: timeline.trimEndMillis > timeline.trimStartMillis
+                onClicked: timeline.fitSelection()
+            }
+
+            EchoIconButton {
+                source: "qrc:/EchoDesktop/icons/fit-all.svg"
+                toolTipText: qsTr("Fit all")
+                accessibleName: toolTipText
+                onClicked: timeline.fitAll()
+            }
+
+            Slider {
+                id: zoomSlider
+
+                Layout.preferredWidth: 104
+                Layout.preferredHeight: 24
+                from: 0
+                to: Math.log(Math.max(1, timeline.maximumZoomFactor)) / Math.LN2
+                value: Math.log(Math.max(1, timeline.zoomFactor)) / Math.LN2
+                enabled: timeline.maximumZoomFactor > 1
+                Accessible.name: qsTr("Timeline zoom")
+                onMoved: timeline.setZoomAround(trackSurface.width / 2, Math.pow(2, value), true)
+
+                background: Rectangle {
+                    x: zoomSlider.leftPadding
+                    y: Math.round((zoomSlider.height - height) / 2)
+                    width: zoomSlider.availableWidth
+                    height: 3
+                    radius: 2
+                    color: zoomSlider.enabled ? Theme.track : Theme.border
+                }
+
+                handle: Rectangle {
+                    x: zoomSlider.leftPadding + zoomSlider.visualPosition * (zoomSlider.availableWidth - width)
+                    y: Math.round((zoomSlider.height - height) / 2)
+                    implicitWidth: zoomSlider.pressed ? 13 : 11
+                    implicitHeight: zoomSlider.pressed ? 13 : 11
+                    radius: width / 2
+                    color: zoomSlider.enabled ? Theme.panelRaised : Theme.controlQuiet
+                    border.width: 1
+                    border.color: zoomSlider.enabled ? Theme.accent : Theme.textDisabled
+
+                    Behavior on implicitWidth {
+                        NumberAnimation {
+                            duration: 80
+                        }
+                    }
+                    Behavior on implicitHeight {
+                        NumberAnimation {
+                            duration: 80
+                        }
+                    }
+                }
+            }
+
+            Text {
+                text: Math.round(timeline.zoomFactor * 10) / 10 + "×"
+                color: Theme.textPrimary
+                font.pixelSize: Theme.fontMeta
+                Layout.preferredWidth: 42
+                horizontalAlignment: Text.AlignRight
+            }
+        }
+
+        Rectangle {
+            id: ruler
+
+            Layout.fillWidth: true
+            Layout.preferredHeight: 26
+            color: Theme.surfaceSubtle
+            border.color: Theme.border
+            clip: true
+
+            Repeater {
+                model: timeline.tickCount
+
+                delegate: Item {
+                    required property int index
+
+                    property int tickMillis: timeline.firstTickMillis + index * timeline.tickIntervalMillis
+                    x: timeline.timeToX(tickMillis)
+                    width: 1
+                    height: ruler.height
+                    visible: tickMillis >= timeline.viewStartMillis && tickMillis <= timeline.viewEndMillis
+
+                    Rectangle {
+                        anchors.bottom: parent.bottom
+                        width: 1
+                        height: 8
+                        color: Theme.separatorStrong
+                    }
+
+                    Text {
+                        x: 5
+                        y: 4
+                        text: timeline.formatTime(parent.tickMillis, timeline.tickIntervalMillis < 1000)
+                        color: Theme.textSecondary
+                        font.pixelSize: 9
+                    }
+                }
+            }
+        }
+
+        Rectangle {
+            id: trackSurface
+            objectName: "sourceEditTrackSurface"
+
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            Layout.minimumHeight: 96
+            color: Theme.waveformSurface
+            clip: true
+
+            Rectangle {
+                anchors.left: parent.left
+                anchors.right: parent.right
+                y: timeline.gainToY(0)
+                height: 1
+                color: Theme.borderStrong
+                opacity: 0.7
+            }
+
+            Text {
+                anchors.right: parent.right
+                anchors.rightMargin: 6
+                y: timeline.gainToY(0) - height - 3
+                text: "0 dB"
+                color: Theme.textDisabled
+                font.pixelSize: 9
+            }
+
+            WaveformView {
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.leftMargin: 14
+                anchors.rightMargin: 14
+                anchors.verticalCenter: parent.verticalCenter
+                height: Math.max(64, parent.height - 28)
+                levels: timeline.waveformLevels
+                viewStartRatio: timeline.viewStartRatio
+                viewEndRatio: timeline.viewEndRatio
+                progress: timeline.sourceDurationMillis > 0 ? timeline.playbackPositionMillis / timeline.sourceDurationMillis : 0
+                fillColor: Theme.waveformFill
+                progressColor: Theme.waveformPlayed
+                normalize: false
+                opacity: 0.92
+            }
+
+            SourceEditTimeline {
+                anchors.fill: parent
+                z: 6
+                draft: timeline.draft
+                timeline: timeline
+            }
+
+            MouseArea {
+                id: trackInput
+
+                property real pressX: 0
+                property int anchorMillis: 0
+                property bool draggedSelection: false
+
+                anchors.fill: parent
+                z: 1
+                enabled: timeline.enabled
+                acceptedButtons: Qt.LeftButton
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onPressed: function (mouse) {
+                    timeline.forceActiveFocus();
+                    pressX = mouse.x;
+                    anchorMillis = Math.round(timeline.clamp(timeline.xToTime(mouse.x), timeline.trimStartMillis, timeline.trimEndMillis));
+                    draggedSelection = false;
+                }
+                onPositionChanged: function (mouse) {
+                    if (!pressed)
+                        return;
+                    if (!draggedSelection && Math.abs(mouse.x - pressX) < 4)
+                        return;
+                    draggedSelection = true;
+                    const current = Math.round(timeline.clamp(timeline.xToTime(mouse.x), timeline.trimStartMillis, timeline.trimEndMillis));
+                    timeline.selectionStartMillis = Math.min(anchorMillis, current);
+                    timeline.selectionEndMillis = Math.max(anchorMillis, current);
+                    timeline.hasTimeSelection = timeline.selectionEndMillis > timeline.selectionStartMillis;
+                    timeline.followPlayhead = false;
+                }
+                onReleased: function (mouse) {
+                    if (draggedSelection && timeline.hasTimeSelection) {
+                        timeline.followPlayhead = false;
+                    } else {
+                        timeline.clearTimeSelection();
+                        timeline.followPlayhead = true;
+                        timeline.seekRequested(timeline.xToTime(mouse.x));
+                    }
+                }
+                onWheel: function (wheel) {
+                    const horizontal = Math.abs(wheel.pixelDelta.x) > Math.abs(wheel.pixelDelta.y);
+                    const scrollModifier = (wheel.modifiers & Qt.ShiftModifier) !== 0;
+                    if (horizontal || scrollModifier) {
+                        const pixels = horizontal ? wheel.pixelDelta.x : wheel.pixelDelta.y !== 0 ? wheel.pixelDelta.y : wheel.angleDelta.y / 2;
+                        timeline.scrollBy(-pixels / Math.max(1, width) * timeline.viewDurationMillis, true);
+                    } else {
+                        const delta = wheel.pixelDelta.y !== 0 ? wheel.pixelDelta.y : wheel.angleDelta.y;
+                        timeline.setZoomAround(wheel.x, timeline.zoomFactor * Math.pow(1.0025, delta), true);
+                    }
+                    wheel.accepted = true;
+                }
+            }
+
+            Rectangle {
+                z: 2
+                x: 0
+                y: 0
+                width: Math.max(0, timeline.timeToX(timeline.trimStartMillis))
+                height: parent.height
+                color: Theme.window
+                opacity: 0.74
+            }
+
+            Rectangle {
+                z: 2.5
+                x: timeline.timeToX(timeline.selectionStartMillis)
+                y: 0
+                width: Math.max(0, timeline.timeToX(timeline.selectionEndMillis) - x)
+                height: parent.height
+                color: Theme.accentSurface
+                border.color: Theme.accent
+                opacity: 0.42
+                visible: timeline.hasTimeSelection && width > 0
+            }
+
+            Rectangle {
+                z: 2
+                x: Math.max(0, timeline.timeToX(timeline.trimEndMillis))
+                y: 0
+                width: Math.max(0, parent.width - x)
+                height: parent.height
+                color: Theme.window
+                opacity: 0.74
+            }
+
+            Canvas {
+                id: envelopeCanvas
+
+                anchors.fill: parent
+                z: 3
+                antialiasing: true
+                renderStrategy: Canvas.Immediate
+
+                onWidthChanged: requestPaint()
+                onHeightChanged: requestPaint()
+                onPaint: {
+                    const context = getContext("2d");
+                    context.reset();
+                    context.clearRect(0, 0, width, height);
+                    if (timeline.sourceDurationMillis <= 0) {
+                        return;
+                    }
+
+                    const startX = timeline.timeToX(timeline.trimStartMillis);
+                    const endX = timeline.timeToX(timeline.trimEndMillis);
+                    const silenceY = height - 18;
+
+                    context.strokeStyle = Theme.accent;
+                    context.lineWidth = 2;
+                    context.beginPath();
+                    timeline.appendEnvelopePath(context, true);
+                    context.stroke();
+
+                    context.fillStyle = Theme.accent;
+                    context.globalAlpha = 0.08;
+                    context.beginPath();
+                    context.moveTo(startX, silenceY);
+                    timeline.appendEnvelopePath(context, false);
+                    context.lineTo(endX, silenceY);
+                    context.closePath();
+                    context.fill();
+                    context.globalAlpha = 1;
+                }
+            }
+
+            MouseArea {
+                id: gainGesture
+
+                z: 5
+                x: Math.max(0, timeline.timeToX(timeline.trimStartMillis + timeline.fadeInMillis))
+                y: timeline.gainToY(timeline.gainCentibels) - 10
+                width: Math.max(0, Math.min(trackSurface.width, timeline.timeToX(timeline.trimEndMillis - timeline.fadeOutMillis)) - x)
+                height: 20
+                enabled: timeline.enabled && width > 20
+                hoverEnabled: true
+                cursorShape: Qt.SizeVerCursor
+                onPressed: function (mouse) {
+                    timeline.beginGesture("gain", timeline.formatGain(timeline.gainCentibels));
+                }
+                onPositionChanged: function (mouse) {
+                    if (!pressed)
+                        return;
+                    const point = mapToItem(trackSurface, mouse.x, mouse.y);
+                    const gain = timeline.yToGain(point.y);
+                    timeline.gainRequested(gain);
+                    timeline.gestureReadout = timeline.formatGain(gain);
+                }
+                onReleased: timeline.endGesture()
+                onCanceled: timeline.endGesture()
+            }
+
+            Rectangle {
+                id: trimInHandle
+
+                z: 7
+                x: timeline.timeToX(timeline.trimStartMillis) - width / 2
+                width: 12
+                height: trackSurface.height
+                color: Theme.accentSurface
+                border.color: Theme.accent
+                visible: x + width >= 0 && x <= trackSurface.width
+
+                Rectangle {
+                    anchors.verticalCenter: parent.verticalCenter
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    width: 5
+                    height: 42
+                    radius: 2
+                    color: Theme.accent
+                }
+
+                MouseArea {
+                    anchors.fill: parent
+                    enabled: timeline.enabled
+                    hoverEnabled: true
+                    cursorShape: Qt.SizeHorCursor
+                    onPressed: timeline.beginGesture("trim", timeline.formatTime(timeline.trimStartMillis, true))
+                    onPositionChanged: function (mouse) {
+                        if (!pressed)
+                            return;
+                        const point = mapToItem(trackSurface, mouse.x, mouse.y);
+                        const value = Math.min(timeline.xToTime(point.x), timeline.trimEndMillis - timeline.minimumSelectionMillis);
+                        timeline.trimRequested(value, timeline.trimEndMillis);
+                        timeline.gestureReadout = timeline.formatTime(value, true);
+                    }
+                    onReleased: timeline.endGesture()
+                    onCanceled: timeline.endGesture()
+                }
+            }
+
+            Rectangle {
+                id: trimOutHandle
+
+                z: 7
+                x: timeline.timeToX(timeline.trimEndMillis) - width / 2
+                width: 12
+                height: trackSurface.height
+                color: Theme.accentSurface
+                border.color: Theme.accent
+                visible: x + width >= 0 && x <= trackSurface.width
+
+                Rectangle {
+                    anchors.verticalCenter: parent.verticalCenter
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    width: 5
+                    height: 42
+                    radius: 2
+                    color: Theme.accent
+                }
+
+                MouseArea {
+                    anchors.fill: parent
+                    enabled: timeline.enabled
+                    hoverEnabled: true
+                    cursorShape: Qt.SizeHorCursor
+                    onPressed: timeline.beginGesture("trim", timeline.formatTime(timeline.trimEndMillis, true))
+                    onPositionChanged: function (mouse) {
+                        if (!pressed)
+                            return;
+                        const point = mapToItem(trackSurface, mouse.x, mouse.y);
+                        const value = Math.max(timeline.xToTime(point.x), timeline.trimStartMillis + timeline.minimumSelectionMillis);
+                        timeline.trimRequested(timeline.trimStartMillis, value);
+                        timeline.gestureReadout = timeline.formatTime(value, true);
+                    }
+                    onReleased: timeline.endGesture()
+                    onCanceled: timeline.endGesture()
+                }
+            }
+
+            Rectangle {
+                id: fadeInHandle
+
+                z: 8
+                x: timeline.timeToX(timeline.trimStartMillis + timeline.fadeInMillis) - width / 2
+                y: timeline.gainToY(timeline.gainCentibels) - height / 2
+                width: 14
+                height: 14
+                radius: 7
+                color: Theme.panelRaised
+                border.width: 2
+                border.color: Theme.accent
+                visible: x + width >= 0 && x <= trackSurface.width
+
+                MouseArea {
+                    anchors.fill: parent
+                    anchors.margins: -7
+                    enabled: timeline.enabled
+                    hoverEnabled: true
+                    cursorShape: Qt.SizeHorCursor
+                    onPressed: timeline.beginGesture("fade", qsTr("Fade in %1").arg(timeline.formatTime(timeline.fadeInMillis, true)))
+                    onPositionChanged: function (mouse) {
+                        if (!pressed)
+                            return;
+                        const point = mapToItem(trackSurface, mouse.x, mouse.y);
+                        const maximum = Math.max(0, timeline.trimEndMillis - timeline.trimStartMillis - timeline.fadeOutMillis);
+                        const value = Math.round(timeline.clamp(timeline.xToTime(point.x) - timeline.trimStartMillis, 0, maximum) / 50) * 50;
+                        timeline.fadeRequested(value, timeline.fadeOutMillis);
+                        timeline.gestureReadout = qsTr("Fade in %1").arg(timeline.formatTime(value, true));
+                    }
+                    onReleased: timeline.endGesture()
+                    onCanceled: timeline.endGesture()
+                }
+            }
+
+            Rectangle {
+                id: fadeOutHandle
+
+                z: 8
+                x: timeline.timeToX(timeline.trimEndMillis - timeline.fadeOutMillis) - width / 2
+                y: timeline.gainToY(timeline.gainCentibels) - height / 2
+                width: 14
+                height: 14
+                radius: 7
+                color: Theme.panelRaised
+                border.width: 2
+                border.color: Theme.accent
+                visible: x + width >= 0 && x <= trackSurface.width
+
+                MouseArea {
+                    anchors.fill: parent
+                    anchors.margins: -7
+                    enabled: timeline.enabled
+                    hoverEnabled: true
+                    cursorShape: Qt.SizeHorCursor
+                    onPressed: timeline.beginGesture("fade", qsTr("Fade out %1").arg(timeline.formatTime(timeline.fadeOutMillis, true)))
+                    onPositionChanged: function (mouse) {
+                        if (!pressed)
+                            return;
+                        const point = mapToItem(trackSurface, mouse.x, mouse.y);
+                        const maximum = Math.max(0, timeline.trimEndMillis - timeline.trimStartMillis - timeline.fadeInMillis);
+                        const value = Math.round(timeline.clamp(timeline.trimEndMillis - timeline.xToTime(point.x), 0, maximum) / 50) * 50;
+                        timeline.fadeRequested(timeline.fadeInMillis, value);
+                        timeline.gestureReadout = qsTr("Fade out %1").arg(timeline.formatTime(value, true));
+                    }
+                    onReleased: timeline.endGesture()
+                    onCanceled: timeline.endGesture()
+                }
+            }
+
+            Rectangle {
+                z: 9
+                x: timeline.timeToX(timeline.playbackPositionMillis)
+                width: 1
+                height: parent.height
+                color: Theme.textPrimary
+                visible: x >= 0 && x <= parent.width
+
+                Rectangle {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    width: 9
+                    height: 7
+                    color: Theme.textPrimary
+                }
+            }
+
+            Rectangle {
+                z: 10
+                anchors.horizontalCenter: parent.horizontalCenter
+                anchors.top: parent.top
+                anchors.topMargin: 12
+                width: gestureText.implicitWidth + 18
+                height: 28
+                radius: 6
+                color: Theme.chrome
+                border.color: Theme.borderStrong
+                visible: timeline.activeGesture.length > 0
+
+                Text {
+                    id: gestureText
+                    anchors.centerIn: parent
+                    text: timeline.gestureReadout
+                    color: Theme.textPrimary
+                    font.pixelSize: Theme.fontMeta
+                }
+            }
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.preferredHeight: timeline.showNavigator ? 34 : 0
+            spacing: 10
+            visible: timeline.showNavigator
+
+            Text {
+                text: timeline.formatTime(timeline.viewStartMillis, true)
+                color: Theme.textSecondary
+                font.pixelSize: Theme.fontMeta
+                Layout.preferredWidth: 54
+            }
+
+            Slider {
+                id: navigator
+
+                Layout.fillWidth: true
+                from: 0
+                to: Math.max(1, timeline.maximumViewStartMillis)
+                value: timeline.viewStartMillis
+                enabled: timeline.zoomFactor > 1
+                Accessible.name: qsTr("Timeline position")
+                onMoved: timeline.setViewStart(value, true)
+
+                background: Rectangle {
+                    x: navigator.leftPadding
+                    y: Math.round((navigator.height - height) / 2)
+                    width: navigator.availableWidth
+                    height: 3
+                    radius: 2
+                    color: navigator.enabled ? Theme.track : Theme.border
+                }
+
+                handle: Rectangle {
+                    x: navigator.leftPadding + navigator.visualPosition * (navigator.availableWidth - width)
+                    y: Math.round((navigator.height - height) / 2)
+                    implicitWidth: navigator.pressed ? 13 : 11
+                    implicitHeight: navigator.pressed ? 13 : 11
+                    radius: width / 2
+                    color: navigator.enabled ? Theme.panelRaised : Theme.controlQuiet
+                    border.width: 1
+                    border.color: navigator.enabled ? Theme.accent : Theme.textDisabled
+                }
+            }
+
+            Text {
+                text: timeline.formatTime(timeline.viewEndMillis, true)
+                color: Theme.textSecondary
+                font.pixelSize: Theme.fontMeta
+                Layout.preferredWidth: 54
+                horizontalAlignment: Text.AlignRight
+            }
+
+            Rectangle {
+                width: selectionText.implicitWidth + 18
+                height: 26
+                radius: 6
+                color: Theme.surfaceSubtle
+                border.color: Theme.border
+
+                Text {
+                    id: selectionText
+                    anchors.centerIn: parent
+                    text: (timeline.hasTimeSelection ? qsTr("Time selection %1") : qsTr("Clip %1")).arg(timeline.formatTime(timeline.hasTimeSelection ? timeline.selectionEndMillis - timeline.selectionStartMillis : timeline.trimEndMillis - timeline.trimStartMillis, true))
+                    color: Theme.textSecondary
+                    font.pixelSize: Theme.fontMeta
+                }
+            }
+        }
+    }
+}

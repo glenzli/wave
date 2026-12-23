@@ -1,0 +1,460 @@
+#include "echo/audio/assembly_mixer.hpp"
+#include "echo/audio/assembly_playback.hpp"
+#include "echo/audio/offline_assembly_wav_renderer.hpp"
+#include <array>
+#include <cassert>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <limits>
+#include <span>
+#include <string>
+#include <thread>
+#include <vector>
+namespace {
+
+class MemorySink final : public echo::audio::RenderByteSink {
+  public:
+    void write(std::span<const std::byte> bytes) override {
+        if (cursor_ + bytes.size() > bytes_.size()) {
+            bytes_.resize(cursor_ + bytes.size());
+        }
+        std::memcpy(bytes_.data() + cursor_, bytes.data(), bytes.size());
+        cursor_ += bytes.size();
+    }
+
+    void seek(std::uint64_t offset) override {
+        cursor_ = static_cast<std::size_t>(offset);
+    }
+
+    std::vector<std::byte> bytes_;
+    std::size_t cursor_ = 0;
+};
+
+void append(std::string& target, const void* bytes, std::size_t size) {
+    target.append(static_cast<const char*>(bytes), size);
+}
+
+std::string constant_wav(float amplitude) {
+    constexpr std::uint32_t sample_rate = 48'000;
+    constexpr std::uint16_t channels = 2;
+    constexpr std::uint16_t bits = 16;
+    constexpr std::uint32_t frames = sample_rate;
+    constexpr std::uint32_t data_bytes = frames * channels * bits / 8U;
+    std::string wav;
+    append(wav, "RIFF", 4);
+    const std::uint32_t riff_size = 36U + data_bytes;
+    append(wav, &riff_size, 4);
+    append(wav, "WAVEfmt ", 8);
+    const std::uint32_t fmt_size = 16;
+    const std::uint16_t format = 1;
+    const std::uint32_t byte_rate = sample_rate * channels * bits / 8U;
+    const std::uint16_t block_align = channels * bits / 8U;
+    append(wav, &fmt_size, 4);
+    append(wav, &format, 2);
+    append(wav, &channels, 2);
+    append(wav, &sample_rate, 4);
+    append(wav, &byte_rate, 4);
+    append(wav, &block_align, 2);
+    append(wav, &bits, 2);
+    append(wav, "data", 4);
+    append(wav, &data_bytes, 4);
+    const auto sample = static_cast<std::int16_t>(std::lrint(amplitude * 32'767.0F));
+    for (std::uint32_t frame = 0; frame < frames; ++frame) {
+        append(wav, &sample, 2);
+        append(wav, &sample, 2);
+    }
+    return wav;
+}
+
+float pcm24(const std::vector<std::byte>& bytes, std::size_t frame, std::size_t channel) {
+    const std::size_t offset = 44U + (frame * 2U + channel) * 3U;
+    std::uint32_t raw = std::to_integer<std::uint32_t>(bytes[offset])
+                        | (std::to_integer<std::uint32_t>(bytes[offset + 1]) << 8U)
+                        | (std::to_integer<std::uint32_t>(bytes[offset + 2]) << 16U);
+    if ((raw & 0x0080'0000U) != 0U) {
+        raw |= 0xff00'0000U;
+    }
+    return static_cast<float>(static_cast<std::int32_t>(raw)) / 8'388'607.0F;
+}
+
+} // namespace
+
+using namespace echo::audio;
+using Clock = std::chrono::steady_clock;
+using namespace std::chrono_literals;
+template <typename Predicate> void until(Predicate predicate) {
+    const auto deadline = Clock::now() + 4s;
+    while (!predicate()) {
+        assert(Clock::now() < deadline);
+        std::this_thread::sleep_for(1ms);
+    }
+}
+void parity(const AssemblyMixPlan& plan) {
+    MemorySink sink;
+    const auto rendered = OfflineAssemblyWavRenderer::render(plan, sink);
+    AssemblyPlaybackSession stream(plan, false);
+    std::vector<float> output;
+    std::array<float, 2048> buffer{};
+    std::size_t iteration = 0;
+    const auto deadline = Clock::now() + 4s;
+    while (!stream.is_ended() || stream.buffered_frames()) {
+        assert(Clock::now() < deadline && stream.error().empty());
+        const auto count = stream.read(buffer.data(), iteration++ % 2 ? 137 : 1024);
+        output.insert(
+            output.end(),
+            buffer.begin(),
+            buffer.begin() + static_cast<std::ptrdiff_t>(count * 2)
+        );
+        if (!count)
+            std::this_thread::sleep_for(1ms);
+    }
+    assert(output.size() == rendered.frame_count * 2);
+    for (std::size_t frame = 0; frame < rendered.frame_count; ++frame)
+        for (std::size_t channel = 0; channel < 2; ++channel)
+            assert(
+                std::abs(output[frame * 2 + channel] - pcm24(sink.bytes_, frame, channel))
+                < 0.000001F
+            );
+    assert(stream.position_millis() == stream.duration_millis());
+}
+void live_mixing(const AssemblyClipSource& clip, const std::filesystem::path& root) {
+    AssemblyMixPlan plan;
+    plan.limiter_enabled = false;
+    plan.tracks = {AssemblyTrackMix{.clips = {clip}}};
+    AssemblyMixer mixer(plan);
+    auto controls = assembly_mix_controls(plan);
+    assert(std::abs(mixer.next()[0] - 0.3F) < 0.001F);
+    controls.tracks[0].gain_centibels = -600;
+    controls.tracks[0].pan_percent = 100;
+    assert(mixer.update_mix(controls));
+    auto block = mixer.next();
+    assert(block[0] > 0.29F && block[0] < 0.3F); // 10 ms ramp, no abrupt jump.
+    assert(std::abs(block[958]) < 0.00001F);
+    assert(std::abs(block.back() - 0.3F * std::pow(10.0F, -0.3F)) < 0.001F);
+    const auto peaks = mixer.track_peaks();
+    assert(peaks[0].left_dbfs > -11 && peaks[0].right_dbfs > -11); // Ramp still included.
+    (void)mixer.next();
+    assert(mixer.track_peaks()[0].left_dbfs <= -69);
+    assert(std::abs(mixer.track_peaks()[0].right_dbfs - (-16.458F)) < 0.05F);
+    auto invalid = controls;
+    invalid.track_count = 9;
+    assert(!mixer.update_mix(invalid));
+    invalid = controls;
+    invalid.tracks[0].pan_percent = 101;
+    assert(!mixer.update_mix(invalid));
+
+    auto changing = constant_wav(0.1F);
+    const auto late = constant_wav(0.3F);
+    changing.replace(44 + 24000 * 4, 24000 * 4, late.substr(44 + 24000 * 4));
+    const auto path = root / "changing.wav";
+    {
+        std::ofstream file(path, std::ios::binary);
+        file << changing;
+    }
+    plan.tracks[0].clips[0].path = path.string();
+    AssemblyMixer resumed(plan);
+    controls = assembly_mix_controls(plan);
+    (void)resumed.next();
+    (void)resumed.next();
+    controls.tracks[0].muted = true;
+    assert(resumed.update_mix(controls));
+    for (int i = 0; i < 4; ++i)
+        (void)resumed.next();
+    controls.tracks[0].muted = false;
+    assert(resumed.update_mix(controls));
+    block = resumed.next();
+    assert(std::abs(block.back() - 0.3F) < 0.001F); // Source advanced during silence.
+
+    plan.tracks.push_back(AssemblyTrackMix{.clips = {clip}});
+    AssemblyMixer solo(plan);
+    controls = assembly_mix_controls(plan);
+    controls.tracks[1].solo = true;
+    controls.master_gain_centibels = -600;
+    assert(solo.update_mix(controls));
+    (void)solo.next();
+    block = solo.next();
+    assert(std::abs(block.back() - 0.3F * std::pow(10.0F, -0.3F)) < 0.001F);
+    assert(solo.track_peaks()[0].left_dbfs <= -69);
+    assert(std::abs(solo.track_peaks()[1].left_dbfs - (-10.458F)) < 0.05F);
+
+    AssemblyPlaybackSession stream(plan, false);
+    until([&] { return stream.buffered_frames() == AssemblyPlaybackSession::capacity_frames; });
+    stream.pause();
+    for (int i = 0; i < 100; ++i) {
+        controls.tracks[1].pan_percent = static_cast<std::int16_t>(i);
+        assert(stream.update_mix(controls));
+    }
+    controls.tracks[1].muted = true;
+    assert(stream.update_mix(controls));
+    stream.seek(500);
+    until([&] { return stream.position_millis() == 500; });
+    stream.resume();
+    until([&] { return stream.buffered_frames() >= 4096; });
+    std::array<float, 2048> output{};
+    assert(stream.read(output.data(), 1024) == 1024);
+    for (float sample : output)
+        assert(sample == 0);
+    assert(stream.track_count() == 2 && stream.track_peaks()[1].left_dbfs <= -69);
+    stream.stop();
+    assert(!stream.update_mix(controls));
+}
+void repeated_boundary_recovery(AssemblyClipSource clip) {
+    clip.gain_centibels = -2400;
+    clip.timeline_start_millis = 14'399'000;
+    AssemblyMixPlan plan;
+    plan.limiter_enabled = false;
+    plan.render_start_millis = 14'399'200;
+    plan.render_end_millis = 14'399'800;
+    plan.tracks.assign(
+        8,
+        AssemblyTrackMix{
+            .gain_centibels = -2400,
+            .clips = std::vector<AssemblyClipSource>(32, clip)
+        }
+    );
+    for (int cycle = 0; cycle < 12; ++cycle) {
+        // Fail at different block boundaries, then retry with a fresh renderer/session.
+        int blocks = 0;
+        MemorySink partial;
+        bool cancelled = false;
+        try {
+            (void)OfflineAssemblyWavRenderer::render(
+                plan,
+                partial,
+                {.cancelled = [&] { return blocks >= cycle % 4; },
+                 .progress = [&](double) { ++blocks; }}
+            );
+        } catch (const OfflineRenderCancelled&) {
+            cancelled = true;
+        }
+        assert(cancelled && partial.bytes_.size() <= 44 + 3 * 4096 * 6);
+        parity(plan);
+        AssemblyPlaybackSession session(plan, false);
+        until([&] { return session.buffered_frames() >= 4096 || !session.error().empty(); });
+        assert(session.error().empty() && session.buffered_frames() <= session.capacity_frames);
+        session.seek(300);
+        session.seek(100);
+        until([&] {
+            return session.position_millis() == 100 && session.buffered_frames() >= 4096;
+        });
+        session.pause();
+        const auto started = Clock::now();
+        session.stop();
+        assert(Clock::now() - started < 500ms);
+    }
+    plan.tracks[0].clips.push_back(clip);
+    bool rejected = false;
+    try {
+        AssemblyMixer excess(plan);
+    } catch (const std::invalid_argument&) {
+        rejected = true;
+    }
+    assert(rejected); // The 257th clip must fail before opening any source.
+    std::cout << "12 cancellation/retry/seek/stop cycles at 4-hour/256-clip boundary passed\n";
+}
+
+int main() {
+    const auto root =
+        std::filesystem::temp_directory_path()
+        / ("echo-stream-contract-" + std::to_string(Clock::now().time_since_epoch().count()));
+    std::filesystem::create_directories(root);
+    const auto source = root / "source.wav";
+    {
+        std::ofstream file(source, std::ios::binary);
+        file << constant_wav(0.3F);
+    }
+    AssemblyClipSource clip{.path = source.string(), .source_end_millis = 1000};
+    live_mixing(clip, root);
+    repeated_boundary_recovery(clip);
+    AssemblyMixPlan plan;
+    plan.tracks = {
+        AssemblyTrackMix{.clips = {clip}},
+        AssemblyTrackMix{.pan_percent = -50, .clips = {clip}}
+    };
+    plan.tracks[1].clips[0].timeline_start_millis = 250;
+    plan.tracks[0].clips[0].fade_in_millis = 120;
+    plan.tracks[0].clips[0].fade_out_millis = 90;
+    plan.tracks[0].clips[0].gain_envelope_enabled = true;
+    plan.tracks[0].clips[0].gain_envelope = {{0, 0}, {500, -600}, {1000, 0}};
+    parity(plan);
+    plan.master_gain_centibels = 1200;
+    parity(plan); // Actively limiting; same partition/state as export.
+    plan.render_start_millis = 125;
+    plan.render_end_millis = 999;
+    parity(plan);
+    plan.tracks[1].solo = true;
+    parity(plan);
+
+    // A non-canonical WAV layout still takes the general decoder path.
+    auto extra = constant_wav(-0.3F);
+    const std::uint32_t extraSize = static_cast<std::uint32_t>(extra.size());
+    extra.insert(12, std::string("JUNK\0\0\0\0", 8));
+    std::memcpy(extra.data() + 4, &extraSize, sizeof(extraSize));
+    const auto extended = root / "extended.wav";
+    {
+        std::ofstream file(extended, std::ios::binary);
+        file << extra;
+    }
+    AssemblyMixPlan fallback;
+    fallback.limiter_enabled = false;
+    fallback.tracks = {AssemblyTrackMix{.clips = {clip}}};
+    fallback.tracks[0].clips[0].path = extended.string();
+    MemorySink negative;
+    (void)OfflineAssemblyWavRenderer::render(fallback, negative);
+    assert(std::abs(pcm24(negative.bytes_, 123, 0) + 0.3F) < 0.001F);
+    // Our own WAV delivery with trailing disclosure metadata is valid input too.
+    MemorySink disclosed;
+    const std::string comment =
+        R"(Echo source disclosure: {"schema":"echo.source-disclosure.v1","scope":"referenced_sources","kinds":["ai_generated"]})";
+    (void)OfflineAssemblyWavRenderer::render(fallback, disclosed, {}, comment);
+    const auto disclosed_path = root / "disclosed.wav";
+    {
+        std::ofstream file(disclosed_path, std::ios::binary);
+        file.write(
+            reinterpret_cast<const char*>(disclosed.bytes_.data()),
+            static_cast<std::streamsize>(disclosed.bytes_.size())
+        );
+    }
+    auto disclosed_plan = fallback;
+    disclosed_plan.tracks[0].clips[0].path = disclosed_path.string();
+    {
+        AssemblyMixer disclosed_mixer(disclosed_plan);
+        assert(std::abs(disclosed_mixer.next()[0] + 0.3F) < 0.001F);
+    }
+    parity(disclosed_plan);
+    // Extra metadata must not let a partial PCM payload bypass truncation checks,
+    // even when the requested clip lies entirely within the bytes that survived.
+    std::filesystem::resize_file(disclosed_path, 44 + 48000 * 6 / 2);
+    disclosed_plan.tracks[0].clips[0].source_end_millis = 100;
+    bool disclosed_truncated = false;
+    try {
+        AssemblyMixer broken(disclosed_plan);
+        (void)broken.next();
+    } catch (const std::runtime_error&) {
+        disclosed_truncated = true;
+    }
+    assert(disclosed_truncated);
+    {
+        std::ofstream repaired(disclosed_path, std::ios::binary | std::ios::trunc);
+        repaired.write(
+            reinterpret_cast<const char*>(disclosed.bytes_.data()),
+            static_cast<std::streamsize>(disclosed.bytes_.size())
+        );
+    }
+    parity(disclosed_plan); // A repaired source can be retried without stale failed state.
+    // Re-read the actual PCM24 output, including signed samples and exact seek.
+    const auto pcm = root / "prepared.wav";
+    {
+        std::ofstream file(pcm, std::ios::binary);
+        file.write(
+            reinterpret_cast<const char*>(negative.bytes_.data()),
+            static_cast<std::streamsize>(negative.bytes_.size())
+        );
+    }
+    fallback.tracks[0].clips[0].path = pcm.string();
+    fallback.render_start_millis = 137;
+    parity(fallback);
+    AssemblyMixer direct(fallback);
+    direct.seek(11);
+    assert(std::abs(direct.next()[0] + 0.3F) < 0.001F);
+    // An otherwise canonical header must never hide truncated source data.
+    std::filesystem::resize_file(pcm, 100);
+    bool truncated = false;
+    try {
+        AssemblyMixer broken(fallback);
+        (void)broken.next();
+    } catch (const std::runtime_error&) {
+        truncated = true;
+    }
+    assert(truncated);
+
+    AssemblyMixPlan longPlan;
+    longPlan.limiter_enabled = false;
+    longPlan.tracks = {AssemblyTrackMix{.clips = {clip, clip}}};
+    longPlan.tracks[0].clips[1].timeline_start_millis = 14399000;
+    auto started = Clock::now();
+    AssemblyPlaybackSession stream(longPlan, false);
+    until([&] { return stream.buffered_frames() >= 4096; });
+    const auto firstReady =
+        std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - started).count();
+    assert(firstReady < 2000 && stream.duration_millis() == 14400000);
+    until([&] { return stream.buffered_frames() == AssemblyPlaybackSession::capacity_frames; });
+    std::array<float, 2048> buffer{};
+    stream.pause();
+    assert(stream.read(buffer.data(), 1024) == 0);
+    stream.seek(2000);
+    until([&] { return stream.position_millis() == 2000; });
+    stream.resume();
+    until([&] { return stream.buffered_frames() >= 4096; });
+    assert(stream.read(buffer.data(), 1024) == 1024);
+    for (float sample : buffer)
+        assert(sample == 0); // Buffered audio before seek must not leak into this gap.
+    for (int i = 0; i < 40; ++i) {
+        stream.seek(0);
+        stream.seek(700);
+        stream.seek(500);
+        until([&] { return stream.position_millis() == 500; });
+        until([&] { return stream.buffered_frames() >= 4096; });
+        assert(stream.read(buffer.data(), 1024) == 1024);
+        assert(std::abs(buffer[0] - 0.3F) < 0.001F);
+    }
+    stream.seek(std::numeric_limits<std::uint64_t>::max());
+    until([&] { return stream.is_ended() && stream.buffered_frames() == 0; });
+    assert(stream.position_millis() == stream.duration_millis());
+    stream.seek(0);
+    until([&] { return stream.position_millis() == 0 && stream.buffered_frames() > 0; });
+    started = Clock::now();
+    stream.stop();
+    assert(Clock::now() - started < 500ms && stream.read(buffer.data(), 1024) == 0);
+    auto invalid = longPlan;
+    invalid.tracks[0].clips[0].path = (root / "missing.wav").string();
+    AssemblyPlaybackSession failed(invalid);
+    until([&] { return !failed.error().empty(); });
+    failed.stop();
+    invalid = longPlan;
+    invalid.tracks[0].clips[0].timeline_start_millis = std::numeric_limits<std::uint64_t>::max();
+    bool rejected = false;
+    try {
+        AssemblyMixer mixer(invalid);
+    } catch (const std::invalid_argument&) {
+        rejected = true;
+    }
+    assert(rejected);
+
+    AssemblyMixPlan dense;
+    dense.limiter_enabled = false;
+    clip.gain_centibels = -2400;
+    dense.tracks.assign(
+        8,
+        AssemblyTrackMix{
+            .gain_centibels = -2400,
+            .clips = std::vector<AssemblyClipSource>(32, clip)
+        }
+    );
+    started = Clock::now();
+    AssemblyPlaybackSession crowded(dense, false);
+    until([&] { return crowded.buffered_frames() >= 4096 || !crowded.error().empty(); });
+    assert(crowded.error().empty());
+    const auto denseReady =
+        std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - started).count();
+    assert(denseReady < 1000);
+    assert(crowded.read(buffer.data(), 1024) == 1024);
+    const float denseSample = 256 * 0.3F * std::pow(10.0F, -48.0F / 20.0F);
+    assert(std::abs(buffer[0] - denseSample) < 0.001F);
+    crowded.seek(500);
+    until([&] { return crowded.position_millis() == 500 && crowded.buffered_frames() >= 4096; });
+    assert(crowded.read(buffer.data(), 1024) == 1024);
+    assert(std::abs(buffer[0] - denseSample) < 0.001F);
+    started = Clock::now();
+    crowded.stop();
+    assert(Clock::now() - started < 500ms);
+    std::filesystem::remove_all(root);
+    std::cout << "Offline/stream parity, 4-hour bounded playback (first buffer " << firstReady
+              << " ms), 256 overlapping clips (first buffer " << denseReady
+              << " ms), seek, pause, stop and decode failure passed\n";
+}

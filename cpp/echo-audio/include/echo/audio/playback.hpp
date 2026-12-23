@@ -1,0 +1,98 @@
+#pragma once
+
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <string>
+
+#include "echo/audio/adjustment.hpp"
+#include "echo/audio/playback_stream.hpp"
+
+namespace echo::audio {
+
+/// Selects preview-only safety stages without changing the authored graph.
+/// Offline render disables these stages so the published file contains only
+/// the user's adjustments; device playback keeps both enabled by default.
+struct PlaybackPipelineOptions {
+    bool apply_output_guard = true;
+    bool collect_metering = true;
+};
+
+/// Streaming playback session over one source.
+///
+/// The realtime contract: a producer thread decodes the source to the
+/// canonical interleaved float mixdown (48 kHz, channel-preserving) into a
+/// fixed SPSC ring; `read()` is the only method the audio callback touches
+/// and it performs no allocation, no FFmpeg calls, and no locking. All
+/// control commands (pause/resume/seek/stop) are non-realtime and are
+/// handled by the producer thread.
+class PlaybackSession : public PlaybackStream {
+  public:
+    /// Opens (and begins decoding immediately) the source.
+    ///
+    /// @throws std::runtime_error when the source cannot be opened.
+    explicit PlaybackSession(
+        const std::string& path,
+        PlaybackAdjustment adjustment = PlaybackAdjustment{},
+        PlaybackPipelineOptions options = PlaybackPipelineOptions{}
+    );
+    ~PlaybackSession() override;
+
+    PlaybackSession(const PlaybackSession&) = delete;
+    PlaybackSession& operator=(const PlaybackSession&) = delete;
+
+    /// Audio-callback safe: copies up to `max_frames` interleaved frames into
+    /// `output`, returning the number copied. Returns 0 when paused (after
+    /// the ring drains), after stop, or at end of stream.
+    std::size_t read(float* output, std::size_t max_frames) override;
+
+    void pause() override;
+    void resume() override;
+    void stop() override;
+    /// Seeks to `millis`; the producer performs the reposition at the next
+    /// packet boundary and drains the ring first.
+    void seek(std::uint64_t millis) override;
+    /// Publishes a new EQ target without replacing the decoder or playback
+    /// session. The producer coalesces rapid updates and crossfades filter
+    /// state before the audio reaches the realtime ring.
+    void update_equalizer(ParametricEqualizerAdjustment adjustment);
+    /// Publishes latest-wins restoration targets without restarting playback.
+    void update_restoration(RestorationAdjustment adjustment);
+    /// Publishes a click-free power-line hum target without restarting.
+    void update_de_hum(DeHumAdjustment adjustment);
+    /// Publishes a latest-wins short-transient repair target. The node's
+    /// fixed latency remains stable for the lifetime of the session.
+    void update_de_click(DeClickAdjustment adjustment);
+    /// Publishes a click-free stereo fault-repair target without restarting.
+    void update_channel_repair(ChannelRepairAdjustment adjustment);
+    /// Publishes a latest-wins compressor target. The producer applies it to
+    /// the persistent detector without restarting playback.
+    void update_compressor(CompressorAdjustment adjustment);
+    /// Publishes a click-free algorithmic room target without restarting.
+    void update_reverb(ReverbAdjustment adjustment);
+    void update_space(const SpaceAdjustment& adjustment);
+    /// Publishes the complete deterministic Creative VFX target atomically.
+    void update_creative_vfx(CreativeVfxAdjustment adjustment);
+    /// Publishes a latest-wins limiter target without restarting playback.
+    void update_limiter(LimiterAdjustment adjustment);
+
+    [[nodiscard]] bool is_paused() const override;
+    [[nodiscard]] bool is_stopped() const override;
+    [[nodiscard]] bool is_ended() const override;
+    [[nodiscard]] std::uint64_t position_millis() const override;
+    [[nodiscard]] std::uint64_t duration_millis() const override;
+    /// Exact arranged output frame count after hidden intervals and gaps.
+    [[nodiscard]] std::uint64_t output_frame_count() const override;
+    [[nodiscard]] std::uint32_t sample_rate() const override;
+    [[nodiscard]] std::uint32_t channel_count() const override;
+    /// Frames currently buffered and ready for the audio callback.
+    [[nodiscard]] std::size_t buffered_frames() const override;
+    [[nodiscard]] PlaybackMeterSnapshot meter_snapshot() const override;
+
+  private:
+    class Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+} // namespace echo::audio

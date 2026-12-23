@@ -1,0 +1,385 @@
+//! Process startup: open the Library session, register the desktop backend,
+//! playback controller, and UI preferences, then load the Audio Space shell.
+
+#include "assembly_waveform_controller.hpp"
+#include "audio_stream_import_controller.hpp"
+#include "batch_export_controller.hpp"
+#include "click_analysis_controller.hpp"
+#include "creative_vfx_presets.hpp"
+#include "desktop_backend.hpp"
+#include "editor_stdio.hpp"
+#include "generated_audio_controller.hpp"
+#include "impulse_response_controller.hpp"
+#include "independent_editor_controller.hpp"
+#include "inference_preferences.hpp"
+#include "loudness_analysis_controller.hpp"
+#include "noise_profile_controller.hpp"
+#include "playback_controller.hpp"
+#include "render_export_controller.hpp"
+#include "rendered_spectral_working_copy_controller.hpp"
+#include "selection_transcription_controller.hpp"
+#include "semantic_search_controller.hpp"
+#include "sound_assembly_controller.hpp"
+#include "spectrogram_preview_controller.hpp"
+#include "transcript_export_controller.hpp"
+#include "ui_preferences.hpp"
+#include "vox_dubbing_controller.hpp"
+
+#if defined(Q_OS_MACOS)
+#include "mac_titlebar.hpp"
+#endif
+
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QGuiApplication>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QQmlApplicationEngine>
+#include <QQmlContext>
+#include <QQmlEngine>
+#include <QQuickWindow>
+#include <QStandardPaths>
+#include <QTimer>
+#include <QUrl>
+
+#include <cstdlib>
+#include <iostream>
+#include <string>
+
+#include "echo-desktop-bridge/src/lib.rs.h"
+#include "rust/cxx.h"
+
+int main(int argc, char* argv[]) {
+    for (int index = 1; index < argc; ++index)
+        if (std::string_view(argv[index]) == "--editor-stdio")
+            return runEditorStdio(argc, argv);
+    QGuiApplication application(argc, argv);
+    QGuiApplication::setApplicationName(QStringLiteral("Wave"));
+    QGuiApplication::setOrganizationName(QStringLiteral("Wave"));
+    qputenv("QT_QUICK_CONTROLS_STYLE", "Basic");
+    if (qEnvironmentVariableIsSet("WAVE_DEBUG_TEST_PROFILE"))
+        QStandardPaths::setTestModeEnabled(true);
+    qmlRegisterUncreatableType<UiPreferences>(
+        "EchoDesktop",
+        0,
+        1,
+        "UiPreferences",
+        "UiPreferences is created by the host application"
+    );
+    qmlRegisterUncreatableType<InferencePreferences>(
+        "EchoDesktop",
+        0,
+        1,
+        "InferencePreferences",
+        "InferencePreferences is created by the host application"
+    );
+
+    UiPreferences ui_prefs(application);
+    IndependentEditorController independent_editor;
+    if (!independent_editor.prepare()) {
+        std::cerr << independent_editor.errorText().toStdString() << std::endl;
+        QQmlApplicationEngine errorEngine;
+        errorEngine.addImportPath(QStringLiteral("qrc:/"));
+        ui_prefs.attachEngine(errorEngine);
+        errorEngine.rootContext()->setContextProperty(QStringLiteral("uiPrefs"), &ui_prefs);
+        errorEngine.rootContext()->setContextProperty(
+            QStringLiteral("startupError"),
+            independent_editor.errorText()
+        );
+        errorEngine.loadFromModule("EchoDesktop", "EditorOpenError");
+        if (errorEngine.rootObjects().isEmpty())
+            return 1;
+        return QGuiApplication::exec();
+    }
+    const std::string catalog = "catalog.sqlite";
+    const std::string cache_root = "cache";
+
+    try {
+        auto session = echo::desktop::open_editor_session(".");
+        const auto& private_session = *session;
+        DesktopBackend backend(std::move(session));
+        VoxDubbingController vox_dubbing(private_session);
+        PlaybackController player;
+        PlaybackController material_player;
+        SoundAssemblyController sound_assembly(backend, player);
+        PlaybackController assembly_history_player;
+        SoundAssemblyController assembly_history(backend, assembly_history_player);
+        AssemblyWaveformController assembly_waveforms(
+            QString::fromStdString(catalog),
+            QString::fromStdString(cache_root)
+        );
+        LoudnessAnalysisController loudness_analyzer;
+        RenderExportController render_exporter(backend);
+        RenderedSpectralWorkingCopyController rendered_spectral_working_copy(backend);
+        BatchExportController batch_exporter(backend);
+        ImpulseResponseController impulse_response_controller(backend);
+        CreativeVfxPresets creative_vfx_presets;
+        InferencePreferences inference_prefs(echo::desktop::infer_runtime_credential_available());
+        SemanticSearchController semantic_search(
+            QString::fromStdString(catalog),
+            inference_prefs.runtimeEndpoint()
+        );
+        SelectionTranscriptionController selection_transcription(
+            QString::fromStdString(catalog),
+            QString::fromStdString(cache_root)
+        );
+        TranscriptExportController transcript_exporter;
+        GeneratedAudioController generated_narration(QString::fromStdString(catalog));
+        GeneratedAudioController generated_sound_material(
+            QString::fromStdString(catalog),
+            nullptr,
+            {},
+            GeneratedAudioController::Kind::SoundMaterial
+        );
+        AudioStreamImportController audio_stream_import(
+            QFileInfo(QString::fromStdString(catalog)).absolutePath()
+        );
+        SemanticSearchController material_search(
+            QString::fromStdString(catalog),
+            inference_prefs.runtimeEndpoint()
+        );
+        QObject::connect(
+            &inference_prefs,
+            &InferencePreferences::runtimeEndpointChanged,
+            &material_search,
+            [&] { material_search.setRuntimeEndpoint(inference_prefs.runtimeEndpoint()); }
+        );
+        SpectrogramPreviewController spectrogram_preview;
+        NoiseProfileController noise_profile;
+        ClickAnalysisController click_analysis;
+        QObject::connect(
+            &inference_prefs,
+            &InferencePreferences::runtimeEndpointChanged,
+            &semantic_search,
+            [&inference_prefs, &semantic_search] {
+                semantic_search.setRuntimeEndpoint(inference_prefs.runtimeEndpoint());
+            }
+        );
+        // Wave is an explicit private editor. No Library worker can start here.
+
+        QQmlApplicationEngine engine;
+        // Qt 6.11's default import paths start at qrc:/qt/qml, while Echo's
+        // executable module keeps its generated qmldir at qrc:/EchoDesktop.
+        engine.addImportPath(QStringLiteral("qrc:/"));
+        engine.rootContext()->setContextProperty(
+            QStringLiteral("audioStreamImport"),
+            &audio_stream_import
+        );
+        engine.rootContext()->setContextProperty(QStringLiteral("backend"), &backend);
+        engine.rootContext()->setContextProperty(QStringLiteral("voxDubbing"), &vox_dubbing);
+        engine.rootContext()->setContextProperty(
+            QStringLiteral("transcriptExporter"),
+            &transcript_exporter
+        );
+        engine.rootContext()->setContextProperty(
+            QStringLiteral("assemblyHistoryController"),
+            &assembly_history
+        );
+        engine.rootContext()->setContextProperty(
+            QStringLiteral("assemblyHistoryPlayer"),
+            &assembly_history_player
+        );
+        engine.rootContext()->setContextProperty(
+            QStringLiteral("generatedSoundMaterial"),
+            &generated_sound_material
+        );
+        engine.rootContext()->setContextProperty(
+            QStringLiteral("generatedNarration"),
+            &generated_narration
+        );
+        engine.rootContext()->setContextProperty(
+            QStringLiteral("selectionTranscription"),
+            &selection_transcription
+        );
+        engine.rootContext()->setContextProperty(
+            QStringLiteral("materialSearch"),
+            &material_search
+        );
+        engine.rootContext()->setContextProperty(
+            QStringLiteral("independentEditor"),
+            &independent_editor
+        );
+        engine.rootContext()->setContextProperty(
+            QStringLiteral("assemblyWaveforms"),
+            &assembly_waveforms
+        );
+        engine.rootContext()->setContextProperty(QStringLiteral("player"), &player);
+        engine.rootContext()->setContextProperty(QStringLiteral("noiseProfile"), &noise_profile);
+        engine.rootContext()->setContextProperty(QStringLiteral("clickAnalysis"), &click_analysis);
+        engine.rootContext()->setContextProperty(
+            QStringLiteral("materialPlayer"),
+            &material_player
+        );
+        engine.rootContext()->setContextProperty(
+            QStringLiteral("soundAssemblyController"),
+            &sound_assembly
+        );
+        engine.rootContext()->setContextProperty(
+            QStringLiteral("loudnessAnalyzer"),
+            &loudness_analyzer
+        );
+        engine.rootContext()->setContextProperty(
+            QStringLiteral("renderExporter"),
+            &render_exporter
+        );
+        engine.rootContext()->setContextProperty(
+            QStringLiteral("renderedSpectralWorkingCopy"),
+            &rendered_spectral_working_copy
+        );
+        engine.rootContext()->setContextProperty(QStringLiteral("batchExporter"), &batch_exporter);
+        engine.rootContext()->setContextProperty(
+            QStringLiteral("impulseResponseController"),
+            &impulse_response_controller
+        );
+        engine.rootContext()->setContextProperty(QStringLiteral("uiPrefs"), &ui_prefs);
+        engine.rootContext()->setContextProperty(
+            QStringLiteral("creativeVfxPresets"),
+            &creative_vfx_presets
+        );
+        engine.rootContext()->setContextProperty(
+            QStringLiteral("inferencePrefs"),
+            &inference_prefs
+        );
+        engine.rootContext()->setContextProperty(
+            QStringLiteral("semanticSearch"),
+            &semantic_search
+        );
+        engine.rootContext()->setContextProperty(
+            QStringLiteral("spectrogramPreview"),
+            &spectrogram_preview
+        );
+        ui_prefs.attachEngine(engine);
+        engine.rootContext()->setContextProperty(
+            QStringLiteral("waveVoxValidationPhase"),
+            qEnvironmentVariable("WAVE_DEBUG_VOX_PHASE")
+        );
+        engine.rootContext()->setContextProperty(
+            QStringLiteral("waveVoxValidationMode"),
+            qEnvironmentVariable("WAVE_DEBUG_VOX_MODE")
+        );
+        engine.rootContext()->setContextProperty(
+            QStringLiteral("independentSmokeRoot"),
+            qEnvironmentVariable("ECHO_DEBUG_INDEPENDENT_ROOT")
+        );
+        engine.rootContext()->setContextProperty(
+            QStringLiteral("independentSmokeReopen"),
+            qEnvironmentVariableIsSet("ECHO_DEBUG_INDEPENDENT_REOPEN")
+        );
+        engine.rootContext()->setContextProperty(
+            QStringLiteral("independentHandoffValidation"),
+            qEnvironmentVariableIsSet("ECHO_DEBUG_TOOL_HANDOFF")
+        );
+        engine.rootContext()->setContextProperty(
+            QStringLiteral("independentAiValidation"),
+            qEnvironmentVariableIsSet("ECHO_DEBUG_EDITOR_AI")
+        );
+        engine.rootContext()->setContextProperty(
+            QStringLiteral("independentClickValidation"),
+            qEnvironmentVariableIsSet("ECHO_DEBUG_CLICK_REPAIR")
+        );
+        engine.rootContext()->setContextProperty(
+            QStringLiteral("independentDisclosureValidation"),
+            qEnvironmentVariableIsSet("ECHO_DEBUG_SOURCE_DISCLOSURE")
+        );
+        engine.loadFromModule("EchoDesktop", "IndependentEditor");
+        if (!engine.rootObjects().isEmpty() && independent_editor.independent()
+            && !independent_editor.initialFiles().isEmpty()) {
+            QList<QUrl> inputs;
+            for (const auto& path : independent_editor.initialFiles())
+                inputs.append(QUrl::fromLocalFile(path));
+            auto* shell = engine.rootObjects().first();
+            QTimer::singleShot(0, shell, [shell, inputs] {
+                QMetaObject::invokeMethod(
+                    shell,
+                    "importAudioFiles",
+                    Q_ARG(QVariant, QVariant::fromValue(inputs))
+                );
+            });
+        }
+        if (engine.rootObjects().isEmpty()) {
+            std::cerr << "Wave QML shell failed to load" << std::endl;
+            return 1;
+        }
+#if defined(Q_OS_MACOS)
+        QObject* const root_object = engine.rootObjects().first();
+        QObject* const title_toolbar =
+            root_object->findChild<QObject*>(QStringLiteral("titleToolBar"));
+        const int title_bar_height =
+            title_toolbar == nullptr ? 48 : qRound(title_toolbar->property("height").toReal());
+        installMacTitleBarAlignment(qobject_cast<QQuickWindow*>(root_object), title_bar_height);
+#endif
+        if (!independent_editor.initialVoxClip().isEmpty()) {
+            auto* shell = engine.rootObjects().first();
+            const QUrl result = QUrl::fromLocalFile(independent_editor.initialVoxClip());
+            QTimer::singleShot(0, shell, [shell, result] {
+                QMetaObject::invokeMethod(shell, "openVoxResult", Q_ARG(QUrl, result));
+            });
+        }
+        // Optional fixture-driven independent editor workflow.
+        if (independent_editor.independent()
+            && qEnvironmentVariableIsSet("ECHO_DEBUG_INDEPENDENT_REPORT")
+            && !engine.rootObjects().isEmpty()) {
+            const QString reportPath = qEnvironmentVariable("ECHO_DEBUG_INDEPENDENT_REPORT");
+            QObject* root = engine.rootObjects().first();
+            auto* timer = new QTimer(root);
+            timer->setInterval(200);
+            QObject::connect(timer, &QTimer::timeout, root, [root, reportPath] {
+                const int stage = root->property("independentSmokeStage").toInt();
+                if ((stage == 3 || stage == 6)
+                    && !QFile::exists(reportPath + QStringLiteral(".%1.png").arg(stage))) {
+                    if (auto* window = qobject_cast<QQuickWindow*>(root))
+                        window->grabWindow().save(
+                            reportPath + QStringLiteral(".%1.png").arg(stage)
+                        );
+                }
+                const QByteArray report =
+                    root->property("independentSmokeReport").toString().toUtf8();
+                if (report.isEmpty())
+                    return;
+                QJsonObject object = QJsonDocument::fromJson(report).object();
+                object.insert(QStringLiteral("workspace"), QDir::currentPath());
+                QFile file(reportPath);
+                if (file.open(QIODevice::WriteOnly))
+                    file.write(QJsonDocument(object).toJson());
+                if (auto* window = qobject_cast<QQuickWindow*>(root))
+                    window->grabWindow().save(reportPath + QStringLiteral(".png"));
+                QGuiApplication::exit(object.value(QStringLiteral("ok")).toBool() ? 0 : 2);
+            });
+            timer->start();
+        }
+        // Headless smoke aids: ECHO_DEBUG_SCREENSHOT=/path.png captures the
+        // first window after the shell settles; ECHO_DEBUG_AUTOPLAY=/file.wav
+        // plays a recording first (used together for automated playback
+        // smoke). Both are dev-only.
+        if (const char* autoplay = std::getenv("ECHO_DEBUG_AUTOPLAY")) {
+            const QString autoplay_path = QString::fromUtf8(autoplay);
+            QTimer::singleShot(500, &player, [&player, autoplay_path] {
+                qInfo("autoplay: %s", qPrintable(autoplay_path));
+                player.play(autoplay_path);
+            });
+        }
+        if (std::getenv("ECHO_DEBUG_OPEN_SETTINGS") != nullptr) {
+            QObject* root = engine.rootObjects().first();
+            QTimer::singleShot(250, root, [root] {
+                QMetaObject::invokeMethod(root, "openSettings");
+            });
+        }
+        if (const char* shot = std::getenv("ECHO_DEBUG_SCREENSHOT")) {
+            if (auto* window = qobject_cast<QQuickWindow*>(engine.rootObjects().first())) {
+                const int delay =
+                    (std::getenv("ECHO_DEBUG_AUTOPLAY") || std::getenv("ECHO_DEBUG_OPEN_SETTINGS"))
+                        ? 3000
+                        : 800;
+                QTimer::singleShot(delay, window, [window, shot] {
+                    window->grabWindow().save(QString::fromUtf8(shot));
+                    QGuiApplication::exit(0);
+                });
+            }
+        }
+        return QGuiApplication::exec();
+    } catch (const rust::Error& error) {
+        std::cerr << "cannot open catalog " << catalog << ": " << error.what() << std::endl;
+        return 1;
+    }
+}

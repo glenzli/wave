@@ -1,0 +1,20 @@
+[package]
+name = "wave-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+serde_json.workspace = true
+echo-ai.workspace = true
+echo-bridge.workspace = true
+echo-catalog.workspace = true
+echo-core.workspace = true
+echo-desktop-bridge.workspace = true
+
+[lints]
+workspace = true

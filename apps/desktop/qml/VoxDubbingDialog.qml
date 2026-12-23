@@ -1,0 +1,285 @@
+//! Explicit Vox candidate review; the Rust owner admits media and advances
+//! the exact saved assembly in one transaction. QML owns the Undo gesture.
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import QtMultimedia
+import "Timecode.js" as Timecode
+
+Popup {
+    id: dialog
+    required property var workspace
+    required property var shell
+    property bool standalone: false
+    property string standalonePath: ""
+    property var tasks: []
+    property string taskId: ""
+    property var reviewed: null
+    property var reviewedSelection: null
+    property string errorText: ""
+    property string notice: ""
+    property int page: 0
+    readonly property var selectedTask: tasks.find(t => t.request.request_id === taskId) || null
+    readonly property var modes: [
+        {key: "overlay", label: qsTr("Overlay on a new track"), description: qsTr("The existing clips stay in place. The voice starts at the chosen time.")},
+        {key: "replace", label: qsTr("Replace a range"), description: qsTr("Only the chosen track or clip is cut. A shorter voice leaves a gap.")},
+        {key: "insert", label: qsTr("Insert and shift later audio"), description: qsTr("Clips crossing the anchor are split; later audio on every track moves right.")}
+    ]
+    readonly property string actionMode: modes[Math.max(0,modePicker.currentIndex)].key
+    readonly property var targetTrack: workspace.tracks[trackPicker.currentIndex] || null
+    readonly property var trackClip: targetTrack ? targetTrack.clips.find(c => c.id === workspace.selectedClipId) || null : null
+    readonly property var startValue: Timecode.parse(startInput.text)
+    readonly property var endValue: actionMode === "insert" ? startValue : Timecode.parse(endInput.text)
+    readonly property bool rangeValid: !!targetTrack && startValue !== null && endValue !== null
+        && startValue >= 0 && endValue <= workspace.durationMillis
+        && (actionMode === "insert" ? startValue === endValue : endValue > startValue)
+        && (actionMode !== "overlay" || workspace.tracks.length < 8)
+        && (!(actionMode === "replace" && selectedOnly.checked && trackClip)
+            || startValue >= trackClip.timelineStartMillis && endValue <= trackClip.timelineStartMillis + trackClip.sourceEndMillis - trackClip.sourceStartMillis)
+    readonly property bool canApply: !!reviewed && !shell.processing && (standalone
+        ? (!workspace.hasDocument || rangeValid)
+        : !!selectedTask && selectedTask.status === "returned" && workspace.hasDocument)
+    parent: Overlay.overlay
+    x: Math.round((parent.width-width)/2); y: Math.round((parent.height-height)/2)
+    width: Math.min(760,parent.width-32); height: Math.min(660,parent.height-32)
+    padding: 20; modal: true; dim: true; focus: true
+    closePolicy: Popup.CloseOnEscape
+    background: Rectangle { radius: 12; color: Theme.panelRaised; border.color: Theme.border }
+    onClosed: { stopPreview(); reviewed = null; reviewedSelection = null; }
+    Timer {
+        interval: 1500; repeat: true
+        running: dialog.opened && !dialog.standalone && dialog.page === 1
+        onTriggered: dialog.refreshTasks(false)
+    }
+    MediaPlayer {
+        id: preview
+        audioOutput: AudioOutput { volume: 0.8 }
+        onErrorOccurred: dialog.errorText = qsTr("The returned voice could not be played.")
+    }
+    function stopPreview() { preview.stop(); preview.source = ""; }
+    function clearReview() { stopPreview(); reviewed = null; reviewedSelection = null; }
+    function resetTarget() {
+        const track = Math.max(0,workspace.selectedTrackIndex);
+        trackPicker.currentIndex = Math.min(track,workspace.tracks.length-1);
+        modePicker.currentIndex = 0;
+        const chosen = workspace.selectedClip;
+        const marker = workspace.markers.find(m=>m.id===workspace.selectedMarkerId && m.endMillis>m.startMillis);
+        let a = marker ? marker.startMillis : chosen ? chosen.timelineStartMillis : Math.round(workspace.playheadMillis);
+        let b = marker ? marker.endMillis : chosen ? chosen.timelineStartMillis+chosen.sourceEndMillis-chosen.sourceStartMillis : Math.min(workspace.durationMillis,a+1000);
+        if (a===b && b>0) a=Math.max(0,b-1000);
+        startInput.text=Timecode.format(a); endInput.text=Timecode.format(b);
+        selectedOnly.checked = !!chosen && workspace.selectionCount === 1;
+    }
+    function present() {
+        if (!workspace.hasDocument || !shell.flushDrafts()) return;
+        standalone=false; standalonePath=""; errorText=""; notice=""; clearReview();
+        workspace.stopPlayback(); materialPlayer.stop();
+        resetTarget(); refreshTasks(false);
+        page=tasks.some(t=>t.status==="returned" || t.status==="waiting") ? 1 : 0;
+        open();
+    }
+    function presentStandalone(url) {
+        standalone=true; standalonePath=voxDubbing.localPath(url);
+        errorText=""; notice=""; clearReview(); page=0; resetTarget(); open();
+        reviewSelection({request_id:null,standalone_path:standalonePath});
+    }
+    function placement() {
+        if (!rangeValid) return null;
+        return {project_id:workspace.document.id, revision_id:Number(workspace.document.revisionId),
+            mode:actionMode,track_id:targetTrack.id,
+            clip_id:actionMode==="replace" && selectedOnly.checked && trackClip ? trackClip.id : null,
+            start_ms:startValue,end_ms:endValue};
+    }
+    function createRequestForCurrent(spec, text, context, launchNow) {
+        if (!shell.flushDrafts() || workspace.revisionConflict || !spec) {
+            errorText=qsTr("Save the current project edit before requesting a voice."); return null;
+        }
+        // Flush may have advanced the revision. Always bind the displayed saved base.
+        spec.project_id=workspace.document.id; spec.revision_id=Number(workspace.document.revisionId);
+        const result=voxDubbing.create({placement:spec,text:text,context:context});
+        if (result.error) {errorText=result.error;return null;}
+        shell.projectDirty=true; clearReview(); notice=qsTr("Request saved. Return here after Vox sends the voice.");
+        errorText=""; taskId=result.request.request_id; standalone=false; page=1; refreshTasks(false);
+        if (launchNow) launchSelected();
+        return result;
+    }
+    function refreshTasks(clearError) {
+        if (!workspace.hasDocument) return;
+        const result=voxDubbing.tasks(workspace.document.id);
+        if (result.error) {errorText=result.error;return;}
+        tasks=result.tasks;
+        if (!tasks.some(t=>t.request.request_id===taskId)) taskId=tasks.length?tasks[0].request.request_id:"";
+        if (clearError) errorText="";
+    }
+    function launchSelected() {
+        if (!taskId) return;
+        const response=voxDubbing.launch(taskId);
+        errorText=response.error||"";
+        refreshTasks(false);
+    }
+    function cancelSelected() {
+        if (!taskId) return;
+        const response=voxDubbing.cancel(taskId);
+        errorText=response.error||"";
+        if (!response.error) {
+            clearReview(); shell.projectDirty=true; notice=qsTr("Request cancelled. A late return cannot change this project.");
+        }
+        refreshTasks(false);
+    }
+    function reviewRequest(id) {
+        taskId=id; refreshTasks(false);
+        if (!shell.flushDrafts()) {errorText=qsTr("Save the current project edit before reviewing a voice.");return false;}
+        return reviewSelection({request_id:id,standalone_path:null});
+    }
+    function reviewSelection(selection) {
+        clearReview(); errorText="";
+        const result=voxDubbing.review(selection);
+        if (result.error) {errorText=result.error;return false;}
+        reviewed=result; reviewedSelection=selection; preview.source=result.audioUrl;
+        return true;
+    }
+    function applyReviewed() {
+        if (!reviewed || !reviewedSelection || shell.processing || !shell.flushDrafts() || workspace.revisionConflict) {
+            errorText=qsTr("Save the current project edit before applying a voice.");return null;
+        }
+        const target = workspace.hasDocument && standalone ? placement() : null;
+        if (workspace.hasDocument && standalone && !target) {errorText=qsTr("Choose a valid track and time range.");return null;}
+        const hadDocument=workspace.hasDocument;
+        workspace.stopPlayback(); materialPlayer.stop(); stopPreview();
+        const response=voxDubbing.apply({selection:reviewedSelection,manifest_hash:reviewed.manifest_hash,
+            project_id:hadDocument?workspace.document.id:null,
+            revision_id:hadDocument?Number(workspace.document.revisionId):null,placement:target,
+            overlay_name:qsTr("Vox voice")});
+        if (response.error) {errorText=response.error;refreshTasks(false);return null;}
+        stopPreview(); shell.projectDirty=true;
+        const revision=backend.soundAssembly(response.project_id);
+        backend.refresh(); shell.refreshSources();
+        if (!revision || revision.error) {
+            errorText=qsTr("The voice was saved. Reopen the project to see the updated timeline.");clearReview();return response;
+        }
+        if (hadDocument) workspace.acceptClipRevision(revision);
+        else workspace.loadRevision(revision);
+        shell.multitrack=true;
+        const location=workspace.clipLocation(response.clip_id);
+        if (location) workspace.selectClip(location.trackIndex,response.clip_id);
+        workspace.seekTo(workspace.selectedClip ? workspace.selectedClip.timelineStartMillis : 0);
+        clearReview(); refreshTasks(false); close();
+        return response;
+    }
+    function modeLabel(mode) { const item=modes.find(m=>m.key===mode);return item?item.label:mode; }
+    function statusLabel(status) {
+        switch(status) {
+        case "waiting": return qsTr("Waiting for Vox");
+        case "returned": return qsTr("Voice returned");
+        case "applied": return qsTr("Applied");
+        case "cancelled": return qsTr("Cancelled");
+        case "stale": return qsTr("Project version changed");
+        case "consumed": return qsTr("Already adopted or needs recovery");
+        default: return qsTr("Task folder unavailable");
+        }
+    }
+    function taskLabel(task) {
+        const q=task.request;
+        return modeLabel(q.mode)+" · "+Timecode.format(q.target.start_ms)+" · "+statusLabel(task.status);
+    }
+
+    contentItem: ColumnLayout {
+        spacing: 12
+        RowLayout {
+            Layout.fillWidth: true
+            Text { Layout.fillWidth: true; text: dialog.standalone ? qsTr("Import Vox voice") : qsTr("Vox dubbing"); font.pixelSize: 21; font.weight: Font.DemiBold; color: Theme.textPrimary }
+            EchoButton { text: qsTr("Close"); ghost: true; onClicked: dialog.close() }
+        }
+        RowLayout {
+            visible: !dialog.standalone; Layout.fillWidth: true
+            EchoButton { text: qsTr("New request"); ghost: true; selected: dialog.page===0; onClicked: {dialog.page=0;dialog.clearReview();dialog.errorText="";} }
+            EchoButton { text: qsTr("Requests (%1)").arg(dialog.tasks.length); ghost: true; selected: dialog.page===1; onClicked: {dialog.page=1;dialog.clearReview();dialog.refreshTasks(true);} }
+            Item {Layout.fillWidth:true}
+        }
+        Flickable {
+            Layout.fillWidth: true; Layout.fillHeight: true
+            clip: true; contentWidth: width; contentHeight: form.implicitHeight
+            boundsBehavior: Flickable.StopAtBounds
+            ScrollBar.vertical: ScrollBar {}
+            ColumnLayout {
+                id: form
+                width: parent.width; spacing: 12
+                ColumnLayout {
+                    visible: dialog.page===0 && dialog.workspace.hasDocument
+                    Layout.fillWidth: true; spacing: 8
+                    Text {text:qsTr("Placement");color:Theme.textPrimary;font.weight:Font.DemiBold}
+                    EchoComboBox {id:modePicker;objectName:"voxDubbingMode";Layout.fillWidth:true;textRole:"label";model:dialog.modes;Accessible.name:qsTr("Dubbing mode")}
+                    Text {Layout.fillWidth:true;text:dialog.modes[Math.max(0,modePicker.currentIndex)].description;wrapMode:Text.WordWrap;color:Theme.textSecondary}
+                    EchoComboBox {id:trackPicker;objectName:"voxDubbingTrack";Layout.fillWidth:true;model:dialog.workspace.tracks.map(t=>t.name);Accessible.name:qsTr("Target track")}
+                    RowLayout {
+                        Layout.fillWidth:true
+                        ColumnLayout {
+                            Layout.fillWidth:true
+                            Text {text:dialog.actionMode==="insert"?qsTr("Insertion time"):qsTr("Start");color:Theme.textSecondary}
+                            EchoTextField {id:startInput;objectName:"voxDubbingStart";Layout.fillWidth:true;font.family:"Menlo";Accessible.name:qsTr("Start time")}
+                        }
+                        ColumnLayout {
+                            visible:dialog.actionMode!=="insert";Layout.fillWidth:true
+                            Text {text:qsTr("End");color:Theme.textSecondary}
+                            EchoTextField {id:endInput;objectName:"voxDubbingEnd";Layout.fillWidth:true;font.family:"Menlo";Accessible.name:qsTr("End time")}
+                        }
+                    }
+                    EchoCheckBox {id:selectedOnly;visible:dialog.actionMode==="replace" && !!dialog.trackClip;text:qsTr("Replace only the selected clip")}
+                    Text {Layout.fillWidth:true;visible:!dialog.rangeValid;text:qsTr("Choose a valid range within the project and an available track.");wrapMode:Text.WordWrap;color:Theme.warningText;font.pixelSize:Theme.fontMeta}
+                }
+                ColumnLayout {
+                    visible:!dialog.standalone && dialog.page===0;Layout.fillWidth:true;spacing:8
+                    Text {text:qsTr("Voice text (optional)");color:Theme.textSecondary}
+                    TextArea {id:voiceText;objectName:"voxDubbingText";Layout.fillWidth:true;Layout.preferredHeight:84;wrapMode:TextEdit.Wrap;color:Theme.textPrimary;selectByMouse:true;placeholderText:qsTr("Enter the words to speak")}
+                    Text {text:qsTr("Context for Vox (optional)");color:Theme.textSecondary}
+                    TextArea {id:contextText;Layout.fillWidth:true;Layout.preferredHeight:64;wrapMode:TextEdit.Wrap;color:Theme.textPrimary;selectByMouse:true;placeholderText:qsTr("Notes for the voice performer or AI")}
+                    Text {Layout.fillWidth:true;text:qsTr("Vox receives these texts and the timeline target.");wrapMode:Text.WordWrap;color:Theme.textMuted;font.pixelSize:Theme.fontMeta}
+                    EchoButton {objectName:"voxDubbingCreate";Layout.alignment:Qt.AlignRight;text:qsTr("Create request and open Vox");enabled:dialog.rangeValid&&!dialog.shell.processing;onClicked:dialog.createRequestForCurrent(dialog.placement(),voiceText.text,contextText.text,true)}
+                }
+                ColumnLayout {
+                    visible:!dialog.standalone && dialog.page===1;Layout.fillWidth:true;spacing:8
+                    Text {visible:!dialog.tasks.length;Layout.fillWidth:true;text:qsTr("No dubbing requests in this project yet.");color:Theme.textMuted}
+                    ListView {
+                        id:taskList; visible:dialog.tasks.length>0; Layout.fillWidth:true;Layout.preferredHeight:Math.min(180,dialog.tasks.length*52);clip:true;model:dialog.tasks
+                        delegate: AbstractButton {
+                            required property var modelData
+                            width:taskList.width;height:52
+                            onClicked:{dialog.taskId=modelData.request.request_id;dialog.clearReview();dialog.errorText="";}
+                            background:Rectangle {radius:6;color:dialog.taskId===modelData.request.request_id?Theme.accentSurfaceQuiet:Theme.control;border.color:dialog.taskId===modelData.request.request_id?Theme.accent:Theme.border}
+                            contentItem: Column {
+                                anchors.fill:parent;anchors.margins:8;spacing:4
+                                Text {width:parent.width;text:dialog.taskLabel(modelData);color:Theme.textPrimary;elide:Text.ElideRight}
+                                Text {width:parent.width;text:modelData.request.text||"";color:Theme.textMuted;elide:Text.ElideRight;font.pixelSize:Theme.fontMeta;textFormat:Text.PlainText}
+                            }
+                        }
+                    }
+                    RowLayout {
+                        Layout.fillWidth:true
+                        EchoButton {text:qsTr("Check return");ghost:true;onClicked:dialog.refreshTasks(true)}
+                        EchoButton {text:qsTr("Open Vox");ghost:true;enabled:!!dialog.selectedTask && dialog.selectedTask.status==="waiting";onClicked:dialog.launchSelected()}
+                        EchoButton {text:qsTr("Review voice");enabled:!!dialog.selectedTask && dialog.selectedTask.status==="returned";onClicked:dialog.reviewRequest(dialog.taskId)}
+                        Item {Layout.fillWidth:true}
+                        EchoButton {text:qsTr("Cancel request");ghost:true;enabled:!!dialog.selectedTask && ["waiting","returned","stale","unavailable"].includes(dialog.selectedTask.status);onClicked:dialog.cancelSelected()}
+                    }
+                    Text {Layout.fillWidth:true;visible:!!dialog.selectedTask && dialog.selectedTask.status==="stale";text:qsTr("The project has changed. Create a new request from the current timeline.");wrapMode:Text.WordWrap;color:Theme.warningText}
+                }
+                ColumnLayout {
+                    visible:!!dialog.reviewed;Layout.fillWidth:true;spacing:8
+                    Rectangle {Layout.fillWidth:true;implicitHeight:1;color:Theme.border}
+                    Text {text:qsTr("Returned voice");font.weight:Font.DemiBold;color:Theme.textPrimary}
+                    Text {Layout.fillWidth:true;text:dialog.reviewed?qsTr("%1 ms · %2 Hz · %3 channels · AI-generated").arg(dialog.reviewed.manifest.duration_ms).arg(dialog.reviewed.manifest.sample_rate_hz).arg(dialog.reviewed.manifest.channels):"";wrapMode:Text.WordWrap;color:Theme.textSecondary}
+                    Text {Layout.fillWidth:true;text:dialog.reviewed?dialog.reviewed.manifest.text:"";wrapMode:Text.WordWrap;color:Theme.textPrimary;textFormat:Text.PlainText}
+                    Text {Layout.fillWidth:true;visible:!!dialog.reviewed && !dialog.standalone;text:dialog.reviewed && dialog.reviewed.request?dialog.modeLabel(dialog.reviewed.request.mode)+" · "+Timecode.format(dialog.reviewed.request.target.start_ms)+" – "+Timecode.format(dialog.reviewed.request.target.end_ms):"";color:Theme.textSecondary}
+                    RowLayout {
+                        Layout.fillWidth:true
+                        EchoButton {text:preview.playbackState===MediaPlayer.PlayingState?qsTr("Pause preview"):qsTr("Listen");ghost:true;onClicked:preview.playbackState===MediaPlayer.PlayingState?preview.pause():preview.play()}
+                        ProgressBar {Layout.fillWidth:true;from:0;to:Math.max(1,preview.duration);value:preview.position}
+                        EchoButton {objectName:"voxDubbingApply";text:qsTr("Apply voice");enabled:dialog.canApply;onClicked:dialog.applyReviewed()}
+                    }
+                }
+            }
+        }
+        Text {Layout.fillWidth:true;visible:!!dialog.errorText;text:dialog.errorText;wrapMode:Text.WordWrap;color:Theme.warningText;font.pixelSize:Theme.fontMeta;textFormat:Text.PlainText}
+        Text {Layout.fillWidth:true;visible:!dialog.errorText&&!!dialog.notice;text:dialog.notice;wrapMode:Text.WordWrap;color:Theme.textMuted;font.pixelSize:Theme.fontMeta}
+    }
+}

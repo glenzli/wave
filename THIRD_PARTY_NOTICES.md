@@ -31,5 +31,9 @@ Storybook Co-Editor implementations. Copyright (c) 2026 Glen Li. Wave's own
 editor tools, project context, proposal review and persistence use the local
 Wave engine. The license terms are retained under [LICENSE](LICENSE).
 
-Wave uses the Infer Runtime SDK. Infer Runtime distributes its model weights
-under the licenses documented by the Runtime project.
+## Infer Runtime client
+
+Wave includes a [snapshot of the Infer Runtime Rust client](vendor/infer-runtime/README.md)
+under the upstream [Apache 2.0 license](vendor/infer-runtime/LICENSE-APACHE).
+Infer Runtime distributes its model weights under the licenses documented by
+the Runtime project.

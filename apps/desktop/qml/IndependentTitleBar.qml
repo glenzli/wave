@@ -9,6 +9,7 @@ EchoWindowChrome {
     required property bool dirty
     required property bool processing
     required property bool hasSource
+    required property bool hasProject
     required property bool multitrack
     property bool canUndo: false
     property bool canRedo: false
@@ -16,6 +17,7 @@ EchoWindowChrome {
     signal waveformRequested()
     signal multitrackRequested()
     signal openProjectRequested()
+    signal closeProjectRequested()
     signal saveRequested()
     signal exportRequested()
     signal undoRequested()
@@ -53,10 +55,11 @@ EchoWindowChrome {
                 font.weight: Font.Medium
                 elide: Text.ElideMiddle
                 maximumLineCount: 1
-                ToolTip.visible: titleHover.hovered
-                ToolTip.text: titleBar.projectStatus || titleBar.projectName
-                ToolTip.delay: 600
                 HoverHandler { id: titleHover }
+                EchoToolTip {
+                    hovered: titleHover.hovered
+                    text: titleBar.projectStatus || titleBar.projectName
+                }
             }
             Rectangle {
                 objectName: "projectDirtyMarker"
@@ -132,10 +135,20 @@ EchoWindowChrome {
             }
             EchoIconButton {
                 objectName: "saveProjectButton"
-                source: "qrc:/EchoDesktop/icons/recipe-save.svg"
+                source: "qrc:/EchoDesktop/icons/save.svg"
                 toolTipText: qsTr("Save project")
                 enabled: !titleBar.processing
                 onClicked: titleBar.saveRequested()
+            }
+            EchoIconButton {
+                objectName: "closeProjectButton"
+                source: "qrc:/EchoDesktop/icons/circle-x.svg"
+                toolTipText: qsTr("Close project")
+                icon.color: enabled ? Theme.destructiveText : Theme.textDisabled
+                hoverSurfaceColor: Qt.alpha(Theme.destructiveText, 0.10)
+                visible: titleBar.hasProject
+                enabled: !titleBar.processing
+                onClicked: titleBar.closeProjectRequested()
             }
             EchoIconButton {
                 objectName: "exportAudioButton"

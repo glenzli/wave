@@ -3238,6 +3238,10 @@
             <translation>关闭窗口</translation>
         </message>
         <message>
+            <source>Close project</source>
+            <translation>关闭工程</translation>
+        </message>
+        <message>
             <location line="+2" />
             <source>Settings</source>
             <translation>设置</translation>
@@ -3568,6 +3572,10 @@
         <message>
             <source>Export mix…</source>
             <translation>导出混音…</translation>
+        </message>
+        <message>
+            <source>Close project</source>
+            <translation>关闭工程</translation>
         </message>
         <message>
             <source>Open project…</source>

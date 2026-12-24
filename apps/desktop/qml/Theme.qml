@@ -88,6 +88,8 @@ QtObject {
     readonly property color buttonGhostPressed: controlPressed
     readonly property color buttonBorder: effectiveDark ? "#494b50" : "#d6d7d4"
     readonly property color focusRing: effectiveDark ? "#76a6d4" : "#5a91cb"
+    readonly property color tooltipSurface: effectiveDark ? "#383b40" : "#292d33"
+    readonly property color tooltipText: "#f6f7f8"
 
     // Structure and borders
     readonly property color border: effectiveDark ? "#36373a" : "#dedfdb"

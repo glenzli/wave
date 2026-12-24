@@ -12,6 +12,7 @@ Button {
 
     implicitWidth: Math.max(38, label.implicitWidth + 18)
     implicitHeight: Theme.compactControlHeight
+    hoverEnabled: true
     padding: 0
     background: Item {
         Rectangle {
@@ -51,7 +52,8 @@ Button {
     Accessible.name: toolTipText
     Accessible.checkable: true
     Accessible.checked: selected
-    ToolTip.visible: hovered
-    ToolTip.text: toolTipText
-    ToolTip.delay: 600
+    EchoToolTip {
+        hovered: tab.hovered && !tab.down
+        text: tab.toolTipText
+    }
 }

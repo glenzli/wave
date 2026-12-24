@@ -61,6 +61,7 @@ ApplicationWindow {
     property bool multitrack: false
     property bool assistantVisible: false
     property bool projectDirty: false
+    readonly property bool hasProject: !!independentEditor.projectPath || assets.length > 0 || assembly.hasDocument || projectDirty
     readonly property bool draftsRecoverable: !draftConflict && !editor.dirty && !assembly.dirty
     readonly property bool draftConflict: editor.projectRevisionConflict || editor.sourceRevisionConflict || assembly.revisionConflict
     readonly property string recoveryStatusText: draftConflict
@@ -70,6 +71,7 @@ ApplicationWindow {
     property bool ready: false
     property bool allowClose: false
     property bool closeAfterSave: false
+    property bool returnHomeOnClose: false
     property string notice: ""
     GeneratedMaterialMenu {
         id: emptyGenerationMenu
@@ -201,19 +203,33 @@ ApplicationWindow {
         }
         multitrack = true;
     }
-    function saveProject(saveAs: bool): void {
-        if (processing || !flushDrafts()) return;
+    function saveProject(saveAs: bool): bool {
+        if (processing || !flushDrafts()) return false;
         player.stop(); materialPlayer.stop();
         if (saveAs || !independentEditor.projectPath || !independentEditor.projectPath.toLowerCase().endsWith(".wave")) saveDialog.open();
         else independentEditor.saveProject(independentEditor.projectUrl);
+        return true;
     }
     function exportAudio(): void {
         if (processing) return;
         if (multitrack) assembly.exportMix(); else editor.openExport();
     }
+    function requestClose(returnHome: bool): void {
+        if (allowClose || closeDialog.visible || closeAfterSave) return;
+        if (audioEditDialog.visible) { notice=qsTr("Finish reviewing your audio edit before closing."); return; }
+        if (recordingDialog.visible) { notice=qsTr("Finish reviewing your recording before closing."); return; }
+        if (processing) { notice = qsTr("Finish or cancel the current operation before closing."); return; }
+        returnHomeOnClose = returnHome;
+        contentItem.forceActiveFocus();
+        if (projectDirty || editor.dirty || assembly.dirty) closeDialog.open();
+        else finishClose();
+    }
     function finishClose(): void {
+        if (returnHomeOnClose && !independentEditor.launchEditor([])) return;
         assembly.historyDialog.close();
-        independentEditor.finishSession(); allowClose = true; window.close();
+        independentEditor.finishSession();
+        allowClose = true;
+        Qt.callLater(() => window.close());
     }
     Component.onCompleted: {
         settingsDialog.uiPrefs = uiPrefs;
@@ -228,12 +244,7 @@ ApplicationWindow {
     onClosing: close => {
         if (allowClose) return;
         close.accepted = false;
-        if (audioEditDialog.visible) { notice=qsTr("Finish reviewing your audio edit before closing."); return; }
-        if (recordingDialog.visible) { notice=qsTr("Finish reviewing your recording before closing."); return; }
-        if (processing) { notice = qsTr("Finish or cancel the current operation before closing."); return; }
-        contentItem.forceActiveFocus();
-        if (projectDirty || editor.dirty || assembly.dirty) closeDialog.open();
-        else finishClose();
+        requestClose(false);
     }
     Connections {
         target: uiPrefs
@@ -265,6 +276,10 @@ ApplicationWindow {
             projectDirty = false;
             if (closeAfterSave) { closeAfterSave = false; finishClose(); }
         }
+        function onStateChanged(): void {
+            if (closeAfterSave && !independentEditor.busy && independentEditor.errorText)
+                closeAfterSave = false;
+        }
     }
     Timer {
         id: recoveryTimer; interval: 1500
@@ -288,6 +303,7 @@ ApplicationWindow {
             MenuItem { text: qsTr("Save project as…"); enabled: !window.processing; onTriggered: window.saveProject(true) }
             MenuItem { text: qsTr("Export audio…"); enabled: window.selectedAsset !== null && !window.processing; onTriggered: window.exportAudio() }
             MenuSeparator {}
+            MenuItem { text: qsTr("Close project"); enabled: window.hasProject && !window.processing; onTriggered: window.requestClose(true) }
             MenuItem { text: qsTr("Close window"); onTriggered: window.close() }
             MenuSeparator {}
             MenuItem { text: qsTr("Settings"); onTriggered: window.openSettings() }
@@ -321,6 +337,7 @@ ApplicationWindow {
         dirty: window.projectDirty
         processing: window.processing
         hasSource: window.selectedAsset !== null
+        hasProject: window.hasProject
         multitrack: window.multitrack
         canUndo: activeEditor.canUndo
         canRedo: activeEditor.canRedo
@@ -333,6 +350,7 @@ ApplicationWindow {
         onWaveformRequested: if (window.flushDrafts()) { window.clipId = ""; window.multitrack = false; }
         onMultitrackRequested: window.showMultitrack()
         onOpenProjectRequested: projectDialog.open()
+        onCloseProjectRequested: window.requestClose(true)
         onSaveRequested: window.saveProject(false)
         onExportRequested: window.exportAudio()
     }
@@ -587,8 +605,7 @@ ApplicationWindow {
                     text: qsTr("Save project")
                     onClicked: {
                         closeDialog.close();
-                        window.closeAfterSave = true;
-                        window.saveProject(false);
+                        window.closeAfterSave = window.saveProject(false);
                     }
                 }
             }

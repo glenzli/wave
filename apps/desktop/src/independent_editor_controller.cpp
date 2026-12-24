@@ -204,8 +204,9 @@ void IndependentEditorController::saveProject(const QUrl& destination) {
 }
 
 bool IndependentEditorController::spawn(const QStringList& arguments) {
+    // A replacement window can outlive the private workspace that launched it.
     const bool started =
-        QProcess::startDetached(QCoreApplication::applicationFilePath(), arguments);
+        QProcess::startDetached(QCoreApplication::applicationFilePath(), arguments, sessionHome_);
     if (!started) {
         errorText_ = tr("The editor window could not be opened.");
         emit stateChanged();

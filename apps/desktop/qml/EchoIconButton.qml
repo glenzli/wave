@@ -13,12 +13,14 @@ Button {
     property bool selected: checkable && checked
     property color selectedSurfaceColor: Theme.accentSurfaceQuiet
     property color selectedIconColor: Theme.accentSelectionText
+    property color hoverSurfaceColor: Theme.buttonGhostHover
     property int iconSize: 16
     property int buttonSize: Theme.compactControlHeight
     property int cornerRadius: Theme.compactControlRadius
 
     implicitWidth: buttonSize
     implicitHeight: buttonSize
+    hoverEnabled: true
     padding: 0
     focusPolicy: Qt.NoFocus
     display: AbstractButton.IconOnly
@@ -28,14 +30,16 @@ Button {
     icon.color: !control.enabled ? Theme.textDisabled
         : control.selected ? control.selectedIconColor : Theme.textSecondary
 
-    ToolTip.visible: hovered && toolTipText.length > 0
-    ToolTip.text: toolTipText
-    ToolTip.delay: 600
+    EchoToolTip {
+        hovered: control.hovered && !control.down
+        text: control.toolTipText
+    }
 
     Accessible.name: accessibleName
 
     background: Rectangle {
         radius: cornerRadius
+        Behavior on color { ColorAnimation { duration: 100 } }
         color: {
             if (!control.enabled) {
                 return Theme.transparent
@@ -45,7 +49,7 @@ Button {
                                         : Theme.buttonGhostPressed
             }
             if (control.hovered) {
-                return control.selected ? Theme.accentSurface : Theme.buttonGhostHover
+                return control.selected ? Theme.accentSurface : control.hoverSurfaceColor
             }
             return control.selected ? control.selectedSurfaceColor : Theme.transparent
         }

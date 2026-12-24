@@ -26,9 +26,10 @@ TestCase {
         y: 80
         width: testCase.width; height: implicitHeight
         hostWindow: host; projectName: "A long field recording project with music and narration.echo"
-        dirty: true; processing: false; hasSource: true; multitrack: false
+        dirty: true; processing: false; hasSource: true; hasProject: true; multitrack: false
     }
     SignalSpy { id: openAction; target: independent; signalName: "openProjectRequested" }
+    SignalSpy { id: closeAction; target: independent; signalName: "closeProjectRequested" }
     SignalSpy { id: modeAction; target: independent; signalName: "multitrackRequested" }
     SignalSpy { id: undoAction; target: independent; signalName: "undoRequested" }
     SignalSpy { id: redoAction; target: independent; signalName: "redoRequested" }
@@ -41,14 +42,16 @@ TestCase {
         const center = Theme.titleBarHeight / 2;
         verify(Math.abs(centerY(brand, library) - center) < 0.6);
         compare(centerY(button, library), center);
-        for (const name of ["waveformModeButton", "multitrackModeButton", "openProjectButton", "saveProjectButton", "waveAssistantButton"])
+        for (const name of ["waveformModeButton", "multitrackModeButton", "openProjectButton", "saveProjectButton", "closeProjectButton", "waveAssistantButton"])
             compare(centerY(findChild(independent, name), independent), center);
     }
     function test_document_header_stays_centered_and_separate_data() {
-        return [{tag:"minimum",w:1240},{tag:"wide",w:1800},{tag:"fullscreen",w:1500,full:true}];
+        return [{tag:"minimum",w:1240},{tag:"minimum-multitrack",w:1240,multitrack:true},
+                {tag:"wide",w:1800},{tag:"fullscreen",w:1500,full:true}];
     }
     function test_document_header_stays_centered_and_separate(data) {
         testCase.width=data.w;host.visibility=data.full ? Window.FullScreen : Window.Windowed;
+        independent.multitrack=!!data.multitrack;
         verify(waitForPolish(independent.Window.window));
         verify(waitForRendering(independent));
         const modes=findChild(independent,"editorModes");
@@ -58,6 +61,7 @@ TestCase {
         verify(identity.mapToItem(independent,identity.width,0).x+12<=left);
         verify(left+modes.width+12<=actions.mapToItem(independent,0,0).x);
         if (Qt.platform.os==="osx") compare(independent.leftPadding,data.full ? 16 : 88);
+        independent.multitrack=false;
     }
     function test_unsaved_marker_stays_next_to_the_project_name() {
         const projectTitle = findChild(independent, "projectTitle");
@@ -79,6 +83,46 @@ TestCase {
         mouseClick(findChild(independent,"openProjectButton"));
         compare(openAction.count,1);
         independent.processing=false;
+    }
+    function test_project_close_action_requires_a_project_and_idleness() {
+        const button = findChild(independent, "closeProjectButton");
+        compare(button.text, "");
+        compare(button.toolTipText, "Close project");
+        verify(button.source.toString().endsWith("/circle-x.svg"));
+        compare(button.icon.color, Theme.destructiveText);
+        closeAction.clear();
+        host.moves = 0;
+        const save = findChild(independent, "saveProjectButton");
+        verify(save.source.toString().endsWith("/save.svg"));
+        mouseClick(button);
+        compare(closeAction.count, 1);
+        compare(host.moves, 0);
+        independent.processing = true;
+        compare(button.icon.color, Theme.textDisabled);
+        mouseClick(button);
+        compare(closeAction.count, 1);
+        independent.processing = false;
+        independent.hasProject = false;
+        verify(!button.visible);
+        independent.hasProject = true;
+    }
+    function test_hover_tooltip_uses_the_workbench_style() {
+        const button = findChild(independent, "openProjectButton");
+        const hint = findChild(button, "echoToolTip");
+        mouseMove(testCase, 10, 150);
+        tryCompare(hint, "active", false);
+        mouseMove(button, button.width / 2, button.height / 2);
+        tryCompare(button, "hovered", true);
+        tryCompare(hint, "active", true);
+        verify(hint.item);
+        tryCompare(hint.item, "opened", true);
+        compare(hint.item.text, button.toolTipText);
+        compare(hint.item.background.color, Theme.tooltipSurface);
+        verify(hint.item.background.radius > 0);
+        verify(hint.item.y >= button.height);
+        mouseMove(testCase, 10, 150);
+        tryCompare(hint, "active", false);
+        verify(!hint.item);
     }
     function test_history_icons_preserve_availability_and_route_without_drag() {
         undoAction.clear();redoAction.clear();host.moves=0;

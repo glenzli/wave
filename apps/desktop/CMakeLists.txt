@@ -14,7 +14,7 @@ find_program(ECHO_CARGO_EXECUTABLE cargo REQUIRED)
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 if(CMAKE_BUILD_TYPE STREQUAL "Release")
     set(ECHO_CARGO_PROFILE release)
-    set(ECHO_CARGO_PROFILE_ARGUMENT --release)
+    set(ECHO_CARGO_PROFILE_ARGUMENT --release --locked)
 else()
     set(ECHO_CARGO_PROFILE debug)
     set(ECHO_CARGO_PROFILE_ARGUMENT)
@@ -34,6 +34,9 @@ file(
     "${PROJECT_SOURCE_DIR}/crates/*/build.rs"
     "${PROJECT_SOURCE_DIR}/crates/*/src/*.rs"
     "${PROJECT_SOURCE_DIR}/crates/*/src/**/*.rs"
+    "${PROJECT_SOURCE_DIR}/vendor/infer-runtime/Cargo.toml"
+    "${PROJECT_SOURCE_DIR}/vendor/infer-runtime/crates/*/Cargo.toml"
+    "${PROJECT_SOURCE_DIR}/vendor/infer-runtime/crates/*/src/*.rs"
     "${PROJECT_SOURCE_DIR}/cpp/echo-audio/include/*.hpp"
     "${PROJECT_SOURCE_DIR}/cpp/echo-audio/src/*.cpp"
     "${PROJECT_SOURCE_DIR}/cpp/echo-audio/src/*.hpp"
@@ -65,6 +68,10 @@ if(APPLE)
     # Rust static library so the final app does not raise mixed-minimum
     # warnings.
     list(APPEND ECHO_CARGO_ENV MACOSX_DEPLOYMENT_TARGET=26.0)
+    if(CMAKE_BUILD_TYPE STREQUAL "Release")
+        # Automatic stripping can misalign proc-macro dylibs with the macOS 27 linker.
+        list(APPEND ECHO_CARGO_ENV "RUSTFLAGS=$ENV{RUSTFLAGS} -C strip=none")
+    endif()
 endif()
 
 add_custom_command(
@@ -265,6 +272,7 @@ qt_add_qml_module(
         qml/EchoButton.qml
         qml/EchoIcon.qml
         qml/EchoIconButton.qml
+        qml/EchoToolTip.qml
         qml/EchoParameterSlider.qml
         qml/EchoStereoMeter.qml
         qml/EchoSegmentedControl.qml
@@ -354,6 +362,8 @@ qt_add_qml_module(
         icons/waveform-height.svg
         icons/mic.svg
         icons/folder.svg
+        icons/circle-x.svg
+        icons/save.svg
         icons/panel-left.svg
         icons/scissors.svg
         icons/copy.svg

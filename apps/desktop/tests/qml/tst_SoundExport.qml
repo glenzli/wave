@@ -72,7 +72,8 @@ TestCase {
         draft.dirty=false;dialog.startExport();
         exporter.outputPath="/synthetic-delivery.wav";exporter.errorText="Source labels changed";exporter.running=false;
         const receipt=findChild(dialog,"exportReceipt"), failure=findChild(dialog,"exportFailure"), path=findChild(dialog,"exportCreatedPath");
-        verify(receipt && receipt.visible);compare(receipt.text,"Audio created, but Echo could not save its source record.");
+        verify(receipt && receipt.visible);
+        compare(receipt.text, "Audio created, but Wave could not save its source record.");
         verify(!failure.visible);verify(path.visible);verify(path.text.includes("/synthetic-delivery.wav"));
         dialog.close();dialog.present();tryCompare(dialog,"opened",true);
         verify(!receipt.visible && !failure.visible && !path.visible,"new export dialog must not show an old receipt");

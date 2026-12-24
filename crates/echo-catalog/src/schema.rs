@@ -169,30 +169,47 @@ pub(crate) const AUDIO_FORMATS_PREDECESSOR: CatalogSchemaRevision =
     CatalogSchemaRevision::new(20_260_922, 2);
 pub(crate) const MEMORY_INFO_PREDECESSOR: CatalogSchemaRevision =
     CatalogSchemaRevision::new(20_260_922, 3);
-pub(crate) const SCHEMA_VERSION: CatalogSchemaRevision = CatalogSchemaRevision::new(20_260_922, 4);
+pub(crate) const PRE_MIXER_SCHEMA_VERSION: CatalogSchemaRevision =
+    CatalogSchemaRevision::new(20_260_922, 4);
+pub(crate) const SCHEMA_VERSION: CatalogSchemaRevision = CatalogSchemaRevision::new(20_261_224, 1);
 
-pub(crate) const SCHEMA_IDENTITY: &str = "echo-catalog-20260922.4-memory-info";
+pub(crate) const PRE_MIXER_SCHEMA_IDENTITY: &str = "echo-catalog-20260922.4-memory-info";
+pub(crate) const SCHEMA_IDENTITY: &str = "echo-catalog-20261224.1-assembly-mixer";
 
-pub(crate) const SOUND_ASSEMBLY_MIGRATION_SQL: &str = r"
-CREATE TABLE IF NOT EXISTS sound_assemblies (
-    id                 TEXT PRIMARY KEY,
-    created_at_millis  INTEGER NOT NULL CHECK (created_at_millis >= 0),
-    updated_at_millis  INTEGER NOT NULL CHECK (updated_at_millis >= created_at_millis),
-    archived_at_millis INTEGER CHECK (archived_at_millis >= updated_at_millis)
-);
-
-CREATE TABLE IF NOT EXISTS sound_assembly_revisions (
+macro_rules! assembly_revision_table {
+    ($name:literal) => {
+        concat!(
+            "CREATE TABLE IF NOT EXISTS ",
+            $name,
+            r" (
     id                    INTEGER PRIMARY KEY AUTOINCREMENT,
     assembly_id           TEXT NOT NULL REFERENCES sound_assemblies(id),
     revision_number       INTEGER NOT NULL CHECK (revision_number > 0),
     name                  TEXT NOT NULL CHECK (length(trim(name)) > 0),
     document_json         TEXT NOT NULL CHECK (json_valid(document_json)),
     duration_millis       INTEGER NOT NULL CHECK (duration_millis > 0),
-    track_count           INTEGER NOT NULL CHECK (track_count BETWEEN 1 AND 8),
+    track_count           INTEGER NOT NULL CHECK (track_count BETWEEN 1 AND 32),
     clip_count            INTEGER NOT NULL CHECK (clip_count BETWEEN 1 AND 256),
     created_at_millis     INTEGER NOT NULL CHECK (created_at_millis >= 0),
     UNIQUE (assembly_id, revision_number)
+);"
+        )
+    };
+}
+
+pub(crate) mod assembly_capacity;
+
+pub(crate) const SOUND_ASSEMBLY_MIGRATION_SQL: &str = concat!(
+    r"
+CREATE TABLE IF NOT EXISTS sound_assemblies (
+    id                 TEXT PRIMARY KEY,
+    created_at_millis  INTEGER NOT NULL CHECK (created_at_millis >= 0),
+    updated_at_millis  INTEGER NOT NULL CHECK (updated_at_millis >= created_at_millis),
+    archived_at_millis INTEGER CHECK (archived_at_millis >= updated_at_millis)
 );
+",
+    assembly_revision_table!("sound_assembly_revisions"),
+    r"
 
 CREATE INDEX IF NOT EXISTS sound_assembly_revisions_latest
     ON sound_assembly_revisions (assembly_id, revision_number DESC);
@@ -232,7 +249,8 @@ CREATE TABLE IF NOT EXISTS sound_assembly_exports (
 
 CREATE INDEX IF NOT EXISTS sound_assembly_exports_created
     ON sound_assembly_exports (assembly_id, created_at_millis DESC, id DESC);
-";
+"
+);
 
 pub(crate) const ORIGINAL_FIRST_SPECTRAL_MIGRATION_SQL: &str = r#"
 ALTER TABLE asset_adjustment_revisions

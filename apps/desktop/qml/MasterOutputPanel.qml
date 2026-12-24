@@ -19,10 +19,7 @@ Rectangle {
 
     implicitWidth: 286
     implicitHeight: 286
-    radius: Theme.panelRadius
     color: Theme.parameterPanel
-    border.width: 1
-    border.color: Theme.border
 
     function decibels(centibels: int): string {
         return (centibels / 100).toFixed(1) + " dBTP";

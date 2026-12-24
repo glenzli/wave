@@ -15,10 +15,7 @@ Rectangle {
 
     implicitWidth: 560
     implicitHeight: 318
-    radius: Theme.panelRadius
     color: Theme.parameterPanel
-    border.width: 1
-    border.color: Theme.border
 
     function frequency(hertz: int): string {
         return hertz >= 1000 ? (hertz / 1000).toFixed(hertz % 1000 === 0 ? 0 : 1) + " kHz" : hertz + " Hz";

@@ -28,6 +28,9 @@ class SoundAssemblyController : public QObject {
     Q_PROPERTY(qreal integratedLufs READ integratedLufs NOTIFY stateChanged)
     Q_PROPERTY(qreal truePeakDbtp READ truePeakDbtp NOTIFY stateChanged)
     Q_PROPERTY(QString errorText READ errorText NOTIFY stateChanged)
+    Q_PROPERTY(int trackLimit READ trackLimit CONSTANT)
+    Q_PROPERTY(int busLimit READ busLimit CONSTANT)
+    Q_PROPERTY(int insertLimit READ insertLimit CONSTANT)
 
   public:
     explicit SoundAssemblyController(
@@ -48,6 +51,15 @@ class SoundAssemblyController : public QObject {
 
     int reusedSourceCount() const {
         return reused_source_count_;
+    }
+    int trackLimit() const {
+        return static_cast<int>(echo::audio::kMaximumAssemblyTracks);
+    }
+    int busLimit() const {
+        return static_cast<int>(echo::audio::kMaximumAssemblyBuses);
+    }
+    int insertLimit() const {
+        return static_cast<int>(echo::audio::kMaximumAssemblyInserts);
     }
     [[nodiscard]] bool running() const;
     [[nodiscard]] bool hasPreview() const;

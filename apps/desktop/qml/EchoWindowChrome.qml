@@ -7,11 +7,11 @@ ToolBar {
     id: chrome
     required property var hostWindow
     objectName: "titleToolBar"
-    implicitHeight: 44
+    implicitHeight: Theme.titleBarHeight
     topPadding: 0
     bottomPadding: 0
     leftPadding: Math.max(SafeArea.margins.left,
-        Qt.platform.os === "osx" && hostWindow.visibility !== Window.FullScreen ? 96 : 16)
+        Qt.platform.os === "osx" && hostWindow.visibility !== Window.FullScreen ? 88 : 16)
     rightPadding: Math.max(SafeArea.margins.right, Qt.platform.os === "windows" ? 152 : 16)
     readonly property real windowCenterOffset: (rightPadding - leftPadding) / 2
     background: Rectangle {

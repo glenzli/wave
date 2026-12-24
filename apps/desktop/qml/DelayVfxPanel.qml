@@ -14,10 +14,7 @@ Rectangle {
     readonly property bool echoMode: Number(family.character || 0) === 1
     readonly property var parameters: echoMode ? family.echo || ({}) : family.slapback || ({})
 
-    radius: Theme.panelRadius
     color: Theme.parameterPanel
-    border.width: 1
-    border.color: Theme.border
 
     function updateHeader(name: string, value: var): void {
         const next = draft.creativeVfxFamily("delay");

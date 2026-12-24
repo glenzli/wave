@@ -10,10 +10,7 @@ Rectangle {
     id: panel
     required property var draft
     readonly property var family: draft.creativeVfxFamily("stereo")
-    radius: Theme.panelRadius
     color: Theme.parameterPanel
-    border.width: 1
-    border.color: Theme.border
 
     function updateValue(name: string, value: var): void {
         const next = draft.creativeVfxFamily("stereo");

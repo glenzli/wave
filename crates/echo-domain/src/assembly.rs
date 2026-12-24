@@ -9,20 +9,25 @@
 use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
+mod audio_edit;
+pub use audio_edit::{ProcessedAssembly, apply_audio_edit};
 mod dubbing;
 mod envelope;
 pub use dubbing::{DubbedAssembly, DubbingMode, DubbingPlacement, dub_assembly};
 mod marker;
 pub use envelope::{GainEnvelope, GainEnvelopePoint, MAX_GAIN_ENVELOPE_POINTS};
 pub use marker::{AssemblyMarker, MAX_ASSEMBLY_MARKERS};
+mod mix;
+pub use mix::{AssemblyBus, AssemblyInsert, AssemblySend, MAX_ASSEMBLY_BUSES};
 
 use crate::{
     AssemblyClipId, AssemblyTrackId, AssetId, FadeCurve, MAX_GAIN_CENTIBELS, MIN_GAIN_CENTIBELS,
     SoundAssemblyId,
 };
 
-pub const MAX_ASSEMBLY_TRACKS: usize = 8;
+pub const MAX_ASSEMBLY_TRACKS: usize = 32;
 pub const MAX_ASSEMBLY_CLIPS: usize = 256;
 // Four hours keeps a 48 kHz stereo PCM24 mixdown within classic RIFF/WAVE's
 // 32-bit data-chunk limit. RF64 can raise this contract in a later milestone.
@@ -252,6 +257,12 @@ pub struct AssemblyTrack {
     muted: bool,
     solo: bool,
     clips: Vec<AssemblyClip>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    inserts: Vec<AssemblyInsert>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    output_bus_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    sends: Vec<AssemblySend>,
 }
 
 impl AssemblyTrack {
@@ -296,6 +307,9 @@ impl AssemblyTrack {
             muted,
             solo,
             clips,
+            inserts: Vec::new(),
+            output_bus_id: None,
+            sends: Vec::new(),
         })
     }
 
@@ -450,6 +464,8 @@ pub struct SoundAssembly {
     tracks: Vec<AssemblyTrack>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     markers: Vec<AssemblyMarker>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    buses: Vec<AssemblyBus>,
 }
 
 impl SoundAssembly {
@@ -496,6 +512,7 @@ impl SoundAssembly {
             master,
             tracks,
             markers: Vec::new(),
+            buses: Vec::new(),
         })
     }
 
@@ -552,6 +569,11 @@ impl SoundAssembly {
     }
 
     #[must_use]
+    pub fn buses(&self) -> &[AssemblyBus] {
+        &self.buses
+    }
+
+    #[must_use]
     pub fn clip_count(&self) -> usize {
         self.tracks.iter().map(|track| track.clips().len()).sum()
     }
@@ -573,6 +595,7 @@ impl SoundAssembly {
     /// Returns the first violated document, master, track, or clip contract.
     pub fn validate(&self) -> Result<(), SoundAssemblyError> {
         self.validate_markers()?;
+        self.validate_mix()?;
         self.master.validate()?;
         for track in &self.tracks {
             track.validate()?;
@@ -609,13 +632,16 @@ pub enum SoundAssemblyError {
     InvalidLimiter,
     InvalidGainEnvelope,
     InvalidMarker,
+    InvalidMixer,
 }
 
 impl std::fmt::Display for SoundAssemblyError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(match self {
             Self::InvalidName => "assembly name must be non-empty and at most 120 characters",
-            Self::InvalidTrackCount => "assembly must contain between 1 and 8 tracks",
+            Self::InvalidTrackCount => {
+                return write!(formatter, "assembly must contain between 1 and {MAX_ASSEMBLY_TRACKS} tracks");
+            }
             Self::InvalidTrackName => "track name must be non-empty and at most 80 characters",
             Self::InvalidClipCount => "assembly must contain between 1 and 256 clips",
             Self::DuplicateTrackIdentity => "assembly track identities must be unique",
@@ -629,6 +655,7 @@ impl std::fmt::Display for SoundAssemblyError {
             Self::InvalidLimiter => "assembly limiter is outside the supported range",
             Self::InvalidGainEnvelope => "gain envelope requires ordered unique source times, at most 2048 points and gains from -96 to +12 dB",
             Self::InvalidMarker => "assembly markers require unique identities, names of 1 to 120 characters, valid times within four hours and at most 256 entries",
+            Self::InvalidMixer => "assembly insert, bus or send is outside the supported range",
         })
     }
 }

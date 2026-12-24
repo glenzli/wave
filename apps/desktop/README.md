@@ -15,6 +15,12 @@ Wave uses the independent editing shell over the inherited Rust Catalog and C++ 
 
 Legacy projects open as private copies; saving requests a new .wave destination. The current Debug bundle is in `../.wave-local-build/current-debug/Wave.app`.
 
+## Multitrack mixer
+
+Open **Mixer** in the multitrack toolbar or **Open track mixer** in a track menu. The Track tab controls the strip's output, ordered inserts and post-fader sends. The Buses tab creates and edits returns, including their inserts, gain, pan and mute. Each bus feeds the master output. For a reverb return, add a reverb insert to a bus with wet mix at 100%, then set the desired send level on a track.
+
+Projects support up to 32 tracks, 8 buses and 256 clips. Routing and insert changes participate in project undo and save. Playback and export run the same C++ mixer. Track and bus faders and send levels update during playback.
+
 ## Vox dubbing
 
 In the multitrack workspace use **Vox dubbing…**. Choose a mode, track, exact time interval, optionally a single clip for replacement, and text/context. Open Vox from Wave, produce a candidate and explicitly return it. In Wave choose the pending task, check the return, listen, and apply. The operation creates project material and a new immutable assembly revision. Undo restores the previous arrangement.
@@ -26,3 +32,23 @@ The launcher accepts `WAVE_VOX_BINARY` or `ECHO_VOX_BINARY` (absolute executable
 Development integration runs with isolated fixture roots and the production Qt/Rust/CXX paths. See `scripts/test_vox_dubbing_ui.py` for a reproducible fixture-driven workflow.
 
 Wave uses its own Infer Runtime consumer grant (`wave`) and protected credential store. The independent CLI can import a Wave-issued credential explicitly (`cargo run -p wave-cli -- import-infer-credential /protected/wave.token`). Vox dubbing runs in Vox with its own grant; no Wave credential is required for that workflow. The CPU editing and export paths remain available without inference.
+
+## Native AI editing and recording
+
+Use the title-bar AI button to open the conversation in the right sidebar. The inspector and the conversation share that column in both waveform and multitrack mode. The model picker reads the user's signed-in Codex or Gemini CLI. The AI stages validated native edit operations and offers local workflow actions; apply or dismiss a proposal in the review card. The conversation cannot access project file paths or audio. The source picker and selection determine the context; transcription text is optional. Use a new conversation to reset the active conversation context.
+
+The composer shows the active model and reasoning level. Open the picker to adjust the supported reasoning levels, or open its model row to choose from the Codex and Gemini catalogs. The model list’s **Provider settings** button opens the optional CLI executable path for each service.
+
+Wave's **AI audio repair** tool works on an original selection in the waveform editor or one exact pinned clip range in the multitrack editor. It prepares up to 60 seconds as canonical stereo 48 kHz WAV, uses the authorized Runtime capability, and retains independent verified candidates. Review the original and results, then keep the candidates or replace the timeline interval. The media, processing receipt and arrangement update are saved atomically; the arrangement supports one undo/redo action. For separation the vocals and accompaniment can share the same timeline location. The model processes the prepared source; clip and track controls retain their authored values.
+
+### Composable timeline proposals
+
+Select a multitrack clip or a named range inside it. In Wave’s AI conversation, or a new Codex session connected through **Edit → Connect external Codex**, describe the edit you want. A single `wave_stage_timeline_edit` proposal can combine `trim`, `denoise`, `gain`, `generate_sound`, and `place_sound`. The original clip remains the source. Trim keeps the specified interval in place. Denoise and gain affect that interval or the selected range. A generated effect can be saved in the project bin or placed at an exact time on a chosen track or a new track.
+
+The conversation’s **Prepare audition** button opens the review. External MCP proposals prepare automatically in Wave and return a job receipt. Audition the affected audio and generated effect, then select **Apply proposal**. Wave records one arrangement revision for the batch, including immutable generation and processing evidence. One undo reverses the timeline changes.
+
+The external connection covers one Wave window at a time. **Edit → Disconnect external Codex** releases it. Denoising uses the local Wave capability and new sound effects use the configured OpenAI Sound subscription route.
+
+The microphone action requests system permission on explicit start, supports a local input device, pause/resume and audition of a completed WAV candidate. Imports use the same independent-project material path.
+
+The packaged tests use synthetic fixtures, including actual model Jobs, native audition and original byte identity checks. See scripts/test_wave_ai_ui.py.

@@ -4,6 +4,18 @@
 //! cache paths: they talk to this crate through the generated CXX ABI, and it
 //! owns the durable [`LibrarySession`] lifecycle.
 
+mod timeline_plan;
+mod wave_external_mcp;
+use wave_external_mcp::{WaveExternalMcp, wave_external_mcp_start};
+mod assistant;
+mod audio_edit;
+use audio_edit::timeline::{
+    WaveTimelineEditCandidate, audio_edit_timeline_accept, audio_edit_timeline_preflight,
+    audio_edit_timeline_prepare,
+};
+use audio_edit::{
+    WaveAudioEditCandidate, audio_edit_accept, audio_edit_generate, audio_edit_preflight,
+};
 pub mod editor_commands;
 mod editor_project;
 mod editor_recovery;
@@ -18,6 +30,7 @@ mod session;
 mod vox_dubbing;
 
 use crate::session::LibrarySession;
+use assistant::{WaveAssistant, wave_assistant_open};
 use std::path::Path;
 
 #[cxx::bridge(namespace = "echo::desktop")]
@@ -579,6 +592,69 @@ mod ffi {
     }
 
     extern "Rust" {
+        type WaveAudioEditCandidate;
+        fn audio_edit_preflight(catalog_path: &str, request: &str) -> Result<String>;
+        type WaveTimelineEditCandidate;
+        fn audio_edit_timeline_preflight(
+            catalog_path: &str,
+            request: &str,
+            plan: &str,
+        ) -> Result<String>;
+        fn audio_edit_timeline_prepare(
+            catalog_path: &str,
+            request: &str,
+            plan: &str,
+            rendered: &str,
+            directory: &str,
+            source_hash: &str,
+            endpoint: &str,
+            job_id: &str,
+        ) -> Result<Box<WaveTimelineEditCandidate>>;
+        fn wave_timeline_edit_details(self: &WaveTimelineEditCandidate) -> Result<String>;
+        fn audio_edit_timeline_accept(
+            catalog_path: &str,
+            candidate: &WaveTimelineEditCandidate,
+            track_name: &str,
+        ) -> Result<String>;
+        fn audio_edit_generate(
+            catalog_path: &str,
+            request: &str,
+            rendered: &str,
+            directory: &str,
+            expected_hash: &str,
+            endpoint: &str,
+        ) -> Result<Box<WaveAudioEditCandidate>>;
+        fn wave_audio_edit_details(self: &WaveAudioEditCandidate) -> Result<String>;
+        fn audio_edit_accept(
+            catalog_path: &str,
+            candidate: &WaveAudioEditCandidate,
+            placement: &str,
+            accompaniment_name: &str,
+        ) -> Result<String>;
+        type WaveExternalMcp;
+        fn wave_external_mcp_start(config_path: &str) -> Result<Box<WaveExternalMcp>>;
+        fn wave_external_mcp_context(self: &WaveExternalMcp, context: &str) -> Result<()>;
+        fn wave_external_mcp_take(self: &WaveExternalMcp) -> String;
+        fn wave_external_mcp_report(
+            self: &WaveExternalMcp,
+            id: &str,
+            status: &str,
+            result: &str,
+        ) -> Result<()>;
+        type WaveAssistant;
+        fn wave_assistant_open(catalog: &str) -> Result<Box<WaveAssistant>>;
+        fn wave_assistant_history(self: &WaveAssistant) -> Result<String>;
+        fn wave_assistant_models(
+            self: &WaveAssistant,
+            provider: &str,
+            executable: &str,
+        ) -> Result<String>;
+        fn wave_assistant_new(self: &WaveAssistant) -> Result<String>;
+        fn wave_assistant_send(self: &WaveAssistant, request: &str) -> Result<String>;
+        fn wave_assistant_validate(self: &WaveAssistant, id: &str, context: &str) -> Result<()>;
+        fn wave_assistant_resolve(self: &WaveAssistant, id: &str, status: &str) -> Result<String>;
+        fn wave_assistant_cancel(self: &WaveAssistant);
+
         type LibrarySession;
 
         /// Reports whether Echo's owner-only Runtime credential is available.
@@ -622,6 +698,13 @@ mod ffi {
             directory: &str,
             endpoint: &str,
         ) -> Result<Box<GeneratedAudioCandidate>>;
+        fn generate_subscription_narration_candidate(
+            text: &str,
+            voice_id: &str,
+            directory: &str,
+            endpoint: &str,
+        ) -> Result<Box<GeneratedAudioCandidate>>;
+        fn discover_sound_subscription_voices(endpoint: &str) -> Result<String>;
         fn prepare_sound_material_prompt(prompt: &str, endpoint: &str) -> Result<String>;
         fn generate_sound_material_candidate(
             input: &SoundMaterialRequestWire,
@@ -1881,6 +1964,17 @@ fn generate_narration_candidate(
     endpoint: &str,
 ) -> Result<Box<GeneratedAudioCandidate>, String> {
     generated_audio::generate_narration(text, directory, endpoint)
+}
+fn generate_subscription_narration_candidate(
+    text: &str,
+    voice_id: &str,
+    directory: &str,
+    endpoint: &str,
+) -> Result<Box<GeneratedAudioCandidate>, String> {
+    generated_audio::generate_subscription_narration(text, voice_id, directory, endpoint)
+}
+fn discover_sound_subscription_voices(endpoint: &str) -> Result<String, String> {
+    generated_audio::subscription_voices(endpoint)
 }
 fn prepare_sound_material_prompt(prompt: &str, endpoint: &str) -> Result<String, String> {
     generated_audio::prepare_sound_prompt(prompt, endpoint)

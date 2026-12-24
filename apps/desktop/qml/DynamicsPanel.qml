@@ -15,10 +15,7 @@ Rectangle {
 
     implicitWidth: 330
     implicitHeight: 224
-    radius: Theme.panelRadius
     color: Theme.parameterPanel
-    border.width: 1
-    border.color: Theme.border
 
     function decibels(centibels: int, signed: bool): string {
         const value = centibels / 100;

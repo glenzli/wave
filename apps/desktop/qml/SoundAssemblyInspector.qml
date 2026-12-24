@@ -6,18 +6,23 @@ import "SoundAssemblyEditing.js" as Editing
 
 Rectangle {
     id: inspector
+    objectName: "assemblyClipInspector"
     required property var workspace
     required property var renderController
     required property var waveforms
     readonly property var clipData: workspace.selectedClip
     readonly property var master: workspace.hasDocument ? workspace.document.master : ({})
     readonly property color trackColor: Theme.assemblyTrackColors[Math.max(0,workspace.selectedTrackIndex) % 8]
+    readonly property var fadeIcons: [
+        "qrc:/EchoDesktop/icons/fade-linear.svg",
+        "qrc:/EchoDesktop/icons/fade-smooth.svg",
+        "qrc:/EchoDesktop/icons/fade-equal-power.svg"
+    ]
     property alias ducking: duckingPanel
     SourceDisclosureDialog { id: disclosure; catalogBackend: typeof backend !== "undefined" ? backend : null }
     color: Theme.panelRaised
     implicitWidth: 280
     enabled: workspace.hasDocument && !renderController.running
-    Rectangle { width: 1; height: parent.height; color: Theme.border }
 
     component Caption: Text {
         color: Theme.textSecondary
@@ -30,19 +35,18 @@ Rectangle {
         id: section
         required property string title
         default property alias fields: body.data
+        property alias headerControls: sectionControls.data
         spacing: 7
         Layout.fillWidth: true
-        Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.border }
-        Text { Layout.topMargin: 3; text: section.title; color: Theme.textSecondary; font.pixelSize: Theme.fontSection; font.weight: Font.DemiBold }
+        Rectangle { visible: section.title.length > 0; Layout.fillWidth: true; implicitHeight: 1; color: Theme.border }
+        RowLayout {
+            visible: section.title.length > 0
+            Layout.fillWidth: true
+            Layout.topMargin: 3
+            Caption { text: section.title; font.weight: Font.DemiBold }
+            RowLayout { id: sectionControls }
+        }
         ColumnLayout { id: body; Layout.fillWidth: true; spacing: 6 }
-    }
-    component SmallButton: EchoButton {
-        Layout.fillWidth: true
-        Layout.minimumWidth: 0
-        implicitHeight: 26
-        verticalPadding: 4
-        font.pixelSize: Theme.fontSection
-        ghost: true
     }
     component Choice: EchoComboBox {
         Layout.preferredWidth: 128
@@ -63,10 +67,36 @@ Rectangle {
         onEdited: value => { if (!dragging) committed(Math.round(value)); }
     }
 
+    Item {
+        id: header
+        anchors.left: parent.left
+        anchors.right: parent.right
+        height: Theme.workbenchBarHeight
+
+        Text {
+            anchors.left: parent.left
+            anchors.leftMargin: Theme.spaceMd
+            anchors.verticalCenter: parent.verticalCenter
+            text: inspector.clipData ? qsTr("Clip inspector") : qsTr("Master output")
+            font.pixelSize: Theme.fontBody
+            font.weight: Font.DemiBold
+            color: Theme.textPrimary
+        }
+        Rectangle {
+            anchors.bottom: parent.bottom
+            width: parent.width
+            height: 1
+            color: Theme.border
+        }
+    }
+
     ScrollView {
         id: scroll
         objectName: "assemblyInspectorScroll"
-        anchors.fill: parent
+        anchors.top: header.bottom
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
         anchors.margins: 12
         clip: true
         contentWidth: availableWidth
@@ -75,14 +105,10 @@ Rectangle {
             width: scroll.availableWidth
             spacing: 12
             ColumnLayout {
+                visible: inspector.clipData !== null
                 Layout.fillWidth: true
                 spacing: 6
-                Text {
-                    text: inspector.clipData ? qsTr("Clip inspector") : qsTr("Master output")
-                    font.pixelSize: Theme.fontBody; font.weight: Font.DemiBold; color: Theme.textPrimary
-                }
                 RowLayout {
-                    visible: inspector.clipData !== null
                     Layout.fillWidth: true
                     spacing: 7
                     Rectangle { width: 3; height: 26; radius: 1; color: inspector.trackColor }
@@ -96,15 +122,9 @@ Rectangle {
                     }
                 }
                 Text {
-                    visible: inspector.clipData !== null
                     Layout.fillWidth: true
                     text: inspector.clipData ? (workspace.independentMode ? qsTr("Project source") : inspector.clipData.sourceRole === "material" ? qsTr("Material reference") : qsTr("Memory reference")) + " · " + (inspector.clipData.adjustmentRevisionId > 0 ? qsTr("Source version %1").arg(inspector.clipData.adjustmentRevisionId) : qsTr("Source audio")) : ""
                     font.pixelSize: Theme.fontMeta; color: Theme.textMuted; wrapMode: Text.WordWrap
-                }
-                SourceDisclosureBadge {
-                    asset: inspector.clipData && workspace.libraryAssets ? workspace.libraryAssets.find(source=>source.id===inspector.clipData.assetId) || null : null
-                    editable: asset !== null
-                    onActivated: disclosure.present(asset,0,0)
                 }
                 Text {
                     visible: workspace.selectionCount > 1
@@ -120,7 +140,6 @@ Rectangle {
                 ColumnLayout {
                     Layout.fillWidth: true
                     spacing: 6
-                    SmallButton { objectName: "editClipSourceButton"; text: qsTr("Edit this clip’s sound"); onClicked: workspace.openClipEditor() }
                     Choice {
                         visible: !workspace.independentMode
                         Layout.fillWidth: true
@@ -129,11 +148,39 @@ Rectangle {
                         onActivated: workspace.setClipValue("sourceRole",currentIndex===1 ? "material" : "memory")
                     }
                     RowLayout {
-                        Layout.fillWidth: true; spacing: 6
-                        SmallButton { objectName: "inspectorSplit"; text: qsTr("Split"); onClicked: workspace.splitSelectedClip() }
-                        SmallButton { objectName: "inspectorDuplicate"; text: qsTr("Duplicate"); onClicked: workspace.duplicateSelectedClip() }
+                        Layout.fillWidth: true
+                        spacing: Theme.spaceXs
+                        SourceDisclosureBadge {
+                            asset: inspector.clipData && workspace.libraryAssets ? workspace.libraryAssets.find(source => source.id === inspector.clipData.assetId) || null : null
+                            editable: asset !== null
+                            onActivated: disclosure.present(asset, 0, 0)
+                        }
+                        Item { Layout.fillWidth: true }
                         EchoIconButton {
-                            buttonSize: 26; iconSize: 16; source: "qrc:/EchoDesktop/icons/more-horizontal.svg"; toolTipText: qsTr("Clip actions")
+                            objectName: "editClipSourceButton"
+                            source: "qrc:/EchoDesktop/icons/edit.svg"
+                            toolTipText: qsTr("Edit this clip’s sound")
+                            focusPolicy: Qt.TabFocus
+                            onClicked: workspace.openClipEditor()
+                        }
+                        EchoIconButton {
+                            objectName: "inspectorSplit"
+                            source: "qrc:/EchoDesktop/icons/scissors.svg"
+                            toolTipText: qsTr("Split")
+                            focusPolicy: Qt.TabFocus
+                            onClicked: workspace.splitSelectedClip()
+                        }
+                        EchoIconButton {
+                            objectName: "inspectorDuplicate"
+                            source: "qrc:/EchoDesktop/icons/copy.svg"
+                            toolTipText: qsTr("Duplicate")
+                            focusPolicy: Qt.TabFocus
+                            onClicked: workspace.duplicateSelectedClip()
+                        }
+                        EchoIconButton {
+                            source: "qrc:/EchoDesktop/icons/more-horizontal.svg"
+                            toolTipText: qsTr("Clip actions")
+                            focusPolicy: Qt.TabFocus
                             onClicked: clipMenu.popup()
                             Menu {
                                 id: clipMenu
@@ -179,30 +226,38 @@ Rectangle {
                     title: qsTr("Fades")
                     Repeater {
                         model: [{time:"fadeInMillis",curve:"fadeInCurve",other:"fadeOutMillis",label:qsTr("Fade in (ms)"),curveLabel:qsTr("Fade-in curve")},{time:"fadeOutMillis",curve:"fadeOutCurve",other:"fadeInMillis",label:qsTr("Fade out (ms)"),curveLabel:qsTr("Fade-out curve")}]
-                        delegate: ColumnLayout {
+                        delegate: RowLayout {
                             required property var modelData
-                            Layout.fillWidth: true; spacing: 5
-                            RowLayout {
-                                Layout.fillWidth: true; spacing: 8
-                                Caption { text: modelData.label }
-                                EchoValueSpinBox {
-                                    objectName: "inspector-"+modelData.time
-                                    Layout.preferredWidth: 128
-                                    from: 0; to: inspector.clipData ? Editing.duration(inspector.clipData)-inspector.clipData[modelData.other] : 0
-                                    value: inspector.clipData ? inspector.clipData[modelData.time] : 0
-                                    onValueModified: workspace.setClipValue(modelData.time,value)
-                                    Accessible.name: modelData.label
-                                }
+                            Layout.fillWidth: true
+                            spacing: 6
+                            Caption { text: modelData.label }
+                            EchoValueSpinBox {
+                                objectName: "inspector-" + modelData.time
+                                Layout.preferredWidth: 120
+                                from: 0
+                                to: inspector.clipData ? Editing.duration(inspector.clipData) - inspector.clipData[modelData.other] : 0
+                                value: inspector.clipData ? inspector.clipData[modelData.time] : 0
+                                onValueModified: workspace.setClipValue(modelData.time, value)
+                                Accessible.name: modelData.label
                             }
-                            RowLayout {
-                                Layout.fillWidth: true; spacing: 8
-                                Caption { text: qsTr("Curve"); color: Theme.textMuted }
-                                Choice {
-                                    objectName: modelData.curve==="fadeInCurve" ? "assemblyFadeInCurve" : "assemblyFadeOutCurve"
-                                    model: [qsTr("Linear"),qsTr("Smooth"),qsTr("Equal power")]
-                                    selectionIndex: inspector.clipData ? workspace.fadeCurveIndex(inspector.clipData[modelData.curve]) : 0
-                                    onActivated: workspace.setClipValue(modelData.curve,workspace.fadeCurveValue(currentIndex))
-                                    Accessible.name: modelData.curveLabel
+                            Choice {
+                                id: curveChoice
+                                objectName: modelData.curve === "fadeInCurve" ? "assemblyFadeInCurve" : "assemblyFadeOutCurve"
+                                Layout.preferredWidth: 52
+                                popupMinimumWidth: 116
+                                model: [qsTr("Linear"), qsTr("Smooth"), qsTr("Equal power")]
+                                selectionIndex: inspector.clipData ? workspace.fadeCurveIndex(inspector.clipData[modelData.curve]) : 0
+                                onActivated: workspace.setClipValue(modelData.curve, workspace.fadeCurveValue(currentIndex))
+                                Accessible.name: modelData.curveLabel
+                                Accessible.description: currentText
+                                ToolTip.visible: hovered && !popup.visible
+                                ToolTip.text: modelData.curveLabel + " · " + currentText
+                                ToolTip.delay: 600
+                                contentItem: EchoIcon {
+                                    source: inspector.fadeIcons[Math.max(0, curveChoice.currentIndex)]
+                                    size: 16
+                                    mirrored: modelData.curve === "fadeOutCurve"
+                                    color: curveChoice.enabled ? Theme.textSecondary : Theme.textDisabled
                                 }
                             }
                         }
@@ -210,26 +265,69 @@ Rectangle {
                 }
                 Section {
                     title: qsTr("Volume envelope")
+                    headerControls: EchoSwitch {
+                        objectName: "inspectorEnvelopeEnabled"
+                        accessibleName: qsTr("Envelope enabled")
+                        checked: inspector.clipData !== null && !!(inspector.clipData.gainEnvelope || {}).enabled
+                        onToggled: workspace.setClipValue("gainEnvelope", {enabled: checked, points: (inspector.clipData.gainEnvelope || {}).points || []})
+                    }
                     RowLayout {
                         Layout.fillWidth: true
-                        Caption { text: qsTr("Enabled") }
-                        EchoSwitch {
-                            objectName: "inspectorEnvelopeEnabled"
-                            accessibleName: qsTr("Envelope enabled")
-                            checked: inspector.clipData !== null && !!(inspector.clipData.gainEnvelope || {}).enabled
-                            onToggled: workspace.setClipValue("gainEnvelope",{enabled:checked,points:(inspector.clipData.gainEnvelope || {}).points || []})
+                        spacing: Theme.spaceXs
+                        EchoButton {
+                            objectName: "inspectorEditEnvelope"
+                            text: qsTr("Edit points")
+                            compact: true
+                            ghost: true
+                            checkable: true
+                            checked: workspace.automationEditing
+                            selected: checked
+                            onToggled: workspace.automationEditing = checked
                         }
-                    }
-                    RowLayout {
-                        Layout.fillWidth: true; spacing: 6
-                        SmallButton { text: qsTr("Edit points"); selected: workspace.automationEditing; onClicked: workspace.automationEditing=!workspace.automationEditing }
                         EchoIconButton {
-                            source: "qrc:/EchoDesktop/icons/clear-selection.svg"; buttonSize: 26; iconSize: 16; toolTipText: qsTr("Clear envelope")
-                            enabled: inspector.clipData !== null && ((inspector.clipData.gainEnvelope || {}).points || []).length>0
-                            onClicked: workspace.setClipValue("gainEnvelope",{enabled:false,points:[]})
+                            objectName: "inspectorClearEnvelope"
+                            source: "qrc:/EchoDesktop/icons/clear-selection.svg"
+                            toolTipText: qsTr("Clear envelope")
+                            focusPolicy: Qt.TabFocus
+                            enabled: inspector.clipData !== null && ((inspector.clipData.gainEnvelope || {}).points || []).length > 0
+                            onClicked: workspace.setClipValue("gainEnvelope", {enabled: false, points: []})
+                        }
+                        Item { Layout.fillWidth: true }
+                        EchoButton {
+                            id: duckingAction
+                            objectName: "inspectorDuckingAction"
+                            Layout.fillWidth: true
+                            Layout.maximumWidth: implicitWidth
+                            text: qsTr("Auto ducking")
+                            compact: true
+                            ghost: true
+                            checkable: true
+                            checked: workspace.duckingVisible
+                            selected: checked
+                            onToggled: workspace.duckingVisible = checked
+                            Accessible.name: qsTr("Automatic music ducking")
+                            ToolTip.visible: hovered
+                            ToolTip.text: Accessible.name
+                            ToolTip.delay: 600
+                            contentItem: RowLayout {
+                                spacing: Theme.spaceXs
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: duckingAction.text
+                                    font: duckingAction.font
+                                    elide: Text.ElideRight
+                                    color: !duckingAction.enabled ? Theme.textDisabled
+                                        : duckingAction.checked ? Theme.accentSelectionText : Theme.textSecondary
+                                }
+                                EchoIcon {
+                                    size: 12
+                                    source: "qrc:/EchoDesktop/icons/chevron-down.svg"
+                                    rotation: duckingAction.checked ? 0 : -90
+                                    color: duckingAction.checked ? Theme.accentSelectionText : Theme.textMuted
+                                }
+                            }
                         }
                     }
-                    SmallButton { text: qsTr("Automatic music ducking"); selected: workspace.duckingVisible; onClicked: workspace.duckingVisible=!workspace.duckingVisible }
                     SoundDuckingPanel {
                         id: duckingPanel
                         visible: workspace.duckingVisible
@@ -249,7 +347,7 @@ Rectangle {
                 }
             }
             Section {
-                title: qsTr("Master output")
+                title: inspector.clipData ? qsTr("Master output") : ""
                 MixSlider { label: qsTr("Gain"); accessibleName: qsTr("Master gain"); from: -2400; to: 1200; stepSize: 50; value: inspector.master.gainCentibels || 0; valueText: (value/100).toFixed(1)+" dB"; onCommitted: value => workspace.setMasterValue("gainCentibels",value) }
                 RowLayout {
                     Layout.fillWidth: true
@@ -262,7 +360,7 @@ Rectangle {
                     EchoValueSpinBox {
                         id: ceilingControl
                         objectName: "inspectorMasterCeiling"
-                        Layout.preferredWidth: 128
+                        Layout.preferredWidth: 104
                         from: -600; to: 0
                         enabled: !!inspector.master.limiterEnabled
                         value: inspector.master.limiterCeilingCentibels === undefined ? -100 : inspector.master.limiterCeilingCentibels

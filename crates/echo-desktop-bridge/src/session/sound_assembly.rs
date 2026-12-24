@@ -45,10 +45,11 @@ impl LibrarySession {
                 "assembly selection must contain between 1 and 256 assets",
             ));
         }
-        if layout > 1 || (layout == 1 && asset_ids.len() > 8) {
-            return Err(session_error(
-                "layered assembly requires between 1 and 8 selected assets",
-            ));
+        if layout > 1 || (layout == 1 && asset_ids.len() > echo_domain::MAX_ASSEMBLY_TRACKS) {
+            return Err(session_error(format!(
+                "layered assembly requires between 1 and {} selected assets",
+                echo_domain::MAX_ASSEMBLY_TRACKS
+            )));
         }
         let mut seen = BTreeSet::new();
         let ids = asset_ids

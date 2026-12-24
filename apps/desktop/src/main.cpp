@@ -24,9 +24,14 @@
 #include "transcript_export_controller.hpp"
 #include "ui_preferences.hpp"
 #include "vox_dubbing_controller.hpp"
+#include "wave_assistant_controller.hpp"
+#include "wave_audio_edit_controller.hpp"
+#include "wave_external_mcp_controller.hpp"
+#include "wave_recording_controller.hpp"
 
 #if defined(Q_OS_MACOS)
 #include "mac_titlebar.hpp"
+#include <QQuickItem>
 #endif
 
 #include <QDir>
@@ -102,6 +107,7 @@ int main(int argc, char* argv[]) {
         VoxDubbingController vox_dubbing(private_session);
         PlaybackController player;
         PlaybackController material_player;
+        PlaybackController candidate_player;
         SoundAssemblyController sound_assembly(backend, player);
         PlaybackController assembly_history_player;
         SoundAssemblyController assembly_history(backend, assembly_history_player);
@@ -158,6 +164,11 @@ int main(int argc, char* argv[]) {
         );
         // Wave is an explicit private editor. No Library worker can start here.
 
+        WaveAssistantController wave_assistant(QString::fromStdString(catalog));
+        WaveRecordingController wave_recording;
+        WaveAudioEditController wave_audio_edit(QString::fromStdString(catalog));
+        WaveAudioEditController wave_external_audio_edit(QString::fromStdString(catalog));
+        WaveExternalMcpController wave_external_mcp;
         QQmlApplicationEngine engine;
         // Qt 6.11's default import paths start at qrc:/qt/qml, while Echo's
         // executable module keeps its generated qmldir at qrc:/EchoDesktop.
@@ -167,6 +178,17 @@ int main(int argc, char* argv[]) {
             &audio_stream_import
         );
         engine.rootContext()->setContextProperty(QStringLiteral("backend"), &backend);
+        engine.rootContext()->setContextProperty(QStringLiteral("waveAssistant"), &wave_assistant);
+        engine.rootContext()->setContextProperty(QStringLiteral("waveRecording"), &wave_recording);
+        engine.rootContext()->setContextProperty(QStringLiteral("waveAudioEdit"), &wave_audio_edit);
+        engine.rootContext()->setContextProperty(
+            QStringLiteral("waveExternalMcp"),
+            &wave_external_mcp
+        );
+        engine.rootContext()->setContextProperty(
+            QStringLiteral("waveExternalAudioEdit"),
+            &wave_external_audio_edit
+        );
         engine.rootContext()->setContextProperty(QStringLiteral("voxDubbing"), &vox_dubbing);
         engine.rootContext()->setContextProperty(
             QStringLiteral("transcriptExporter"),
@@ -205,6 +227,10 @@ int main(int argc, char* argv[]) {
             &assembly_waveforms
         );
         engine.rootContext()->setContextProperty(QStringLiteral("player"), &player);
+        engine.rootContext()->setContextProperty(
+            QStringLiteral("candidatePlayer"),
+            &candidate_player
+        );
         engine.rootContext()->setContextProperty(QStringLiteral("noiseProfile"), &noise_profile);
         engine.rootContext()->setContextProperty(QStringLiteral("clickAnalysis"), &click_analysis);
         engine.rootContext()->setContextProperty(
@@ -250,6 +276,26 @@ int main(int argc, char* argv[]) {
             &spectrogram_preview
         );
         ui_prefs.attachEngine(engine);
+        engine.rootContext()->setContextProperty(
+            QStringLiteral("waveAudioEditValidation"),
+            qEnvironmentVariable("WAVE_DEBUG_AUDIO_EDIT_KIND")
+        );
+        engine.rootContext()->setContextProperty(
+            QStringLiteral("waveAssistantValidation"),
+            qEnvironmentVariable("WAVE_DEBUG_ASSISTANT_PROVIDER")
+        );
+        engine.rootContext()->setContextProperty(
+            QStringLiteral("waveAssistantTestModel"),
+            qEnvironmentVariable("WAVE_DEBUG_ASSISTANT_MODEL")
+        );
+        engine.rootContext()->setContextProperty(
+            QStringLiteral("waveAssistantTestEffort"),
+            qEnvironmentVariable("WAVE_DEBUG_ASSISTANT_EFFORT")
+        );
+        engine.rootContext()->setContextProperty(
+            QStringLiteral("waveAssistantTestCase"),
+            qEnvironmentVariable("WAVE_DEBUG_ASSISTANT_CASE")
+        );
         engine.rootContext()->setContextProperty(
             QStringLiteral("waveVoxValidationPhase"),
             qEnvironmentVariable("WAVE_DEBUG_VOX_PHASE")
@@ -303,11 +349,9 @@ int main(int argc, char* argv[]) {
         }
 #if defined(Q_OS_MACOS)
         QObject* const root_object = engine.rootObjects().first();
-        QObject* const title_toolbar =
-            root_object->findChild<QObject*>(QStringLiteral("titleToolBar"));
-        const int title_bar_height =
-            title_toolbar == nullptr ? 48 : qRound(title_toolbar->property("height").toReal());
-        installMacTitleBarAlignment(qobject_cast<QQuickWindow*>(root_object), title_bar_height);
+        auto* const title_toolbar =
+            root_object->findChild<QQuickItem*>(QStringLiteral("titleToolBar"));
+        installMacTitleBarAlignment(qobject_cast<QQuickWindow*>(root_object), title_toolbar);
 #endif
         if (!independent_editor.initialVoxClip().isEmpty()) {
             auto* shell = engine.rootObjects().first();

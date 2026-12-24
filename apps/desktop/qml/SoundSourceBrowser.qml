@@ -11,6 +11,8 @@ Rectangle {
     id: browser
     readonly property bool independentMode: backend.independentEditing === true
     property bool editorMode: false
+    property bool recordAvailable: false
+    property bool recordEnabled: true
     property string assemblyId: ""
     property var projectDocument: ({})
     property var assets: []
@@ -40,7 +42,9 @@ Rectangle {
     }
     signal addRequested(var asset, string role)
     signal openAssemblyRequested(string assemblyId)
-    color: Theme.panel
+    signal recordRequested
+    color: editorMode ? Theme.panelRaised : Theme.panel
+    border.width: editorMode ? 0 : 1
     border.color: Theme.border
 
     function titleFor(asset: var): string {
@@ -135,14 +139,15 @@ Rectangle {
     ColumnLayout {
         anchors.fill: parent
         anchors.margins: browser.editorMode ? 12 : 24
-        spacing: 10
+        anchors.topMargin: browser.editorMode ? 6 : 24
+        spacing: browser.editorMode ? Theme.spaceSm : 10
         RowLayout {
             Layout.fillWidth: true
             Text {
                 Layout.fillWidth: true
-                text: browser.editorMode ? qsTr("Add to your project") : qsTr("Materials")
+                text: browser.editorMode ? (browser.independentMode ? qsTr("Sources") : qsTr("Add to your project")) : qsTr("Materials")
                 color: Theme.textPrimary
-                font.pixelSize: browser.editorMode ? 14 : 24
+                font.pixelSize: browser.editorMode ? Theme.fontBody : 24
                 font.weight: Font.DemiBold
             }
             EchoIconButton {
@@ -151,6 +156,13 @@ Rectangle {
                 objectName: "generateMaterialButton"
                 toolTipText: qsTr("Generate a sound")
                 onClicked: generationMenu.popup(generationButton, 0, generationButton.height)
+            }
+            EchoIconButton {
+                visible: browser.recordAvailable
+                enabled: browser.recordEnabled
+                source: "qrc:/EchoDesktop/icons/mic.svg"
+                toolTipText: qsTr("Record audio…")
+                onClicked: browser.recordRequested()
             }
             EchoIconButton {
                 source: "qrc:/EchoDesktop/icons/plus.svg"
@@ -233,23 +245,25 @@ Rectangle {
             Layout.minimumHeight: 0
             Layout.preferredHeight: 0
             clip: true
-            spacing: 6
+            spacing: browser.editorMode ? 2 : 6
             model: browser.filteredAssets
             ScrollBar.vertical: ScrollBar {}
             delegate: Rectangle {
                 id: sourceRow
                 required property var modelData
                 readonly property var asset: modelData
+                readonly property bool selected: !!browser.selectedAsset && browser.selectedAsset.id === asset.id
                 width: ListView.view.width
-                height: Math.max(browser.editorMode ? 94 : 80, sourceDetails.implicitHeight + 20)
-                radius: 8
-                color: browser.selectedAsset && browser.selectedAsset.id === modelData.id ? Theme.surfaceSelected : rowHover.hovered ? Theme.buttonGhostHover : Theme.surfaceSubtle
-                border.color: browser.selectedAsset && browser.selectedAsset.id === modelData.id ? Theme.accentBorder : Theme.border
+                height: browser.editorMode ? Math.max(46, sourceDetails.implicitHeight + 12) : Math.max(80, sourceDetails.implicitHeight + 20)
+                radius: browser.editorMode ? Theme.compactControlRadius : 8
+                color: selected ? Theme.surfaceSelected : rowHover.hovered ? Theme.buttonGhostHover : browser.editorMode ? Theme.transparent : Theme.surfaceSubtle
+                border.width: browser.editorMode ? 0 : 1
+                border.color: selected ? Theme.accentBorder : Theme.border
                 HoverHandler { id: rowHover }
                 RowLayout {
                     anchors.fill: parent
-                    anchors.margins: 10
-                    spacing: 8
+                    anchors.margins: browser.editorMode ? 6 : 10
+                    spacing: Theme.spaceSm
                     EchoIconButton {
                         source: materialPlayer.playing && browser.auditionId === sourceRow.asset.id ? "qrc:/EchoDesktop/icons/pause.svg" : "qrc:/EchoDesktop/icons/play.svg"
                         toolTipText: qsTr("Audition sound")

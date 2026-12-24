@@ -45,11 +45,11 @@ pub(crate) fn migrate(connection: &Connection) -> Result<(), CatalogError> {
         }
         tx.execute(
             "UPDATE catalog_meta SET value=?1 WHERE key='schema_version'",
-            [crate::schema::SCHEMA_VERSION.to_string()],
+            [crate::schema::PRE_MIXER_SCHEMA_VERSION.to_string()],
         )?;
         tx.execute(
             "UPDATE catalog_meta SET value=?1 WHERE key='schema_identity'",
-            [crate::schema::SCHEMA_IDENTITY],
+            [crate::schema::PRE_MIXER_SCHEMA_IDENTITY],
         )?;
         tx.commit()?;
         Ok(())

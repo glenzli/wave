@@ -43,7 +43,12 @@ TestCase {
     }
     EchoTimeSpinBox { id: time; x: 330; width: 128; from: 0; to: 10000; value: 1200 }
     SignalSpy { id: numericEdits; target: time; signalName: "valueModified" }
-    function init() { changes=[];numericEdits.clear(); }
+    function init() {
+        changes = [];
+        numericEdits.clear();
+        workspace.automationEditing = false;
+        workspace.duckingVisible = false;
+    }
     function test_seconds_input_and_increment_retain_millisecond_storage() {
         time.value=1200;
         mouseClick(time,time.width-12,time.height/2);
@@ -55,8 +60,18 @@ TestCase {
     function test_parameter_columns_fit_and_keep_same_typography() {
         for(const key of ["timelineStartMillis","sourceStartMillis","sourceEndMillis","fadeInMillis","fadeOutMillis"]) {
             const field=findChild(inspector,"inspector-"+key);
-            verify(field!==null);compare(field.width,128);compare(field.height,26);compare(field.font.pixelSize,Theme.fontSection);
-            const point=field.mapToItem(inspector,field.width,0);verify(point.x<=inspector.width-8);
+            verify(field!==null);compare(field.height,26);compare(field.font.pixelSize,Theme.fontSection);
+            const point=field.mapToItem(inspector,field.width,0);
+            verify(point.x <= inspector.width - 8, key + " right edge " + point.x + " in " + inspector.width);
+        }
+        const timingField = findChild(inspector, "inspector-timelineStartMillis");
+        const rightEdge = timingField.mapToItem(inspector, timingField.width, 0).x;
+        for (const direction of ["In", "Out"]) {
+            const timeField = findChild(inspector, "inspector-fade" + direction + "Millis");
+            const curve = findChild(inspector, "assemblyFade" + direction + "Curve");
+            verify(curve.width < timeField.width / 2);
+            compare(curve.mapToItem(inspector, curve.width, 0).x, rightEdge);
+            compare(curve.mapToItem(inspector, 0, 0).y, timeField.mapToItem(inspector, 0, 0).y);
         }
         const scroll=findChild(inspector,"assemblyInspectorScroll");compare(scroll.contentWidth,scroll.availableWidth);
     }
@@ -73,11 +88,24 @@ TestCase {
         mouseClick(findChild(inspector,"inspectorDuplicate"));
         compare(changes[0].scope,"duplicate");
         verify(inspector.ducking!==null);compare(inspector.ducking.references.length,1);
-        workspace.duckingVisible=true;
+        const edit = findChild(inspector, "inspectorEditEnvelope");
+        const clear = findChild(inspector, "inspectorClearEnvelope");
+        const ducking = findChild(inspector, "inspectorDuckingAction");
+        verify(edit.width < ducking.width);
+        verify(ducking.width < inspector.width);
+        verify(!clear.enabled);
+        compare(edit.mapToItem(inspector, 0, 0).y, ducking.mapToItem(inspector, 0, 0).y);
+        mouseClick(edit);
+        verify(workspace.automationEditing);
+        mouseClick(edit);
+        verify(!workspace.automationEditing);
+        mouseClick(ducking);
+        verify(workspace.duckingVisible);
         verify(waitForPolish(inspector.Window.window));
         verify(waitForRendering(inspector));
-        verify(inspector.ducking.width<=256);
-        workspace.duckingVisible=false;
+        verify(inspector.ducking.width <= 256, "Expanded ducking width " + inspector.ducking.width);
+        mouseClick(ducking);
+        verify(!workspace.duckingVisible);
     }
     function test_ceiling_shows_db_and_publishes_centibels() {
         const ceiling=findChild(inspector,"inspectorMasterCeiling");

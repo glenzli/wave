@@ -6,13 +6,14 @@ function canonical(value) {
     return JSON.stringify(value);
 }
 function index(document) {
-    const tracks={}, clips={};
+    const tracks={}, clips={}, buses={};
     (document.tracks || []).forEach((track, order) => {
         const properties=Object.assign({},track,{order:order}); delete properties.clips;
         tracks[track.id]=properties;
         (track.clips || []).forEach(clip=>clips[clip.id]=Object.assign({},clip,{trackId:track.id}));
     });
-    return {tracks:tracks,clips:clips};
+    (document.buses || []).forEach((bus, order) => buses[bus.id] = Object.assign({}, bus, {order: order}));
+    return {tracks:tracks,clips:clips,buses:buses};
 }
 function compare(current, saved) {
     const now=index(current), before=index(saved), rows=[];
@@ -32,6 +33,7 @@ function compare(current, saved) {
     if (current.name!==saved.name) rows.push({kind:"name",change:"changed",name:current.name});
     if (canonical(current.master)!==canonical(saved.master)) rows.push({kind:"master",change:"changed"});
     changes("track",now.tracks,before.tracks); changes("clip",now.clips,before.clips);
+    changes("bus",now.buses,before.buses);
     const markers=value=>{const result={};(value.markers||[]).forEach(marker=>result[marker.id]=marker);return result;};
     changes("marker",markers(current),markers(saved));
     return rows;

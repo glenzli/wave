@@ -4,7 +4,13 @@ import QtQuick.Controls
 Menu {
     id: menu
     property string assemblyId: ""
+    readonly property alias soundMaterialDialog: soundDialog
+    readonly property alias voiceDialog: narrationDialog
     signal materialAccepted(string assetId)
+    function presentProposal(action, text, seconds) {
+        if(action==="generate_narration") narrationDialog.present(undefined,text,undefined);
+        else soundDialog.present(action==="generate_music"?"stable_audio_3_small_music":"stable_audio_3_small_sfx",text,seconds);
+    }
     MenuItem {
         objectName: "generateSoundEffectAction"
         text: qsTr("Sound effect or background…")

@@ -28,7 +28,7 @@ TestCase {
         hostWindow: host; projectName: "A long field recording project with music and narration.echo"
         dirty: true; processing: false; hasSource: true; multitrack: false
     }
-    SignalSpy { id: openAction; target: independent; signalName: "openRequested" }
+    SignalSpy { id: openAction; target: independent; signalName: "openProjectRequested" }
     SignalSpy { id: modeAction; target: independent; signalName: "multitrackRequested" }
     SignalSpy { id: undoAction; target: independent; signalName: "undoRequested" }
     SignalSpy { id: redoAction; target: independent; signalName: "redoRequested" }
@@ -36,11 +36,13 @@ TestCase {
     function centerY(item, target) { return item.mapToItem(target, item.width/2, item.height/2).y; }
     function test_brand_and_action_share_vertical_center() {
         const brand=findChild(library,"brandLabel"), button=findChild(library,"independentEditorButton");
-        compare(library.height,44); compare(independent.height,44);
-        verify(Math.abs(centerY(brand,library)-22)<0.6);
-        compare(centerY(button,library),22);
-        for (const name of ["openAudioButton","saveProjectButton","exportAudioButton"])
-            compare(centerY(findChild(independent,name),independent),22);
+        compare(library.height, Theme.titleBarHeight);
+        compare(independent.height, Theme.titleBarHeight);
+        const center = Theme.titleBarHeight / 2;
+        verify(Math.abs(centerY(brand, library) - center) < 0.6);
+        compare(centerY(button, library), center);
+        for (const name of ["waveformModeButton", "multitrackModeButton", "openProjectButton", "saveProjectButton", "waveAssistantButton"])
+            compare(centerY(findChild(independent, name), independent), center);
     }
     function test_document_header_stays_centered_and_separate_data() {
         return [{tag:"minimum",w:1240},{tag:"wide",w:1800},{tag:"fullscreen",w:1500,full:true}];
@@ -55,16 +57,26 @@ TestCase {
         verify(Math.abs(left+modes.width/2-independent.width/2)<0.6);
         verify(identity.mapToItem(independent,identity.width,0).x+12<=left);
         verify(left+modes.width+12<=actions.mapToItem(independent,0,0).x);
-        if (Qt.platform.os==="osx") compare(independent.leftPadding,data.full ? 16 : 96);
+        if (Qt.platform.os==="osx") compare(independent.leftPadding,data.full ? 16 : 88);
+    }
+    function test_unsaved_marker_stays_next_to_the_project_name() {
+        const projectTitle = findChild(independent, "projectTitle");
+        const marker = findChild(independent, "projectDirtyMarker");
+        const previousName = independent.projectName;
+        independent.projectName = "Field recording";
+        verify(waitForPolish(independent.Window.window));
+        const titleEnd = projectTitle.mapToItem(independent, projectTitle.width, 0).x;
+        verify(Math.abs(marker.mapToItem(independent, 0, 0).x - titleEnd - 8) < 0.6);
+        independent.projectName = previousName;
     }
     function test_buttons_route_actions_without_starting_window_drag() {
         openAction.clear();modeAction.clear();host.moves=0;
-        mouseClick(findChild(independent,"openAudioButton"));
+        mouseClick(findChild(independent,"openProjectButton"));
         compare(openAction.count,1);compare(host.moves,0);
         mouseClick(findChild(independent,"multitrackModeButton"));
         compare(modeAction.count,1);compare(host.moves,0);
         independent.processing=true;
-        mouseClick(findChild(independent,"openAudioButton"));
+        mouseClick(findChild(independent,"openProjectButton"));
         compare(openAction.count,1);
         independent.processing=false;
     }
@@ -82,11 +94,51 @@ TestCase {
         compare(undoAction.count,1);
         independent.processing=false;independent.canUndo=false;independent.canRedo=false;
     }
+    function test_disabled_history_icons_are_visible_data() {
+        return [
+            {tag: "light", mode: Theme.AppearanceMode.Light},
+            {tag: "dark", mode: Theme.AppearanceMode.Dark}
+        ];
+    }
+    function test_disabled_history_icons_are_visible(data) {
+        const previousMode = Theme.mode;
+        Theme.mode = data.mode;
+        try {
+            verify(waitForRendering(independent));
+            const image = grabImage(independent);
+            const scale = image.width / independent.width;
+            for (const name of ["undoProjectButton", "redoProjectButton"]) {
+                const button = findChild(independent, name);
+                verify(!button.enabled);
+                const center = button.mapToItem(independent, button.width / 2, button.height / 2);
+                let matchingPixels = 0;
+                for (let y = -8; y <= 8; ++y) {
+                    for (let x = -8; x <= 8; ++x) {
+                        const pixel = image.pixel(Math.round((center.x + x) * scale),
+                                                  Math.round((center.y + y) * scale));
+                        const ink = Theme.textDisabled;
+                        if (Math.abs(pixel.r - ink.r) < 0.12 && Math.abs(pixel.g - ink.g) < 0.12
+                            && Math.abs(pixel.b - ink.b) < 0.12)
+                            ++matchingPixels;
+                    }
+                }
+                verify(matchingPixels > 3, name + " has no disabled-state glyph");
+            }
+        } finally {
+            Theme.mode = previousMode;
+        }
+    }
     function test_blank_chrome_moves_the_window() {
         host.moves=0;
-        mousePress(independent,independent.width-280,22,Qt.LeftButton);
-        mouseMove(independent,independent.width-250,24,50,Qt.LeftButton);
-        mouseRelease(independent,independent.width-250,24,Qt.LeftButton);
+        const modes = findChild(independent, "editorModes");
+        const actions = findChild(independent, "projectActions");
+        const modeEnd = modes.mapToItem(independent, modes.width, 0).x;
+        const actionsStart = actions.mapToItem(independent, 0, 0).x;
+        const start = Math.round((modeEnd + actionsStart) / 2);
+        const y = Math.round(independent.height / 2);
+        mousePress(independent, start, y, Qt.LeftButton);
+        mouseMove(independent, start + 24, y, 50, Qt.LeftButton);
+        mouseRelease(independent, start + 24, y, Qt.LeftButton);
         tryCompare(host,"moves",1);
     }
 }

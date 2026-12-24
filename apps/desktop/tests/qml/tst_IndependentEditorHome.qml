@@ -16,19 +16,22 @@ TestCase {
     }
     IndependentEditorHome { id: home; anchors.fill: parent; controller: controller }
     SignalSpy { id: audio; target: home; signalName: "openAudioRequested" }
+    SignalSpy { id: record; target: home; signalName: "recordRequested" }
     SignalSpy { id: project; target: home; signalName: "openProjectRequested" }
     SignalSpy { id: narration; target: home; signalName: "generationRequested" }
-    function init() { controller.recentProjects = []; controller.opened = ""; controller.recovered = false; home.generationAvailable = true; audio.clear(); project.clear(); narration.clear(); }
+    function init() { controller.recentProjects = []; controller.opened = ""; controller.recovered = false; home.generationAvailable = true; audio.clear(); record.clear(); project.clear(); narration.clear(); }
     function entries(count) {
         const result = [];
         for (let i = 0; i < count; ++i) result.push({path: "/fixture/" + i, title: "雨声与旅行 " + i, kind: i % 2 ? "recovery" : "project", sourceCount: 2, folder: "/旅行", modifiedMillis: 1700000000000});
         return result;
     }
     function test_actions_share_one_row_and_dispatch_the_right_flow() {
-        const a = findChild(home, "editorStart-audio"), p = findChild(home, "editorStart-project"), n = findChild(home, "editorStart-generation");
-        tryVerify(function() { return a.width > 100 && a.height === 82; });
-        compare(a.y, p.y); compare(p.y, n.y);
+        const a = findChild(home, "editorStart-audio"), r = findChild(home, "editorStart-record");
+        const p = findChild(home, "editorStart-project"), n = findChild(home, "editorStart-generation");
+        tryVerify(function() { return a.width > 100 && a.height === 64; });
+        compare(a.y, r.y); compare(r.y, p.y); compare(p.y, n.y);
         mouseClick(a); compare(audio.count, 1);
+        mouseClick(r); compare(record.count, 1);
         mouseClick(p); compare(project.count, 1);
         home.generationAvailable = false; mouseClick(n); compare(narration.count, 0);
         home.generationAvailable = true; mouseClick(n); compare(narration.count, 1);

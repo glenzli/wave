@@ -36,7 +36,7 @@ fn spans(timeline: &EditTimeline) -> Vec<Span> {
 }
 
 impl GainEnvelope {
-    fn gain_at(&self, position: u64) -> i16 {
+    pub(in crate::assembly) fn gain_at(&self, position: u64) -> i16 {
         let right = self
             .points
             .partition_point(|point| point.source_millis <= position);

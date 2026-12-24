@@ -12,14 +12,17 @@ EchoWindowChrome {
     required property bool multitrack
     property bool canUndo: false
     property bool canRedo: false
+    property string projectStatus: ""
     signal waveformRequested()
     signal multitrackRequested()
-    signal openRequested()
+    signal openProjectRequested()
     signal saveRequested()
     signal exportRequested()
     signal undoRequested()
     signal redoRequested()
     signal settingsRequested()
+    signal assistantRequested()
+    property bool assistantVisible: false
     Accessible.name: qsTr("Wave · Audio editing")
 
     contentItem: Item {
@@ -28,61 +31,75 @@ EchoWindowChrome {
             objectName: "projectIdentity"
             anchors.left: parent.left
             anchors.verticalCenter: parent.verticalCenter
-            width: Math.min(320, modes.x - 16)
-            spacing: 12
+            width: Math.max(0, Math.min(310, modes.x - 16))
+            spacing: 8
             Text {
                 text: "WAVE"
                 color: Theme.textPrimary
-                font.pixelSize: 14
-                font.weight: Font.DemiBold
-                font.letterSpacing: 2.5
+                font.pixelSize: 13
+                font.weight: Font.Bold
+                font.letterSpacing: 1.6
                 Layout.alignment: Qt.AlignVCenter
             }
-            Rectangle { Layout.preferredWidth: 1; Layout.preferredHeight: 18; color: Theme.border }
+            Rectangle { Layout.preferredWidth: 1; Layout.preferredHeight: 14; color: Theme.border }
             Text {
                 objectName: "projectTitle"
                 Layout.fillWidth: true
+                Layout.maximumWidth: implicitWidth
                 text: titleBar.projectName
-                color: Theme.textSecondary
+                textFormat: Text.PlainText
+                color: Theme.textPrimary
                 font.pixelSize: Theme.fontBody
+                font.weight: Font.Medium
                 elide: Text.ElideMiddle
                 maximumLineCount: 1
                 ToolTip.visible: titleHover.hovered
-                ToolTip.text: titleBar.projectName
+                ToolTip.text: titleBar.projectStatus || titleBar.projectName
                 ToolTip.delay: 600
                 HoverHandler { id: titleHover }
             }
             Rectangle {
+                objectName: "projectDirtyMarker"
                 visible: titleBar.dirty
                 Layout.preferredWidth: 6; Layout.preferredHeight: 6
                 radius: 3; color: Theme.warningText
                 Accessible.name: qsTr("Unsaved changes")
             }
+            Item { Layout.fillWidth: true }
         }
-        Row {
+        Rectangle {
             id: modes
             objectName: "editorModes"
             anchors.horizontalCenter: parent.horizontalCenter
             anchors.horizontalCenterOffset: titleBar.windowCenterOffset
-            anchors.top: parent.top
-            anchors.bottom: parent.bottom
-            spacing: 10
+            anchors.verticalCenter: parent.verticalCenter
+            width: modeButtons.implicitWidth + 6
+            height: Theme.compactControlHeight + 4
+            radius: Theme.controlRadius
+            color: Theme.panelInset
+            border.color: Theme.border
             enabled: titleBar.hasSource && !titleBar.processing
-            EchoWorkspaceTab {
-                objectName: "waveformModeButton"
-                height: parent.height
-                source: "qrc:/EchoDesktop/icons/edit.svg"
-                toolTipText: qsTr("Waveform / Spectrum")
-                selected: !titleBar.multitrack
-                onClicked: titleBar.waveformRequested()
-            }
-            EchoWorkspaceTab {
-                objectName: "multitrackModeButton"
-                height: parent.height
-                source: "qrc:/EchoDesktop/icons/assembly.svg"
-                toolTipText: qsTr("Multitrack")
-                selected: titleBar.multitrack
-                onClicked: titleBar.multitrackRequested()
+            Row {
+                id: modeButtons
+                anchors.centerIn: parent
+                spacing: 2
+
+                EchoWorkspaceTab {
+                    objectName: "waveformModeButton"
+                    source: "qrc:/EchoDesktop/icons/waveform.svg"
+                    text: qsTr("Waveform")
+                    toolTipText: qsTr("Waveform / Spectrum")
+                    selected: !titleBar.multitrack
+                    onClicked: titleBar.waveformRequested()
+                }
+                EchoWorkspaceTab {
+                    objectName: "multitrackModeButton"
+                    source: "qrc:/EchoDesktop/icons/assembly.svg"
+                    text: qsTr("Multitrack")
+                    toolTipText: text
+                    selected: titleBar.multitrack
+                    onClicked: titleBar.multitrackRequested()
+                }
             }
         }
         RowLayout {
@@ -90,19 +107,12 @@ EchoWindowChrome {
             objectName: "projectActions"
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
-            spacing: 6
-            EchoIconButton {
-                source: "qrc:/EchoDesktop/icons/tune.svg"
-                toolTipText: qsTr("Settings")
-                buttonSize: 28; iconSize: 16
-                onClicked: titleBar.settingsRequested()
-            }
+            spacing: 4
             EchoIconButton {
                 objectName: "undoProjectButton"
                 source: "qrc:/EchoDesktop/icons/undo.svg"
                 toolTipText: qsTr("Undo")
                 enabled: titleBar.canUndo && !titleBar.processing
-                buttonSize: 28; iconSize: 16
                 onClicked: titleBar.undoRequested()
             }
             EchoIconButton {
@@ -110,16 +120,15 @@ EchoWindowChrome {
                 source: "qrc:/EchoDesktop/icons/redo.svg"
                 toolTipText: qsTr("Redo")
                 enabled: titleBar.canRedo && !titleBar.processing
-                buttonSize: 28; iconSize: 16
                 onClicked: titleBar.redoRequested()
             }
-            Rectangle { Layout.preferredWidth: 1; Layout.preferredHeight: 18; color: Theme.border }
+            Rectangle { Layout.preferredWidth: 1; Layout.preferredHeight: 14; color: Theme.border }
             EchoIconButton {
-                objectName: "openAudioButton"
+                objectName: "openProjectButton"
                 source: "qrc:/EchoDesktop/icons/folder.svg"
-                toolTipText: qsTr("Open audio…")
+                toolTipText: qsTr("Open project…")
                 enabled: !titleBar.processing
-                onClicked: titleBar.openRequested()
+                onClicked: titleBar.openProjectRequested()
             }
             EchoIconButton {
                 objectName: "saveProjectButton"
@@ -128,13 +137,26 @@ EchoWindowChrome {
                 enabled: !titleBar.processing
                 onClicked: titleBar.saveRequested()
             }
-            Rectangle { Layout.preferredWidth: 1; Layout.preferredHeight: 18; color: Theme.border }
             EchoIconButton {
                 objectName: "exportAudioButton"
                 source: "qrc:/EchoDesktop/icons/export.svg"
-                toolTipText: qsTr("Export audio…")
+                toolTipText: qsTr("Export mix…")
+                visible: titleBar.multitrack
                 enabled: titleBar.hasSource && !titleBar.processing
                 onClicked: titleBar.exportRequested()
+            }
+            Rectangle { Layout.preferredWidth: 1; Layout.preferredHeight: 14; color: Theme.border }
+            EchoIconButton {
+                objectName: "waveAssistantButton"
+                source: "qrc:/EchoDesktop/icons/sparkles.svg"
+                toolTipText: qsTr("AI editing")
+                selected: titleBar.assistantVisible
+                onClicked: titleBar.assistantRequested()
+            }
+            EchoIconButton {
+                source: "qrc:/EchoDesktop/icons/tune.svg"
+                toolTipText: qsTr("Settings")
+                onClicked: titleBar.settingsRequested()
             }
         }
     }

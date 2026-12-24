@@ -1,4 +1,5 @@
 #include "sound_assembly_controller.hpp"
+#include "assembly_mix_projection.hpp"
 #include "audio_export_options.hpp"
 
 #include "desktop_backend.hpp"
@@ -48,7 +49,18 @@ QVariantMap mix_topology(const QVariantMap& revision) {
         auto track = item.toMap();
         for (const auto* key : {"gainCentibels", "panPercent", "muted", "solo", "name"})
             track.remove(QLatin1String(key));
+        QVariantList send_targets;
+        for (const auto& send : track.take(QStringLiteral("sends")).toList())
+            send_targets.push_back(send.toMap().value(QStringLiteral("busId")));
+        track.insert(QStringLiteral("sendTargets"), send_targets);
         tracks.push_back(track);
+    }
+    QVariantList buses;
+    for (const auto& item : revision.value(QStringLiteral("buses")).toList()) {
+        auto bus = item.toMap();
+        for (const auto* key : {"gainCentibels", "panPercent", "muted", "name"})
+            bus.remove(QLatin1String(key));
+        buses.push_back(bus);
     }
     auto master = revision.value(QStringLiteral("master")).toMap();
     master.remove(QStringLiteral("gainCentibels"));
@@ -56,6 +68,7 @@ QVariantMap mix_topology(const QVariantMap& revision) {
         {QStringLiteral("id"), revision.value(QStringLiteral("id"))},
         {QStringLiteral("assemblyId"), revision.value(QStringLiteral("assemblyId"))},
         {QStringLiteral("tracks"), tracks},
+        {QStringLiteral("buses"), buses},
         {QStringLiteral("master"), master},
         {QStringLiteral("sources"), revision.value(QStringLiteral("clipSources"))}
     };
@@ -201,6 +214,10 @@ assembly_job(const QVariantMap& revision, const QString& preparation_root, QStri
             track.clips.push_back(std::move(clip));
         }
         job.plan.tracks.push_back(std::move(track));
+    }
+    if (!projectAssemblyRouting(revision, job.plan)) {
+        error = SoundAssemblyController::tr("The mixer routing or insert settings are invalid.");
+        return std::nullopt;
     }
     const QVariantMap master = revision.value(QStringLiteral("master")).toMap();
     job.plan.master_gain_centibels =
@@ -637,26 +654,50 @@ bool SoundAssemblyController::updatePreviewMix(const QVariantMap& revision, bool
         return false;
     auto controls = echo::audio::assembly_mix_controls(*preview_plan_);
     const auto tracks = revision.value(QStringLiteral("tracks")).toList();
-    if (static_cast<std::size_t>(tracks.size()) != controls.track_count)
+    const auto buses = revision.value(QStringLiteral("buses")).toList();
+    if (static_cast<std::size_t>(tracks.size()) != controls.track_count
+        || static_cast<std::size_t>(buses.size()) != controls.bus_count)
         return false;
+    const auto read_fader = [](const QVariantMap& strip, auto& control) {
+        control.muted = strip.value(QStringLiteral("muted")).toBool();
+        return mix_integer(
+                   strip.value(QStringLiteral("gainCentibels")),
+                   -2400,
+                   1200,
+                   control.gain_centibels
+               )
+               && mix_integer(
+                   strip.value(QStringLiteral("panPercent")),
+                   -100,
+                   100,
+                   control.pan_percent
+               );
+    };
     for (qsizetype i = 0; i < tracks.size(); ++i) {
         const auto track = tracks[i].toMap();
-        auto& control = controls.tracks[static_cast<std::size_t>(i)];
-        if (!mix_integer(
-                track.value(QStringLiteral("gainCentibels")),
-                -2400,
-                1200,
-                control.gain_centibels
-            )
-            || !mix_integer(
-                track.value(QStringLiteral("panPercent")),
-                -100,
-                100,
-                control.pan_percent
-            ))
+        const auto index = static_cast<std::size_t>(i);
+        auto& control = controls.tracks[index];
+        if (!read_fader(track, control))
             return false;
-        control.muted = track.value(QStringLiteral("muted")).toBool();
         control.solo = track.value(QStringLiteral("solo")).toBool();
+        const auto sends = track.value(QStringLiteral("sends")).toList();
+        const auto& routes = preview_plan_->tracks[index].sends;
+        if (static_cast<std::size_t>(sends.size()) != routes.size())
+            return false;
+        for (qsizetype j = 0; j < sends.size(); ++j) {
+            const auto bus = routes[static_cast<std::size_t>(j)].bus_index;
+            if (!mix_integer(
+                    sends[j].toMap().value(QStringLiteral("gainCentibels")),
+                    -6000,
+                    0,
+                    control.send_gain_centibels[bus]
+                ))
+                return false;
+        }
+    }
+    for (qsizetype i = 0; i < buses.size(); ++i) {
+        if (!read_fader(buses[i].toMap(), controls.buses[static_cast<std::size_t>(i)]))
+            return false;
     }
     if (!mix_integer(
             revision.value(QStringLiteral("master")).toMap().value(QStringLiteral("gainCentibels")),
@@ -674,6 +715,15 @@ bool SoundAssemblyController::updatePreviewMix(const QVariantMap& revision, bool
         track.pan_percent = control.pan_percent;
         track.muted = control.muted;
         track.solo = control.solo;
+        for (auto& send : track.sends)
+            send.gain_centibels = control.send_gain_centibels[send.bus_index];
+    }
+    for (std::size_t i = 0; i < controls.bus_count; ++i) {
+        auto& bus = preview_plan_->buses[i];
+        const auto& control = controls.buses[i];
+        bus.gain_centibels = control.gain_centibels;
+        bus.pan_percent = control.pan_percent;
+        bus.muted = control.muted;
     }
     preview_plan_->master_gain_centibels = controls.master_gain_centibels;
     preview_revision_ = revision;

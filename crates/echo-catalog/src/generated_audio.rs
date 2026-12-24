@@ -78,7 +78,7 @@ pub fn record_generated_audio(
                 Some("ambience" | "effects")
             )
         };
-    if !(narration || sound_material)
+    if !(narration || sound_material || valid_subscription(receipt, duration))
         || receipt["output_hash"].as_str() != Some(hash.as_str())
         || receipt["duration_millis"].as_i64() != Some(duration)
         || duration <= 0
@@ -100,6 +100,91 @@ pub fn record_generated_audio(
         return Err(error("generation Job already belongs to another result"));
     }
     Ok(())
+}
+
+fn valid_subscription(receipt: &serde_json::Value, duration: i64) -> bool {
+    let request = &receipt["request"];
+    let job = &receipt["runtime"]["job"];
+    let artifacts = &receipt["subscription"];
+    let bounded_hash = |value: &serde_json::Value| {
+        value.as_str().is_some_and(|s| {
+            s.len() == 64
+                && s.bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        })
+    };
+    let deployment = "openai_sound_subscription";
+    let intent = job["intent"].as_str().unwrap_or_default();
+    let category = receipt["material_category"].as_str();
+    let choice = request["model_choice"].as_str();
+    let text = receipt["input_text"].as_str().unwrap_or_default();
+    let matched_kind = match intent {
+        "audio.generate_sound_subscription" => match choice {
+            Some("openai_sound_subscription") => {
+                receipt["generation_kind"] == "sound_effect"
+                    && matches!(category, Some("ambience" | "effects"))
+                    && request["prompt"] == text
+            }
+            Some("openai_sound_subscription_music") => {
+                receipt["generation_kind"] == "music"
+                    && category == Some("music")
+                    && request["prompt"].as_str().is_some_and(|p| {
+                        p.strip_suffix(" Instrumental music only. No vocals, singing or speech.")
+                            == Some(text)
+                    })
+            }
+            _ => false,
+        },
+        "speech.synthesize_subscription" => {
+            choice == Some(deployment)
+                && receipt["generation_kind"].is_null()
+                && category.is_none()
+                && request["input"] == text
+                && request["voice_id"].as_str().is_some_and(|voice| {
+                    voice.starts_with("voice_")
+                        && (7..=256).contains(&voice.len())
+                        && voice
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+                })
+        }
+        _ => false,
+    };
+    receipt["schema_version"] == 4
+        && matched_kind
+        && !text.trim().is_empty()
+        && text.chars().count() <= 500
+        && request["model"] == intent
+        && request["seed"]
+            .as_u64()
+            .is_some_and(|seed| seed < (1_u64 << 53))
+        && request["duration_seconds"].as_f64().is_some_and(|seconds| {
+            seconds > 0.0 && seconds <= 120.0 && (seconds * 1000.0).round() as i64 == duration
+        })
+        && job["app_id"] == "wave"
+        && job["capability_contract"] == "infer.audio.sound-subscription@20261224.1"
+        && job["deployment"] == deployment
+        && job["placement"] == "cloud"
+        && job["constraints"]["placement"] == "cloud_only"
+        && job["constraints"]["offline_required"] == false
+        && job["constraints"]["provider_access_class"] == "subscription"
+        && job["constraints"]["fallback"] == "none"
+        && job["constraints"]["max_cost_usd"].as_f64() == Some(0.0)
+        && job["attempts"].as_array().is_some_and(|a| {
+            a.len() == 1
+                && a[0]["trigger"] == "initial"
+                && a[0]["outcome"] == "succeeded"
+                && a[0]["deployment"] == deployment
+        })
+        && artifacts["sample_rate_hz"] == 48_000
+        && artifacts["channels"] == 2
+        && artifacts["frames"].as_i64() == duration.checked_mul(48)
+        && artifacts["continuation_bytes"]
+            .as_u64()
+            .is_some_and(|n| (1..=10 * 1024 * 1024).contains(&n))
+        && bounded_hash(&artifacts["wav_sha256"])
+        && bounded_hash(&artifacts["continuation_sha256"])
+        && bounded_hash(&artifacts["continuation_hash"])
 }
 
 fn prompt_matches(receipt: &serde_json::Value) -> bool {

@@ -15,10 +15,7 @@ Rectangle {
     readonly property string modeName: ["chorus", "flanger", "phaser", "tremolo"][character]
     readonly property var parameters: family[modeName] || ({})
 
-    radius: Theme.panelRadius
     color: Theme.parameterPanel
-    border.width: 1
-    border.color: Theme.border
 
     function updateCharacter(value: int): void {
         const next = draft.creativeVfxFamily("modulation");

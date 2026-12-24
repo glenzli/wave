@@ -14,10 +14,7 @@ Rectangle {
 
     implicitWidth: 560
     implicitHeight: 286
-    radius: Theme.panelRadius
     color: Theme.parameterPanel
-    border.width: 1
-    border.color: Theme.border
 
     function toggleEnabled(): void {
         draft.beginGesture();

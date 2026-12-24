@@ -1,4 +1,5 @@
 #include "echo/audio/assembly_mixer.hpp"
+#include "assembly_insert_chain.hpp"
 #include "echo/audio/output_limiter.hpp"
 #include "echo/audio/playback.hpp"
 #include "prepared_pcm_reader.hpp"
@@ -16,7 +17,6 @@ namespace echo::audio {
 namespace {
 constexpr std::uint32_t kSampleRate = 48000;
 constexpr std::uint16_t kChannels = 2;
-constexpr std::size_t kMaximumTracks = 8;
 constexpr std::size_t kMaximumClips = 256;
 constexpr std::uint64_t kMaximumDurationMillis = 14400000;
 std::uint64_t frames_from_millis(std::uint64_t millis) {
@@ -58,7 +58,6 @@ bool cancelled(const OfflineRenderCallbacks& callbacks) {
 
 struct ClipState {
     const AssemblyClipSource* clip = nullptr;
-    std::size_t track_index = 0;
     std::uint64_t timeline_start_frame = 0;
     std::uint64_t timeline_end_frame = 0;
     std::uint64_t source_start_frame = 0;
@@ -70,8 +69,8 @@ struct ClipState {
 };
 
 std::vector<ClipState> prepare_clip_states(const AssemblyMixPlan& plan) {
-    if (plan.tracks.empty() || plan.tracks.size() > kMaximumTracks) {
-        throw std::invalid_argument("assembly requires between one and eight tracks");
+    if (plan.tracks.empty() || plan.tracks.size() > kMaximumAssemblyTracks) {
+        throw std::invalid_argument("assembly track count exceeds the mixer capacity");
     }
     std::vector<ClipState> states;
     for (const auto& track : plan.tracks) {
@@ -103,7 +102,6 @@ std::vector<ClipState> prepare_clip_states(const AssemblyMixPlan& plan) {
             }
             ClipState state;
             state.clip = &clip;
-            state.track_index = static_cast<std::size_t>(&track - plan.tracks.data());
             state.timeline_start_frame = frames_from_millis(clip.timeline_start_millis);
             state.timeline_end_frame = state.timeline_start_frame + frames_from_millis(duration);
             state.source_start_frame = frames_from_millis(clip.source_start_millis);
@@ -269,11 +267,25 @@ AssemblyMixControls assembly_mix_controls(const AssemblyMixPlan& plan) {
     for (std::size_t i = 0; i < std::min(plan.tracks.size(), controls.tracks.size()); ++i) {
         const auto& track = plan.tracks[i];
         controls.tracks[i] = {track.gain_centibels, track.pan_percent, track.muted, track.solo};
+        for (const auto& send : track.sends) {
+            if (send.bus_index < kMaximumAssemblyBuses)
+                controls.tracks[i].send_gain_centibels[send.bus_index] = send.gain_centibels;
+        }
+    }
+    controls.bus_count = plan.buses.size();
+    for (std::size_t i = 0; i < std::min(plan.buses.size(), controls.buses.size()); ++i) {
+        const auto& bus = plan.buses[i];
+        controls.buses[i] = {bus.gain_centibels, bus.pan_percent, bus.muted};
     }
     return controls;
 }
-bool valid_assembly_mix_controls(const AssemblyMixControls& controls, std::size_t track_count) {
+bool valid_assembly_mix_controls(
+    const AssemblyMixControls& controls,
+    std::size_t track_count,
+    std::size_t bus_count
+) {
     if (track_count == 0 || track_count > controls.tracks.size()
+        || bus_count > controls.buses.size() || controls.bus_count != bus_count
         || controls.track_count != track_count || controls.master_gain_centibels < -2400
         || controls.master_gain_centibels > 1200)
         return false;
@@ -281,6 +293,16 @@ bool valid_assembly_mix_controls(const AssemblyMixControls& controls, std::size_
         const auto& track = controls.tracks[i];
         if (track.gain_centibels < -2400 || track.gain_centibels > 1200 || track.pan_percent < -100
             || track.pan_percent > 100)
+            return false;
+        for (const auto gain : track.send_gain_centibels) {
+            if (gain < -6000 || gain > 0)
+                return false;
+        }
+    }
+    for (std::size_t i = 0; i < bus_count; ++i) {
+        const auto& bus = controls.buses[i];
+        if (bus.gain_centibels < -2400 || bus.gain_centibels > 1200 || bus.pan_percent < -100
+            || bus.pan_percent > 100)
             return false;
     }
     return true;
@@ -301,6 +323,35 @@ class AssemblyMixer::Impl {
             throw std::invalid_argument("assembly master mix is outside the supported range");
         }
         states_ = prepare_clip_states(plan);
+        if (plan.buses.size() > kMaximumAssemblyBuses)
+            throw std::invalid_argument("assembly bus count exceeds the mixer capacity");
+        std::uint32_t track_warmup = 0;
+        for (const auto& track : plan.tracks) {
+            if (track.inserts.size() > kMaximumAssemblyInserts
+                || (track.output_bus_index && *track.output_bus_index >= plan.buses.size()))
+                throw std::invalid_argument("assembly track route or insert count is invalid");
+            std::array<bool, kMaximumAssemblyBuses> sent{};
+            for (const auto& send : track.sends) {
+                if (send.bus_index >= plan.buses.size() || sent[send.bus_index]
+                    || track.output_bus_index == send.bus_index || send.gain_centibels < -6000
+                    || send.gain_centibels > 0)
+                    throw std::invalid_argument("assembly send is invalid");
+                sent[send.bus_index] = true;
+            }
+            track_inserts_.emplace_back(track.inserts, kSampleRate, kChannels);
+            track_warmup = std::max(track_warmup, track_inserts_.back().warmup_millis());
+        }
+        std::uint32_t bus_warmup = 0;
+        for (const auto& bus : plan.buses) {
+            if (bus.inserts.size() > kMaximumAssemblyInserts)
+                throw std::invalid_argument("assembly bus has too many inserts");
+            bus_inserts_.emplace_back(bus.inserts, kSampleRate, kChannels);
+            bus_warmup = std::max(bus_warmup, bus_inserts_.back().warmup_millis());
+            bus_mix_.emplace_back();
+            bus_mix_.back().reserve(AssemblyMixer::block_frames * kChannels);
+        }
+        warmup_frames_ =
+            frames_from_millis(std::min<std::uint32_t>(12'000, track_warmup + bus_warmup));
         const std::uint64_t project_frames =
             std::ranges::max(states_ | std::views::transform(&ClipState::timeline_end_frame));
         if (plan.render_start_millis > kMaximumDurationMillis
@@ -312,16 +363,16 @@ class AssemblyMixer::Impl {
                    : std::min(project_frames, frames_from_millis(plan.render_end_millis));
         if (start_ >= end_)
             throw std::invalid_argument("assembly preview window is empty");
-        cursor_ = start_;
 
         mix_.reserve(AssemblyMixer::block_frames * kChannels);
         scratch_.reserve(AssemblyMixer::block_frames * kChannels);
         track_mix_.reserve(AssemblyMixer::block_frames * kChannels);
-        update_mix(assembly_mix_controls(plan_));
-        reset_ramps();
+        if (!update_mix(assembly_mix_controls(plan_)))
+            throw std::invalid_argument("assembly mix controls are outside the supported range");
+        seek(0);
     }
     bool update_mix(const AssemblyMixControls& controls) {
-        if (!valid_assembly_mix_controls(controls, plan_.tracks.size()))
+        if (!valid_assembly_mix_controls(controls, plan_.tracks.size(), plan_.buses.size()))
             return false;
         bool solo = false;
         for (std::size_t i = 0; i < controls.track_count; ++i)
@@ -334,6 +385,18 @@ class AssemblyMixer::Impl {
             apply_pan(left, right, track.pan_percent);
             left_[i].set(left);
             right_[i].set(right);
+            for (const auto& send : plan_.tracks[i].sends)
+                send_gains_[i][send.bus_index].set(
+                    gain_amplitude(track.send_gain_centibels[send.bus_index])
+                );
+        }
+        for (std::size_t i = 0; i < controls.bus_count; ++i) {
+            const auto& bus = controls.buses[i];
+            float left = bus.muted ? 0.0F : gain_amplitude(bus.gain_centibels);
+            float right = left;
+            apply_pan(left, right, bus.pan_percent);
+            bus_left_[i].set(left);
+            bus_right_[i].set(right);
         }
         master_.set(gain_amplitude(controls.master_gain_centibels));
         return true;
@@ -343,6 +406,13 @@ class AssemblyMixer::Impl {
             ramp.reset();
         for (auto& ramp : right_)
             ramp.reset();
+        for (auto& ramp : bus_left_)
+            ramp.reset();
+        for (auto& ramp : bus_right_)
+            ramp.reset();
+        for (auto& gains : send_gains_)
+            for (auto& ramp : gains)
+                ramp.reset();
         master_.reset();
     }
     std::span<const float> next(const OfflineRenderCallbacks& callbacks) {
@@ -350,18 +420,40 @@ class AssemblyMixer::Impl {
             throw OfflineRenderCancelled();
         if (cursor_ == end_)
             return {};
+        if (needs_warmup_) {
+            const auto target = cursor_;
+            cursor_ -= std::min(cursor_, warmup_frames_);
+            // Render the preceding context without exposing it to the device or file.
+            while (cursor_ < target) {
+                const auto frames = static_cast<std::size_t>(
+                    std::min<std::uint64_t>(AssemblyMixer::block_frames, target - cursor_)
+                );
+                mix_block(frames, callbacks);
+            }
+            needs_warmup_ = false;
+        }
         const auto frames = static_cast<std::size_t>(
             std::min<std::uint64_t>(AssemblyMixer::block_frames, end_ - cursor_)
         );
+        mix_block(frames, callbacks);
+        return mix_;
+    }
+    void mix_block(std::size_t frames, const OfflineRenderCallbacks& callbacks) {
         mix_.assign(frames * kChannels, 0.0F);
+        for (auto& inputs : bus_mix_)
+            inputs.assign(frames * kChannels, 0.0F);
         peaks_ = {};
+        auto remaining_clips = std::span(states_);
         for (std::size_t track = 0; track < plan_.tracks.size(); ++track) {
+            if (cancelled(callbacks))
+                throw OfflineRenderCancelled();
+            const auto& route = plan_.tracks[track];
+            const auto clips = remaining_clips.first(route.clips.size());
+            remaining_clips = remaining_clips.subspan(clips.size());
             const bool silent = left_[track].current == 0 && left_[track].target == 0
                                 && right_[track].current == 0 && right_[track].target == 0;
             track_mix_.assign(frames * kChannels, 0.0F);
-            for (auto& state : states_) {
-                if (state.track_index != track)
-                    continue;
+            for (auto& state : clips) {
                 if (silent) {
                     // Reopening at the current source offset prevents stale audio on unmute.
                     state.prepared.reset();
@@ -370,12 +462,16 @@ class AssemblyMixer::Impl {
                     mix_clip(state, cursor_, frames, track_mix_, scratch_, callbacks);
                 }
             }
+            track_inserts_[track].process(track_mix_.data(), frames, kChannels);
+            auto& output = route.output_bus_index ? bus_mix_[*route.output_bus_index] : mix_;
             float left_peak = 0, right_peak = 0;
             for (std::size_t frame = 0; frame < frames; ++frame) {
                 const float left = track_mix_[frame * 2] * left_[track].next();
                 const float right = track_mix_[frame * 2 + 1] * right_[track].next();
-                mix_[frame * 2] += left;
-                mix_[frame * 2 + 1] += right;
+                output[frame * 2] += left;
+                output[frame * 2 + 1] += right;
+                track_mix_[frame * 2] = left;
+                track_mix_[frame * 2 + 1] = right;
                 left_peak = std::max(left_peak, std::abs(left));
                 right_peak = std::max(right_peak, std::abs(right));
             }
@@ -383,6 +479,23 @@ class AssemblyMixer::Impl {
                 20 * std::log10(std::max(left_peak, 0.00031622777F)),
                 20 * std::log10(std::max(right_peak, 0.00031622777F))
             };
+            for (const auto& send : route.sends) {
+                auto& target = bus_mix_[send.bus_index];
+                auto& gain = send_gains_[track][send.bus_index];
+                for (std::size_t frame = 0; frame < frames; ++frame) {
+                    const float level = gain.next();
+                    target[frame * 2] += track_mix_[frame * 2] * level;
+                    target[frame * 2 + 1] += track_mix_[frame * 2 + 1] * level;
+                }
+            }
+        }
+        for (std::size_t bus = 0; bus < bus_mix_.size(); ++bus) {
+            auto& inputs = bus_mix_[bus];
+            bus_inserts_[bus].process(inputs.data(), frames, kChannels);
+            for (std::size_t frame = 0; frame < frames; ++frame) {
+                mix_[frame * 2] += inputs[frame * 2] * bus_left_[bus].next();
+                mix_[frame * 2 + 1] += inputs[frame * 2 + 1] * bus_right_[bus].next();
+            }
         }
         for (std::size_t frame = 0; frame < frames; ++frame) {
             const float gain = master_.next();
@@ -391,7 +504,6 @@ class AssemblyMixer::Impl {
         }
         limiter_.process_interleaved(mix_.data(), frames, kChannels);
         cursor_ += frames;
-        return mix_;
     }
     void seek(std::uint64_t millis) {
         const auto bounded = std::min(millis, (end_ - start_) / 48);
@@ -401,6 +513,11 @@ class AssemblyMixer::Impl {
             state.prepared.reset();
         }
         limiter_.reset();
+        for (auto& chain : track_inserts_)
+            chain.reset();
+        for (auto& chain : bus_inserts_)
+            chain.reset();
+        needs_warmup_ = cursor_ > 0 && warmup_frames_ > 0;
         reset_ramps();
         peaks_ = {};
     }
@@ -409,7 +526,13 @@ class AssemblyMixer::Impl {
     OutputLimiter limiter_;
     std::uint64_t start_ = 0, end_ = 0, cursor_ = 0;
     std::vector<float> mix_, scratch_, track_mix_;
-    std::array<MixRamp, 8> left_, right_;
+    std::vector<std::vector<float>> bus_mix_;
+    std::vector<AssemblyInsertChain> track_inserts_, bus_inserts_;
+    std::uint64_t warmup_frames_ = 0;
+    bool needs_warmup_ = false;
+    std::array<MixRamp, kMaximumAssemblyTracks> left_, right_;
+    std::array<MixRamp, kMaximumAssemblyBuses> bus_left_, bus_right_;
+    std::array<std::array<MixRamp, kMaximumAssemblyBuses>, kMaximumAssemblyTracks> send_gains_;
     MixRamp master_;
     AssemblyTrackPeaks peaks_;
 };

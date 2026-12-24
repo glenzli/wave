@@ -8,7 +8,6 @@ Rectangle {
     required property var workspace
     readonly property var selected: workspace.markers.find(item => item.id === workspace.selectedMarkerId) || null
     color: Theme.panel
-    border.color: Theme.border
 
     function timeText(value: real): string {
         return workspace.formatTime(value) + "." + String(Math.round(value % 1000)).padStart(3, "0");
@@ -18,13 +17,21 @@ Rectangle {
         anchors.fill: parent
         anchors.margins: 12
         spacing: 10
-        Text { text: qsTr("Markers & ranges"); color: Theme.textPrimary; font.pixelSize: Theme.fontSection; font.weight: Font.DemiBold }
         RowLayout {
             Layout.fillWidth: true
+            spacing: Theme.spaceXs
+            Text {
+                Layout.fillWidth: true
+                text: qsTr("Markers & ranges")
+                color: Theme.textPrimary
+                font.pixelSize: Theme.fontSection
+                font.weight: Font.DemiBold
+                elide: Text.ElideRight
+            }
             EchoButton {
                 objectName: "addPointMarker"
-                Layout.fillWidth: true
                 text: qsTr("At playhead")
+                compact: true
                 ghost: true
                 enabled: panel.workspace.markers.length < 256
                 onClicked: panel.workspace.addMarker(false)
@@ -33,8 +40,8 @@ Rectangle {
             }
             EchoButton {
                 objectName: "addRangeMarker"
-                Layout.fillWidth: true
                 text: qsTr("From selection")
+                compact: true
                 ghost: true
                 enabled: panel.workspace.markers.length < 256 && panel.workspace.selectionBounds !== null
                 onClicked: panel.workspace.addMarker(true)
@@ -128,19 +135,21 @@ Rectangle {
                 }
             }
             RowLayout {
-                Layout.fillWidth: true
-                EchoButton {
-                    objectName: "previewMarkerRange"
-                    Layout.fillWidth: true
-                    text: qsTr("Preview range")
-                    enabled: panel.selected !== null && panel.selected.endMillis > panel.selected.startMillis && panel.selected.endMillis <= panel.workspace.durationMillis
-                    onClicked: panel.workspace.previewMarker(panel.selected.id)
-                }
+                Layout.alignment: Qt.AlignRight
+                spacing: Theme.spaceXs
                 EchoButton {
                     objectName: "deleteMarker"
                     text: qsTr("Delete")
+                    compact: true
                     ghost: true
                     onClicked: if (panel.selected) panel.workspace.deleteMarker(panel.selected.id)
+                }
+                EchoButton {
+                    objectName: "previewMarkerRange"
+                    text: qsTr("Preview range")
+                    compact: true
+                    enabled: panel.selected !== null && panel.selected.endMillis > panel.selected.startMillis && panel.selected.endMillis <= panel.workspace.durationMillis
+                    onClicked: panel.workspace.previewMarker(panel.selected.id)
                 }
             }
         }

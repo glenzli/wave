@@ -12,6 +12,11 @@ authors.workspace = true
 crate-type = ["rlib", "staticlib"]
 
 [dependencies]
+axum = "0.8.9"
+rmcp = { version = "=2.2.0", features = ["server", "transport-streamable-http-server"] }
+tempfile = "3"
+tokio = { workspace = true, features = ["process", "io-util", "rt-multi-thread", "time", "sync", "macros", "net"] }
+toml_edit = "0.25.12"
 blake3.workspace = true
 cxx.workspace = true
 echo-ai.workspace = true
@@ -26,7 +31,7 @@ serde.workspace = true
 # Durable JSON receipts must preserve native meter values across reloads.
 serde_json = { workspace = true, features = ["float_roundtrip"] }
 thiserror.workspace = true
-uuid.workspace = true
+uuid = { workspace = true, features = ["v4"] }
 
 [build-dependencies]
 cxx-build = "=1.0.198"

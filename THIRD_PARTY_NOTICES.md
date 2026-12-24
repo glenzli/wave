@@ -22,3 +22,14 @@ retain their own copyright notices and license texts.
 - Vendored files: `fft.h`, `perf.h`, `common.h`
 - License text: `cpp/echo-audio/third_party/signalsmith-dsp/LICENSE.txt`
 - Local changes: none
+
+## Vox and Storybook Co-Editor conversation transport
+
+The Codex app-server and Gemini/Antigravity ACP/MCP integration in
+`crates/echo-desktop-bridge/src/assistant/` adapts the MIT-licensed Vox and
+Storybook Co-Editor implementations. Copyright (c) 2026 Glen Li. Wave's own
+editor tools, project context, proposal review and persistence use the local
+Wave engine. The license terms are retained under [LICENSE](LICENSE).
+
+Wave uses the Infer Runtime SDK. Infer Runtime distributes its model weights
+under the licenses documented by the Runtime project.

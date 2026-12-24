@@ -45,9 +45,7 @@ Rectangle {
     })
     signal rangeRequested(real start, real end, bool play)
     signal editsRequested(string kind, var ranges)
-    color: Theme.panel
-    radius: 8
-    border.color: Theme.border
+    color: Theme.panelRaised
 
     function clearSelection(): void { selectedKeys = []; editError = ""; }
     function toggleEntry(key: string): void {
@@ -129,7 +127,7 @@ Rectangle {
             }
             EchoButton {
                 objectName: "transcribeSelectionButton"
-                Layout.preferredWidth: 180
+                compact: true
                 text: selectionTranscription.running ? qsTr("Discard result") : qsTr("Transcribe selection")
                 enabled: selectionTranscription.running ? !selectionTranscription.discarded : panel.transcriptionRangeValid
                 onClicked: panel.requestTranscription()
@@ -223,8 +221,19 @@ Rectangle {
                         Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.textPrimary
                         TapHandler { onTapped: panel.toggleEntry(row.modelData.key) }
                     }
-                    EchoButton { text: qsTr("Locate"); ghost: true; onClicked: panel.locate(row.modelData,false) }
-                    EchoButton { objectName: "audition-"+row.modelData.key; text: qsTr("Audition source"); ghost: true; onClicked: panel.locate(row.modelData,true) }
+                    EchoIconButton {
+                        source: "qrc:/EchoDesktop/icons/fit-selection.svg"
+                        toolTipText: qsTr("Locate")
+                        focusPolicy: Qt.TabFocus
+                        onClicked: panel.locate(row.modelData, false)
+                    }
+                    EchoIconButton {
+                        objectName: "audition-" + row.modelData.key
+                        source: "qrc:/EchoDesktop/icons/play.svg"
+                        toolTipText: qsTr("Audition source")
+                        focusPolicy: Qt.TabFocus
+                        onClicked: panel.locate(row.modelData, true)
+                    }
                 }
             }
             Label {
@@ -238,11 +247,18 @@ Rectangle {
         Label { visible: panel.editError.length>0; text: panel.editError; Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.textPrimary }
         RowLayout {
             Layout.fillWidth: true; spacing: 8
-            EchoButton { objectName: "selectTranscriptResults"; text: qsTr("Select results"); ghost: true; enabled: panel.segments.length>0; onClicked: panel.selectVisible() }
-            EchoButton { objectName: "clearTranscriptSelection"; text: qsTr("Clear"); ghost: true; enabled: panel.selectedEntries.length>0; onClicked: panel.clearSelection() }
+            EchoButton { objectName: "selectTranscriptResults"; text: qsTr("Select results"); compact: true; ghost: true; enabled: panel.segments.length>0; onClicked: panel.selectVisible() }
+            EchoIconButton {
+                objectName: "clearTranscriptSelection"
+                source: "qrc:/EchoDesktop/icons/clear-selection.svg"
+                toolTipText: qsTr("Clear")
+                focusPolicy: Qt.TabFocus
+                enabled: panel.selectedEntries.length > 0
+                onClicked: panel.clearSelection()
+            }
             Label { Layout.fillWidth: true; text: qsTr("%1 selected · %2 s").arg(panel.selectedEntries.length).arg((panel.selectedDuration/1000).toFixed(2)); color: Theme.textSecondary }
-            EchoButton { objectName: "keepTranscriptSelection"; visible: !panel.gapMode; text: qsTr("Keep selected"); ghost: true; enabled: panel.selectedRanges.length>0; onClicked: panel.applySelection("keep") }
-            EchoButton { objectName: "hideTranscriptSelection"; text: qsTr("Hide selected"); enabled: panel.selectedRanges.length>0; onClicked: panel.applySelection("hide") }
+            EchoButton { objectName: "keepTranscriptSelection"; visible: !panel.gapMode; text: qsTr("Keep selected"); compact: true; ghost: true; enabled: panel.selectedRanges.length>0; onClicked: panel.applySelection("keep") }
+            EchoButton { objectName: "hideTranscriptSelection"; text: qsTr("Hide selected"); compact: true; enabled: panel.selectedRanges.length>0; onClicked: panel.applySelection("hide") }
         }
     }
 }

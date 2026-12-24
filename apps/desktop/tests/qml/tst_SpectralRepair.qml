@@ -26,6 +26,8 @@ TestCase {
         onGestureStarted: draft.beginGesture(); onGestureFinished: draft.endGesture()
     }
     function init() {
+        view.anchors.rightMargin = 0;
+        view.anchors.bottomMargin = 0;
         draft.asset=null;
         const asset=draft.assetSnapshot(); asset.durationMillis=8000; asset.trimEndMillis=8000; asset.id="fixture"; draft.asset=asset;
         draft.clearSpectralRepairRegions(); view.resetSelection(); view.noiseTools=false; captureSpy.clear(); wait(20);
@@ -58,6 +60,17 @@ TestCase {
         compare(draft.spectralRepair.regions.length,1);
         draft.undo(); compare(draft.spectralRepair.regions.length,0);
         draft.redo(); compare(draft.spectralRepair.regions.length,1);
+    }
+    function test_primary_action_remains_clickable_at_minimum_panel_size() {
+        view.anchors.rightMargin = width - 702;
+        view.anchors.bottomMargin = height - 360;
+        tryCompare(view, "height", 360);
+        view.setSelection({startMillis: 1000, endMillis: 2000, lowHertz: 500, highHertz: 1000,
+            attenuationCentibels: 2400, timeFeatherMillis: 24, frequencyFeatherHertz: 40}, -1);
+        const apply = findChild(view, "applySpectralSelection");
+        tryCompare(apply, "enabled", true);
+        mouseClick(apply);
+        compare(draft.spectralRepair.regions.length, 1);
     }
     function test_move_resize_and_single_undo() {
         view.setSelection({startMillis:1000,endMillis:3000,lowHertz:500,highHertz:3000,attenuationCentibels:2400,timeFeatherMillis:24,frequencyFeatherHertz:40},-1);

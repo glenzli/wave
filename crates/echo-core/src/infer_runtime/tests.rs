@@ -47,11 +47,10 @@ impl FakeTransport {
     }
 
     pub(crate) fn audio_event_detection(
-        response: SdkAudioEventDetectionResponse,
-        job: SdkJobSnapshot,
+        result: Result<(SdkAudioEventDetectionResponse, SdkJobSnapshot), InferRuntimeError>,
     ) -> Arc<Self> {
         Arc::new(Self {
-            audio_event_detections: Mutex::new(VecDeque::from([Ok((response, job))])),
+            audio_event_detections: Mutex::new(VecDeque::from([result])),
             ..Self::default()
         })
     }

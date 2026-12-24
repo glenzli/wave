@@ -33,10 +33,11 @@ echo-desktop-bridge = { path = "crates/echo-desktop-bridge" }
 echo-domain = { path = "crates/echo-domain" }
 echo-ir = { path = "crates/echo-ir" }
 echo-bridge = { path = "crates/echo-bridge" }
-infer-runtime-client = { git = "https://github.com/glenzli/infer-runtime.git", rev = "c74c503a27b74d76ab01bc1d9990d56e21c45969" }
+infer-runtime-client = { path = "../infer-runtime/crates/infer-runtime-client" }
 rusqlite = { version = "0.40.1", features = ["bundled", "backup"] }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.150"
+sha2 = "0.10.9"
 thiserror = "2.0.18"
 tokio = { version = "1.47.1", features = ["rt"] }
 tracing = "0.1.44"

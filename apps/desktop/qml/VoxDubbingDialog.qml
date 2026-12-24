@@ -33,7 +33,7 @@ Popup {
     readonly property bool rangeValid: !!targetTrack && startValue !== null && endValue !== null
         && startValue >= 0 && endValue <= workspace.durationMillis
         && (actionMode === "insert" ? startValue === endValue : endValue > startValue)
-        && (actionMode !== "overlay" || workspace.tracks.length < 8)
+        && (actionMode !== "overlay" || workspace.tracks.length < workspace.trackLimit)
         && (!(actionMode === "replace" && selectedOnly.checked && trackClip)
             || startValue >= trackClip.timelineStartMillis && endValue <= trackClip.timelineStartMillis + trackClip.sourceEndMillis - trackClip.sourceStartMillis)
     readonly property bool canApply: !!reviewed && !shell.processing && (standalone
@@ -70,12 +70,15 @@ Popup {
         startInput.text=Timecode.format(a); endInput.text=Timecode.format(b);
         selectedOnly.checked = !!chosen && workspace.selectionCount === 1;
     }
-    function present() {
+    function present(proposedText) {
         if (!workspace.hasDocument || !shell.flushDrafts()) return;
         standalone=false; standalonePath=""; errorText=""; notice=""; clearReview();
         workspace.stopPlayback(); materialPlayer.stop();
         resetTarget(); refreshTasks(false);
         page=tasks.some(t=>t.status==="returned" || t.status==="waiting") ? 1 : 0;
+        if (typeof proposedText === "string" && proposedText.length) {
+            voiceText.text=proposedText; page=0;
+        }
         open();
     }
     function presentStandalone(url) {

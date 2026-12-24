@@ -117,6 +117,14 @@ qt_add_executable(
     src/editor_tool_render.cpp
     src/editor_tool_render.hpp
     src/desktop_editor_tools.cpp
+    src/wave_assistant_controller.cpp
+    src/wave_assistant_controller.hpp
+    src/wave_recording_controller.cpp
+    src/wave_recording_controller.hpp
+    src/wave_audio_edit_controller.cpp
+    src/wave_audio_edit_controller.hpp
+    src/wave_external_mcp_controller.cpp
+    src/wave_external_mcp_controller.hpp
     src/vox_dubbing_controller.cpp
     src/vox_dubbing_controller.hpp
     src/independent_editor_controller.cpp
@@ -168,6 +176,8 @@ qt_add_executable(
     src/prepared_assembly_source_cache.hpp
     src/sound_assembly_controller.cpp
     src/sound_assembly_controller.hpp
+    src/assembly_mix_projection.cpp
+    src/assembly_mix_projection.hpp
     src/click_analysis_controller.cpp
     src/click_analysis_controller.hpp
     src/noise_profile_controller.cpp
@@ -213,10 +223,20 @@ qt_add_qml_module(
         qml/EditorOpenError.qml
         qml/VoxDubbingDialog.qml
         qml/IndependentVoxDubbingSmoke.qml
+        qml/WaveAssistantDock.qml
+        qml/WaveSourceRail.qml
+        qml/WaveAssistantModelPicker.qml
+        qml/WaveAssistantEdits.js
+        qml/WaveRecordingDialog.qml
+        qml/WaveAudioEditDialog.qml
+        qml/WaveExternalReview.qml
+        qml/IndependentAudioEditSmoke.qml
+        qml/IndependentAssistantSmoke.qml
         qml/IndependentEditor.qml
         qml/IndependentEditorHome.qml
         qml/IndependentAiSmoke.qml
         qml/IndependentEditorSmoke.qml
+        qml/AssemblyMixerSmoke.qml
         qml/IndependentHandoffSmoke.qml
         qml/AdvancedEffectsRack.qml
         qml/AdjustmentPanelHeader.qml
@@ -288,6 +308,7 @@ qt_add_qml_module(
         qml/GeneratedSoundMaterialDialog.qml
         qml/GeneratedNarrationDialog.qml
         qml/SoundAssemblyInspector.qml
+        qml/AssemblyMixInspector.qml
         qml/SoundAssemblyWorkspace.qml
         qml/SpaceReverbPanel.qml
         qml/SpectrogramView.qml
@@ -326,11 +347,17 @@ qt_add_qml_module(
         icons/marker.svg
         icons/pause.svg
         icons/stop.svg
+        icons/send.svg
         icons/refresh.svg
         icons/tune.svg
         icons/waveform.svg
+        icons/waveform-height.svg
         icons/mic.svg
         icons/folder.svg
+        icons/panel-left.svg
+        icons/scissors.svg
+        icons/copy.svg
+        icons/snap.svg
         icons/review-grid.svg
         icons/filmstrip.svg
         icons/tape.svg
@@ -463,6 +490,10 @@ if(BUILD_TESTING)
     add_dependencies(echo-editor-recent-projects-test echo-desktop-rust-build)
     echo_audio_enable_warnings(echo-editor-recent-projects-test)
     add_test(NAME echo-editor-recent-projects-test COMMAND echo-editor-recent-projects-test)
+    add_executable(wave-recording-controller-test tests/wave_recording_controller_test.cpp src/wave_recording_controller.cpp src/wave_recording_controller.hpp)
+    target_include_directories(wave-recording-controller-test PRIVATE src)
+    target_link_libraries(wave-recording-controller-test PRIVATE Qt6::Core Qt6::Multimedia)
+    add_test(NAME wave-recording-controller-test COMMAND wave-recording-controller-test)
     add_executable(echo-audio-stream-import-controller-test tests/audio_stream_import_controller_test.cpp src/audio_stream_import_controller.cpp src/audio_stream_import_controller.hpp)
     target_include_directories(echo-audio-stream-import-controller-test PRIVATE src)
     target_link_libraries(echo-audio-stream-import-controller-test PRIVATE Qt6::Core Qt6::Concurrent Echo::Audio)

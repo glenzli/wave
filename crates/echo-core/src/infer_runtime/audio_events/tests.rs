@@ -71,8 +71,9 @@ fn typed_sdk_audio_event_response_preserves_evidence_and_provenance() {
         AUDIO_EVENT_DETECTION_INTENT,
         super::super::AUDIO_EVENT_DETECTION_CAPABILITY,
     );
-    let client =
-        InferRuntimeClient::with_transport(FakeTransport::audio_event_detection(response, job));
+    let client = InferRuntimeClient::with_transport(FakeTransport::audio_event_detection(Ok((
+        response, job,
+    ))));
     let detection = client
         .detect_audio_events(&audio_fixture(), &AudioEventDetectionIntent::default())
         .expect("typed capability is accepted");

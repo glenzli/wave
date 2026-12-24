@@ -134,7 +134,7 @@ fn runtime_completion_links_the_local_job_to_sanitized_provenance() {
 }
 
 #[test]
-fn audio_event_job_without_credentials_fails_without_publishing_evidence() {
+fn audio_event_job_records_authentication_failure_without_publishing_evidence() {
     let root =
         std::env::temp_dir().join(format!("echo-worker-audio-events-{}", std::process::id()));
     let source = crate::infer_runtime::tests::audio_fixture();
@@ -185,15 +185,18 @@ fn audio_event_job_without_credentials_fails_without_publishing_evidence() {
         kind: JobKind::DetectAudioEvents,
         payload: serde_json::json!({ "asset_id": asset_id.to_string() }),
     };
-    let config = WorkerConfig {
-        cache_root: root.join("cache"),
-        infer_runtime: crate::InferRuntimeConfig {
-            base_url: String::new(),
-            credential_path: root.join("missing-infer-runtime.token"),
-        },
-    };
+    let authentication_failure = crate::InferRuntimeError::new(
+        crate::InferRuntimeErrorKind::Authentication,
+        "runtime_credential_unavailable",
+        None,
+    );
+    let transport = crate::infer_runtime::tests::FakeTransport::audio_event_detection(Err(
+        authentication_failure,
+    ));
+    let client = crate::InferRuntimeClient::with_transport(transport);
 
-    let error = dispatch_analysis(&catalog, &config, &job).expect_err("missing credential fails");
+    let error = crate::sound_event_workflow::dispatch(&catalog, &root.join("cache"), &job, &client)
+        .expect_err("authentication failure is reported");
     assert_eq!(
         error.kind,
         crate::CoreErrorKind::InferenceRejected,

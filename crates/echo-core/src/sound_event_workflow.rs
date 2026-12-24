@@ -5,19 +5,20 @@
 //! and commits one complete `AudioEvents` envelope before updating rebuildable
 //! browse and semantic projections.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use echo_catalog::{AssetLookup, Catalog, ClaimedJob, find_by_id, list_long_audio_segments};
 
 use crate::{
     AudioEventChunk, AudioEventDetectionIntent, AudioEventsEvidence, CoreError, CoreErrorKind,
-    InferRuntimeClient, WorkerConfig,
+    InferRuntimeClient,
 };
 
 pub(crate) fn dispatch(
     catalog: &Catalog,
-    config: &WorkerConfig,
+    cache_root: &Path,
     job: &ClaimedJob,
+    client: &InferRuntimeClient,
 ) -> Result<(), CoreError> {
     let asset_id = asset_id_of(&job.payload)?;
     let asset =
@@ -35,8 +36,7 @@ pub(crate) fn dispatch(
         asset_id,
         crate::AUDIO_EVENT_DETECTION_INTENT,
     )?;
-    let sources = bounded_sources(catalog, config, &asset)?;
-    let client = InferRuntimeClient::new(config.infer_runtime.clone());
+    let sources = bounded_sources(catalog, cache_root, &asset)?;
     let mut chunks = Vec::with_capacity(sources.len());
     for source in sources {
         let detection =
@@ -93,7 +93,7 @@ struct BoundedSource {
 
 fn bounded_sources(
     catalog: &Catalog,
-    config: &WorkerConfig,
+    cache_root: &Path,
     asset: &echo_domain::AudioAsset,
 ) -> Result<Vec<BoundedSource>, CoreError> {
     if !crate::long_audio::requires_segmentation(asset) {
@@ -102,7 +102,7 @@ fn bounded_sources(
             path: asset.original.path.clone(),
         }]);
     }
-    let store = echo_cache::open_blob_store(&config.cache_root).map_err(|error| {
+    let store = echo_cache::open_blob_store(cache_root).map_err(|error| {
         CoreError::new(
             CoreErrorKind::Other,
             format!("cannot open analysis proxy cache: {error}"),

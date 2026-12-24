@@ -22,7 +22,7 @@ Rectangle {
             delegate: Rectangle {
                 required property var modelData
                 readonly property bool range: modelData.endMillis !== undefined
-                x: modelData.startMillis * lane.workspace.pixelsPerSecond / 1000 - lane.workspace.scrollPosition
+                x: Theme.timelineEndPadding + modelData.startMillis * lane.workspace.pixelsPerSecond / 1000 - lane.workspace.scrollPosition
                 y: range ? 10 : 0
                 width: range ? Math.max(8, (modelData.endMillis - modelData.startMillis) * lane.workspace.pixelsPerSecond / 1000) : 8
                 height: range ? parent.height - 12 : parent.height

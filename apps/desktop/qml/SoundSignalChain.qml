@@ -21,6 +21,7 @@ Rectangle {
     property bool masterEnabled: true
 
     signal effectSelected(string effectId)
+    signal effectEditRequested(string effectId)
     signal effectBypassRequested(string effectId, bool bypassed)
     signal effectDeleteRequested(string effectId)
     signal effectMoveRequested(string effectId, int direction)
@@ -28,10 +29,7 @@ Rectangle {
 
     implicitWidth: Theme.editorRailWidth
     implicitHeight: 320
-    radius: Theme.panelRadius
-    color: Theme.parameterPanel
-    border.width: 1
-    border.color: Theme.border
+    color: Theme.panel
     clip: true
 
     function modelCount(): int {
@@ -104,6 +102,19 @@ Rectangle {
         }
     }
 
+    component ParameterButton: EchoIconButton {
+        required property string effectId
+        required property string effectTitle
+
+        objectName: "waveEffectParameters-" + effectId
+        source: "qrc:/EchoDesktop/icons/tune.svg"
+        buttonSize: 24
+        iconSize: 14
+        focusPolicy: Qt.TabFocus
+        toolTipText: qsTr("Edit %1…").arg(effectTitle)
+        onClicked: chain.effectEditRequested(effectId)
+    }
+
     component PinnedNode: Rectangle {
         id: pinned
 
@@ -125,7 +136,7 @@ Rectangle {
         border.color: selected ? Theme.accent : Theme.transparent
 
         Rectangle {
-            x: 12
+            x: 5
             anchors.verticalCenter: parent.verticalCenter
             width: 9
             height: 9
@@ -137,7 +148,7 @@ Rectangle {
 
         RowLayout {
             anchors.fill: parent
-            anchors.leftMargin: 28
+            anchors.leftMargin: 22
             anchors.rightMargin: 7
             spacing: 7
 
@@ -163,10 +174,16 @@ Rectangle {
                 Text {
                     Layout.fillWidth: true
                     text: pinned.nodeEnabled ? pinned.summary : qsTr("Bypassed")
-                    color: Theme.textDisabled
+                    color: Theme.textMuted
                     font.pixelSize: Theme.fontMeta
                     elide: Text.ElideRight
                 }
+            }
+
+            ParameterButton {
+                visible: pinned.effectId === "master"
+                effectId: pinned.effectId
+                effectTitle: pinned.title
             }
 
             EchoSwitch {
@@ -198,6 +215,7 @@ Rectangle {
 
             AdjustmentPanelHeader {
                 anchors.fill: parent
+                anchors.leftMargin: 10
                 title: qsTr("Signal chain")
                 iconSource: "qrc:/EchoDesktop/icons/equalizer.svg"
             }
@@ -243,7 +261,7 @@ Rectangle {
 
         Item {
             Layout.fillWidth: true
-            Layout.preferredHeight: 52
+            Layout.preferredHeight: 46
 
             Rectangle {
                 x: 16
@@ -256,6 +274,8 @@ Rectangle {
             PinnedNode {
                 anchors.fill: parent
                 anchors.margins: 7
+                anchors.topMargin: 5
+                anchors.bottomMargin: 5
                 effectId: "clip"
                 title: qsTr("Clip / preamp")
                 summary: qsTr("Trim · fades · low cut · gain")
@@ -296,7 +316,7 @@ Rectangle {
                 readonly property bool canMoveDown: chain.editable && index + 1 < chainProjection.count
 
                 width: chainList.width - 5
-                height: 46
+                height: 42
                 radius: Theme.compactControlRadius
                 color: selected ? Theme.surfaceSelected : nodeHover.hovered ? Theme.surfaceSubtle : Theme.transparent
                 border.width: selected ? 1 : 0
@@ -358,7 +378,7 @@ Rectangle {
                         Text {
                             Layout.fillWidth: true
                             text: effectNode.nodeEnabled ? effectNode.summary : qsTr("Bypassed")
-                            color: Theme.textDisabled
+                            color: Theme.textMuted
                             font.pixelSize: Theme.fontMeta
                             elide: Text.ElideRight
                         }
@@ -389,6 +409,11 @@ Rectangle {
                         }
                     }
 
+                    ParameterButton {
+                        effectId: effectNode.effectId
+                        effectTitle: effectNode.title
+                    }
+
                     EchoSwitch {
                         enabled: chain.editable
                         checked: effectNode.nodeEnabled
@@ -410,7 +435,7 @@ Rectangle {
 
         Item {
             Layout.fillWidth: true
-            Layout.preferredHeight: 52
+            Layout.preferredHeight: 46
 
             Rectangle {
                 x: 16

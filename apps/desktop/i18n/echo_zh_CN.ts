@@ -256,6 +256,18 @@
             <source>Envelope-following resonant filter</source>
             <translation>包络跟随共振滤波器</translation>
         </message>
+        <message>
+            <source>Clip</source>
+            <translation>片段</translation>
+        </message>
+        <message>
+            <source>Done</source>
+            <translation>完成</translation>
+        </message>
+        <message>
+            <source>Effects</source>
+            <translation>效果</translation>
+        </message>
     </context>
     <context>
         <name>AssemblyExportDialog</name>
@@ -467,6 +479,10 @@
             <location line="+41" />
             <source>Version %1</source>
             <translation>版本 %1</translation>
+        </message>
+        <message>
+            <source>Bus</source>
+            <translation>总线</translation>
         </message>
     </context>
     <context>
@@ -1317,11 +1333,6 @@
     <context>
         <name>BasicAdjustmentPanel</name>
         <message>
-            <location filename="../qml/BasicAdjustmentPanel.qml" line="+44" />
-            <source>Clip / preamp</source>
-            <translation>片段 / 前级</translation>
-        </message>
-        <message>
             <location line="+44" />
             <location line="+29" />
             <source>In</source>
@@ -1344,14 +1355,17 @@
             <translation>淡化</translation>
         </message>
         <message>
+            <source>Fade in</source>
+            <translation>淡入</translation>
+        </message>
+        <message>
+            <source>Fade out</source>
+            <translation>淡出</translation>
+        </message>
+        <message>
             <location line="-34" />
             <source>Crop to selection</source>
             <translation>裁切到选区</translation>
-        </message>
-        <message>
-            <location line="-6" />
-            <source>Clip</source>
-            <translation>片段</translation>
         </message>
         <message>
             <location line="+126" />
@@ -1386,19 +1400,9 @@
             <translation>旁路</translation>
         </message>
         <message>
-            <location line="+12" />
-            <source>Removes rumble before the insert chain.</source>
-            <translation>在插入效果链之前滤除低频隆隆声。</translation>
-        </message>
-        <message>
             <location line="+16" />
             <source>Gain</source>
             <translation>增益</translation>
-        </message>
-        <message>
-            <location line="+17" />
-            <source>Sets level before restoration and effects.</source>
-            <translation>设置修复与效果处理前的电平。</translation>
         </message>
         <message>
             <location line="+110" />
@@ -1414,6 +1418,10 @@
             <location line="+4" />
             <source>Equal power</source>
             <translation>等功率</translation>
+        </message>
+        <message>
+            <source>Trim</source>
+            <translation>裁切</translation>
         </message>
     </context>
     <context>
@@ -2713,8 +2721,8 @@
         </message>
         <message>
             <location line="+3" />
-            <source>The current local task may finish, but its result will be discarded.</source>
-            <translation>当前本地任务可能继续完成，但结果会被丢弃。</translation>
+            <source>The current generation may finish. Its result will be discarded.</source>
+            <translation>本次生成任务可能继续完成，结果将被丢弃。</translation>
         </message>
         <message>
             <location line="+6" />
@@ -2942,7 +2950,47 @@
             <source>Stop</source>
             <translation>停止</translation>
         </message>
-    </context>
+        <message>
+        <source>Stable Audio 3 · local</source>
+        <translation>Stable Audio 3 · 本地</translation>
+    </message>
+    <message>
+        <source>Qwen3 TTS · local</source>
+        <translation>Qwen3 TTS · 本地</translation>
+    </message>
+    <message>
+        <source>OpenAI Sound · subscription</source>
+        <translation>OpenAI Sound · 订阅</translation>
+    </message>
+    <message>
+        <source>Generation model</source>
+        <translation>生成模型</translation>
+    </message>
+    <message>
+        <source>OpenAI receives the requested text and uses your Codex subscription allowance.</source>
+        <translation>OpenAI 会接收本次文本，并使用 Codex 订阅额度。</translation>
+    </message>
+    <message>
+        <source>Search synthetic voices</source>
+        <translation>搜索合成音色</translation>
+    </message>
+    <message>
+        <source>Load OpenAI voices</source>
+        <translation>加载 OpenAI 音色</translation>
+    </message>
+    <message>
+        <source>Select a synthetic voice</source>
+        <translation>选择合成音色</translation>
+    </message>
+    <message>
+        <source>Loading OpenAI voices…</source>
+        <translation>正在加载 OpenAI 音色…</translation>
+    </message>
+    <message>
+        <source>OpenAI voice catalog unavailable</source>
+        <translation>OpenAI 音色目录暂不可用</translation>
+    </message>
+</context>
     <context>
         <name>GeneratedMaterialMenu</name>
         <message>
@@ -3195,17 +3243,6 @@
             <translation>设置</translation>
         </message>
         <message>
-            <location line="+29" />
-            <source>Project sources</source>
-            <translation>工程素材</translation>
-        </message>
-        <message>
-            <location line="+3" />
-            <location line="+57" />
-            <source>Original files stay unchanged</source>
-            <translation>原始文件保持不变</translation>
-        </message>
-        <message>
             <location line="+0" />
             <source>Working on your project…</source>
             <translation>正在处理工程…</translation>
@@ -3274,6 +3311,66 @@
             <location line="+1" />
             <source>Discard changes</source>
             <translation>放弃修改</translation>
+        </message>
+        <message>
+            <source>Copy clips</source>
+            <translation>复制片段</translation>
+        </message>
+        <message>
+            <source>Cut clips</source>
+            <translation>剪切片段</translation>
+        </message>
+        <message>
+            <source>Edit</source>
+            <translation>编辑</translation>
+        </message>
+        <message>
+            <source>Finish reviewing your recording before closing.</source>
+            <translation>请先完成录音确认，再关闭窗口。</translation>
+        </message>
+        <message>
+            <source>Paste clips at playhead</source>
+            <translation>在播放头处粘贴片段</translation>
+        </message>
+        <message>
+            <source>Record audio…</source>
+            <translation>录制音频…</translation>
+        </message>
+        <message>
+            <source>AI audio repair…</source>
+            <translation>AI 音频修复…</translation>
+        </message>
+        <message>
+            <source>Finish reviewing your audio edit before closing.</source>
+            <translation>请先完成音频修复确认，再关闭窗口。</translation>
+        </message>
+        <message>
+            <source>Select one audio source or a single timeline clip first.</source>
+            <translation>请先选择一个音频素材或单个时间轴片段。</translation>
+        </message>
+        <message>
+            <source>Connect external Codex</source>
+            <translation>连接外部 Codex</translation>
+        </message>
+        <message>
+            <source>Connect external Codex…</source>
+            <translation>连接外部 Codex…</translation>
+        </message>
+        <message>
+            <source>Connect to Codex</source>
+            <translation>连接 Codex</translation>
+        </message>
+        <message>
+            <source>Disconnect external Codex</source>
+            <translation>断开外部 Codex</translation>
+        </message>
+        <message>
+            <source>Register Wave in Codex and share this window’s multitrack selection. You can listen to and apply proposals in Wave.</source>
+            <translation>在 Codex 中注册 Wave，并共享此窗口的多轨选区。你可以在 Wave 中试听并采用提案。</translation>
+        </message>
+        <message>
+            <source>Wave is connected. Open a new Codex conversation to use the selected timeline clip.</source>
+            <translation>Wave 已连接。在新的 Codex 对话中可操作当前选中的时间轴片段。</translation>
         </message>
     </context>
     <context>
@@ -3409,6 +3506,14 @@
             <source>Sound effects, backgrounds or narration</source>
             <translation>音效、背景声或旁白</translation>
         </message>
+        <message>
+            <source>Capture a new source</source>
+            <translation>采集新素材</translation>
+        </message>
+        <message>
+            <source>Record audio…</source>
+            <translation>录制音频…</translation>
+        </message>
     </context>
     <context>
         <name>IndependentTitleBar</name>
@@ -3426,6 +3531,10 @@
             <location line="+16" />
             <source>Waveform / Spectrum</source>
             <translation>波形 / 频谱</translation>
+        </message>
+        <message>
+            <source>Waveform</source>
+            <translation>波形</translation>
         </message>
         <message>
             <location line="+8" />
@@ -3448,19 +3557,21 @@
             <translation>重做</translation>
         </message>
         <message>
-            <location line="+9" />
-            <source>Open audio…</source>
-            <translation>打开音频…</translation>
-        </message>
-        <message>
             <location line="+7" />
             <source>Save project</source>
             <translation>保存工程</translation>
         </message>
         <message>
-            <location line="+8" />
-            <source>Export audio…</source>
-            <translation>导出音频…</translation>
+            <source>AI editing</source>
+            <translation>AI 编辑</translation>
+        </message>
+        <message>
+            <source>Export mix…</source>
+            <translation>导出混音…</translation>
+        </message>
+        <message>
+            <source>Open project…</source>
+            <translation>打开工程…</translation>
         </message>
     </context>
     <context>
@@ -5412,6 +5523,10 @@
             <source>Cannot create the private assembly preparation directory.</source>
             <translation>无法创建编排准备所需的私有目录。</translation>
         </message>
+        <message>
+            <source>The mixer routing or insert settings are invalid.</source>
+            <translation>混音路由或插入效果设置无效。</translation>
+        </message>
     </context>
     <context>
         <name>SoundAssemblyInspector</name>
@@ -5575,12 +5690,7 @@
             <translation>淡出曲线</translation>
         </message>
         <message>
-            <location line="+18" />
-            <source>Curve</source>
-            <translation>曲线</translation>
-        </message>
-        <message>
-            <location line="+3" />
+            <location line="+21" />
             <source>Linear</source>
             <translation>线性</translation>
         </message>
@@ -5600,12 +5710,7 @@
             <translation>音量包络</translation>
         </message>
         <message>
-            <location line="+3" />
-            <source>Enabled</source>
-            <translation>启用</translation>
-        </message>
-        <message>
-            <location line="+3" />
+            <location line="+6" />
             <source>Envelope enabled</source>
             <translation>启用包络</translation>
         </message>
@@ -5618,6 +5723,10 @@
             <location line="+2" />
             <source>Clear envelope</source>
             <translation>清除包络</translation>
+        </message>
+        <message>
+            <source>Auto ducking</source>
+            <translation>自动闪避</translation>
         </message>
         <message>
             <location line="+5" />
@@ -5809,6 +5918,10 @@
             <source>Pan</source>
             <translation>声像</translation>
         </message>
+        <message>
+            <source>Open track mixer</source>
+            <translation>打开轨道混音器</translation>
+        </message>
     </context>
     <context>
         <name>SoundAssemblyWorkspace</name>
@@ -5999,8 +6112,12 @@
         </message>
         <message>
             <location line="+97" />
-            <source>Show sources and projects</source>
-            <translation>显示来源与项目</translation>
+            <source>Show sources</source>
+            <translation>显示素材</translation>
+        </message>
+        <message>
+            <source>Hide sources</source>
+            <translation>收起素材栏</translation>
         </message>
         <message>
             <location line="+31" />
@@ -6121,6 +6238,34 @@
             <location line="+262" />
             <source>Go to time</source>
             <translation>跳转到时间</translation>
+        </message>
+        <message>
+            <source>A copied clip's original track no longer exists.</source>
+            <translation>复制的片段所在原轨道已不存在。</translation>
+        </message>
+        <message>
+            <source>Copy clips</source>
+            <translation>复制片段</translation>
+        </message>
+        <message>
+            <source>Cut clips</source>
+            <translation>剪切片段</translation>
+        </message>
+        <message>
+            <source>Paste clips at playhead</source>
+            <translation>在播放头处粘贴片段</translation>
+        </message>
+        <message>
+            <source>AI audio repair</source>
+            <translation>AI 音频修复</translation>
+        </message>
+        <message>
+            <source>Bus %1</source>
+            <translation>总线 %1</translation>
+        </message>
+        <message>
+            <source>Mixer</source>
+            <translation>混音器</translation>
         </message>
     </context>
     <context>
@@ -6410,6 +6555,10 @@
     <context>
         <name>SoundEditingWorkspace</name>
         <message>
+            <source>Project sources</source>
+            <translation>工程素材</translation>
+        </message>
+        <message>
             <location filename="../qml/SoundEditingWorkspace.qml" line="+576" />
             <source>This sound changed elsewhere. Your edits are still here; reload the saved sound to continue.</source>
             <translation>这段声音已在别处更改。你的编辑仍保留在此；请重新载入已保存的声音后继续。</translation>
@@ -6575,11 +6724,6 @@
             <translation>正在编辑项目片段，来源记忆的版本保持不变。</translation>
         </message>
         <message>
-            <location line="+28" />
-            <source>Effects</source>
-            <translation>效果链</translation>
-        </message>
-        <message>
             <location line="+0" />
             <source>Spectral repair</source>
             <translation>频谱精修</translation>
@@ -6668,6 +6812,42 @@
             <location line="-7" />
             <source>Generate a sound</source>
             <translation>生成声音</translation>
+        </message>
+        <message>
+            <source>AI audio repair</source>
+            <translation>AI 音频修复</translation>
+        </message>
+        <message>
+            <source>Show inspector</source>
+            <translation>显示检查器</translation>
+        </message>
+        <message>
+            <source>Show sources</source>
+            <translation>显示素材</translation>
+        </message>
+        <message>
+            <source>Hide sources</source>
+            <translation>收起素材栏</translation>
+        </message>
+        <message>
+            <source>Drag to resize the waveform vertically</source>
+            <translation>上下拖动以调整波形高度</translation>
+        </message>
+        <message>
+            <source>Expand waveform vertically</source>
+            <translation>纵向展开波形</translation>
+        </message>
+        <message>
+            <source>Reset waveform height</source>
+            <translation>恢复默认波形高度</translation>
+        </message>
+        <message>
+            <source>Source actions</source>
+            <translation>素材操作</translation>
+        </message>
+        <message>
+            <source>Waveform</source>
+            <translation>波形</translation>
         </message>
     </context>
     <context>
@@ -7397,6 +7577,10 @@
             <source>Limiter · loudness</source>
             <translation>限制器 · 响度</translation>
         </message>
+        <message>
+            <source>Edit %1…</source>
+            <translation>编辑%1…</translation>
+        </message>
     </context>
     <context>
         <name>SoundSourceBrowser</name>
@@ -7601,6 +7785,14 @@
             <location line="-120" />
             <source>Generate a sound</source>
             <translation>生成声音</translation>
+        </message>
+        <message>
+            <source>Record audio…</source>
+            <translation>录制音频…</translation>
+        </message>
+        <message>
+            <source>Sources</source>
+            <translation>工程素材</translation>
         </message>
     </context>
     <context>
@@ -8116,6 +8308,30 @@ Text job: %4</source>
             <location line="+1" />
             <source>Sound job: %1</source>
             <translation>声音任务：%1</translation>
+        </message>
+        <message>
+            <source>Hide processing record</source>
+            <translation>隐藏处理记录</translation>
+        </message>
+        <message>
+            <source>Model: %1
+Build: %2
+Job: %3
+Processed range: %4–%5 ms
+Role: %6</source>
+            <translation>模型：%1
+构建：%2
+任务：%3
+处理区间：%4–%5 毫秒
+素材角色：%6</translation>
+        </message>
+        <message>
+            <source>Show processing record</source>
+            <translation>显示处理记录</translation>
+        </message>
+        <message>
+            <source>This source has a verified local audio processing record.</source>
+            <translation>此素材具有经过校验的本地音频处理记录。</translation>
         </message>
     </context>
     <context>
@@ -8761,7 +8977,12 @@ Text job: %4</source>
             <translation>添加谐波</translation>
         </message>
         <message>
-            <location line="+19" />
+            <location line="+11" />
+            <source>Harmonic count</source>
+            <translation>谐波数量</translation>
+        </message>
+        <message>
+            <location line="+8" />
             <source>Listen to source band</source>
             <translation>监听原始频段</translation>
         </message>
@@ -9498,6 +9719,900 @@ Text job: %4</source>
             <location line="+2" />
             <source>Apply voice</source>
             <translation>应用配音</translation>
+        </message>
+    </context>
+    <context>
+        <name>WaveAssistantDock</name>
+        <message>
+            <source>AI conversation</source>
+            <translation>AI 会话</translation>
+        </message>
+        <message>
+            <source>AI request failed (%1)</source>
+            <translation>AI 请求失败（%1）</translation>
+        </message>
+        <message>
+            <source>Applied</source>
+            <translation>已采用</translation>
+        </message>
+        <message>
+            <source>Apply</source>
+            <translation>采用</translation>
+        </message>
+        <message>
+            <source>Capture noise profile</source>
+            <translation>采集噪声样本</translation>
+        </message>
+        <message>
+            <source>Clip fades %1 / %2 ms</source>
+            <translation>片段淡入 / 淡出 %1 / %2 毫秒</translation>
+        </message>
+        <message>
+            <source>Clip gain %1</source>
+            <translation>片段增益 %1</translation>
+        </message>
+        <message>
+            <source>Conversation cancelled</source>
+            <translation>会话已取消</translation>
+        </message>
+        <message>
+            <source>Conversation interrupted</source>
+            <translation>会话已中断</translation>
+        </message>
+        <message>
+            <source>De-hum %1 Hz</source>
+            <translation>去除 %1 Hz 嗡声</translation>
+        </message>
+        <message>
+            <source>Describe the edit you want…</source>
+            <translation>描述你想进行的编辑…</translation>
+        </message>
+        <message>
+            <source>Dismiss</source>
+            <translation>舍弃</translation>
+        </message>
+        <message>
+            <source>Dismissed</source>
+            <translation>已舍弃</translation>
+        </message>
+        <message>
+            <source>Export audio</source>
+            <translation>导出音频</translation>
+        </message>
+        <message>
+            <source>Fades %1 / %2 ms</source>
+            <translation>淡入 / 淡出 %1 / %2 毫秒</translation>
+        </message>
+        <message>
+            <source>Gain %1</source>
+            <translation>增益 %1</translation>
+        </message>
+        <message>
+            <source>Hide AI editor</source>
+            <translation>隐藏 AI 编辑</translation>
+        </message>
+        <message>
+            <source>Include existing transcription text in the selected provider conversation.</source>
+            <translation>允许将现有转写文本加入所选模型的会话。</translation>
+        </message>
+        <message>
+            <source>Include text</source>
+            <translation>包含转写</translation>
+        </message>
+        <message>
+            <source>Limiter %1</source>
+            <translation>限幅 %1</translation>
+        </message>
+        <message>
+            <source>Low cut %1 Hz</source>
+            <translation>低切 %1 Hz</translation>
+        </message>
+        <message>
+            <source>Move clip to %1 s</source>
+            <translation>移动片段到 %1 秒</translation>
+        </message>
+        <message>
+            <source>Mute track</source>
+            <translation>静音轨道</translation>
+        </message>
+        <message>
+            <source>New conversation</source>
+            <translation>新会话</translation>
+        </message>
+        <message>
+            <source>Noise reduction %1</source>
+            <translation>降噪 %1</translation>
+        </message>
+        <message>
+            <source>Open Vox dubbing</source>
+            <translation>打开 Vox 配音</translation>
+        </message>
+        <message>
+            <source>Project</source>
+            <translation>工程</translation>
+        </message>
+        <message>
+            <source>Proposed edits</source>
+            <translation>编辑建议</translation>
+        </message>
+        <message>
+            <source>Provider unavailable. Check the installed CLI and its account.</source>
+            <translation>模型提供方不可用，请检查 CLI 安装及登录状态。</translation>
+        </message>
+        <message>
+            <source>Remove %1</source>
+            <translation>移除 %1</translation>
+        </message>
+        <message>
+            <source>Restore %1</source>
+            <translation>恢复 %1</translation>
+        </message>
+        <message>
+            <source>Select audio or open a project first.</source>
+            <translation>请先选择音频或打开工程。</translation>
+        </message>
+        <message>
+            <source>Selection</source>
+            <translation>选区</translation>
+        </message>
+        <message>
+            <source>Send</source>
+            <translation>发送</translation>
+        </message>
+        <message>
+            <source>Silence %1</source>
+            <translation>静音 %1</translation>
+        </message>
+        <message>
+            <source>Stop</source>
+            <translation>停止</translation>
+        </message>
+        <message>
+            <source>The provider could not run inside the editing scope.</source>
+            <translation>模型无法在受限编辑环境中运行。</translation>
+        </message>
+        <message>
+            <source>The provider timed out.</source>
+            <translation>模型请求超时。</translation>
+        </message>
+        <message>
+            <source>The selection or edit changed. Ask again using the current project.</source>
+            <translation>选区或编辑内容已改变，请基于当前工程重新提问。</translation>
+        </message>
+        <message>
+            <source>Track gain %1</source>
+            <translation>轨道增益 %1</translation>
+        </message>
+        <message>
+            <source>Track pan %1%</source>
+            <translation>轨道声像 %1%</translation>
+        </message>
+        <message>
+            <source>Transcribe selected audio</source>
+            <translation>转写选中音频</translation>
+        </message>
+        <message>
+            <source>Trim %1</source>
+            <translation>裁剪 %1</translation>
+        </message>
+        <message>
+            <source>Unmute track</source>
+            <translation>取消轨道静音</translation>
+        </message>
+        <message>
+            <source>Working…</source>
+            <translation>处理中…</translation>
+        </message>
+        <message>
+            <source>%1 s</source>
+            <translation>%1 秒</translation>
+        </message>
+        <message>
+            <source>Analyze output loudness</source>
+            <translation>分析输出响度</translation>
+        </message>
+        <message>
+            <source>Clip pan %1%</source>
+            <translation>片段声像 %1%</translation>
+        </message>
+        <message>
+            <source>Compressor %1 · %2:1 · %3/%4 ms · makeup %5</source>
+            <translation>压缩器 %1 · %2:1 · 启动/释放 %3/%4 毫秒 · 补偿 %5</translation>
+        </message>
+        <message>
+            <source>De-click %1%</source>
+            <translation>爆音修复 %1%</translation>
+        </message>
+        <message>
+            <source>De-ess %1 Hz · threshold %2 · reduction %3</source>
+            <translation>去齿音 %1 Hz · 阈值 %2 · 衰减 %3</translation>
+        </message>
+        <message>
+            <source>EQ band %1 · %2 Hz · %3 · Q %4 · %5</source>
+            <translation>均衡频段 %1 · %2 Hz · %3 · Q %4 · %5</translation>
+        </message>
+        <message>
+            <source>Generate narration</source>
+            <translation>生成旁白</translation>
+        </message>
+        <message>
+            <source>Generate short background music</source>
+            <translation>生成短背景音乐</translation>
+        </message>
+        <message>
+            <source>Generate sound effect</source>
+            <translation>生成音效</translation>
+        </message>
+        <message>
+            <source>Mute clip</source>
+            <translation>静音片段</translation>
+        </message>
+        <message>
+            <source>Off</source>
+            <translation>关闭</translation>
+        </message>
+        <message>
+            <source>On</source>
+            <translation>开启</translation>
+        </message>
+        <message>
+            <source>Range %1 · gain %2</source>
+            <translation>区间 %1 · 增益 %2</translation>
+        </message>
+        <message>
+            <source>Unmute clip</source>
+            <translation>取消片段静音</translation>
+        </message>
+        <message>
+            <source>%1 tracks · %2 selected clips</source>
+            <translation>%1 条轨道 · 已选 %2 个片段</translation>
+        </message>
+        <message>
+            <source>Neural noise reduction</source>
+            <translation>神经网络降噪</translation>
+        </message>
+        <message>
+            <source>Separate vocals and accompaniment</source>
+            <translation>分离人声与伴奏</translation>
+        </message>
+        <message>
+            <source>Speech restoration</source>
+            <translation>语音修复</translation>
+        </message>
+        <message>
+            <source>Gain change %1</source>
+            <translation>增益变化 %1</translation>
+        </message>
+        <message>
+            <source>Place sound at %1 s</source>
+            <translation>将音效放在 %1 秒</translation>
+        </message>
+        <message>
+            <source>Prepare audition</source>
+            <translation>准备试听</translation>
+        </message>
+    </context>
+    <context>
+        <name>WaveAssistantModelPicker</name>
+        <message>
+            <source>Apply</source>
+            <translation>采用</translation>
+        </message>
+        <message>
+            <source>Automatic discovery</source>
+            <translation>自动查找</translation>
+        </message>
+        <message>
+            <source>Back</source>
+            <translation>返回</translation>
+        </message>
+        <message>
+            <source>CLI executable (optional)</source>
+            <translation>CLI 可执行文件（可选）</translation>
+        </message>
+        <message>
+            <source>Change model (%1)</source>
+            <translation>更换模型（%1）</translation>
+        </message>
+        <message>
+            <source>Choose model</source>
+            <translation>选择模型</translation>
+        </message>
+        <message>
+            <source>Could not load models</source>
+            <translation>无法加载模型</translation>
+        </message>
+        <message>
+            <source>Extra high</source>
+            <translation>很高</translation>
+        </message>
+        <message>
+            <source>High</source>
+            <translation>高</translation>
+        </message>
+        <message>
+            <source>Load %1 models</source>
+            <translation>加载 %1 模型</translation>
+        </message>
+        <message>
+            <source>Load models</source>
+            <translation>加载模型</translation>
+        </message>
+        <message>
+            <source>Loading provider models…</source>
+            <translation>正在加载模型…</translation>
+        </message>
+        <message>
+            <source>Low</source>
+            <translation>低</translation>
+        </message>
+        <message>
+            <source>Maximum</source>
+            <translation>最高</translation>
+        </message>
+        <message>
+            <source>Medium</source>
+            <translation>中</translation>
+        </message>
+        <message>
+            <source>Minimal</source>
+            <translation>最低</translation>
+        </message>
+        <message>
+            <source>No models available</source>
+            <translation>暂无可用模型</translation>
+        </message>
+        <message>
+            <source>None</source>
+            <translation>无</translation>
+        </message>
+        <message>
+            <source>Provider</source>
+            <translation>服务</translation>
+        </message>
+        <message>
+            <source>Provider settings</source>
+            <translation>服务设置</translation>
+        </message>
+        <message>
+            <source>Reasoning</source>
+            <translation>推理强度</translation>
+        </message>
+        <message>
+            <source>Refresh %1 models</source>
+            <translation>刷新 %1 模型</translation>
+        </message>
+        <message>
+            <source>Reset reasoning to model default</source>
+            <translation>恢复模型默认推理强度</translation>
+        </message>
+        <message>
+            <source>Ultra</source>
+            <translation>极限</translation>
+        </message>
+    </context>
+    <context>
+        <name>WaveRecordingController</name>
+        <message>
+            <source>%1 Hz · %2 ch · %3</source>
+            <translation>%1 Hz · %2 声道 · %3</translation>
+        </message>
+        <message>
+            <source>%1-bit PCM</source>
+            <translation>%1 位 PCM</translation>
+        </message>
+        <message>
+            <source>32-bit float</source>
+            <translation>32 位浮点</translation>
+        </message>
+        <message>
+            <source>Microphone access is required. Check system privacy settings.</source>
+            <translation>录音需要麦克风权限，请检查系统隐私设置。</translation>
+        </message>
+        <message>
+            <source>No recording could be retained.</source>
+            <translation>未能保留录音。</translation>
+        </message>
+        <message>
+            <source>No supported mono or stereo format is available.</source>
+            <translation>没有可用的单声道或立体声录音格式。</translation>
+        </message>
+        <message>
+            <source>Recording stopped because the audio input became unavailable.</source>
+            <translation>音频输入不可用，录音已停止。</translation>
+        </message>
+        <message>
+            <source>The audio input could not be started.</source>
+            <translation>无法启动音频输入。</translation>
+        </message>
+        <message>
+            <source>The recording could not be written.</source>
+            <translation>无法写入录音。</translation>
+        </message>
+        <message>
+            <source>The recording reached the one-hour or WAV size limit.</source>
+            <translation>录音已达到一小时或 WAV 文件大小上限。</translation>
+        </message>
+        <message>
+            <source>The selected input is unavailable.</source>
+            <translation>所选输入设备不可用。</translation>
+        </message>
+        <message>
+            <source>The temporary recording could not be created.</source>
+            <translation>无法创建临时录音文件。</translation>
+        </message>
+    </context>
+    <context>
+        <name>WaveRecordingDialog</name>
+        <message>
+            <source>Add to project</source>
+            <translation>添加到工程</translation>
+        </message>
+        <message>
+            <source>Audition recording</source>
+            <translation>试听录音</translation>
+        </message>
+        <message>
+            <source>Cancel</source>
+            <translation>取消</translation>
+        </message>
+        <message>
+            <source>Discard recording</source>
+            <translation>舍弃录音</translation>
+        </message>
+        <message>
+            <source>Importing recording…</source>
+            <translation>正在导入录音…</translation>
+        </message>
+        <message>
+            <source>Input</source>
+            <translation>输入设备</translation>
+        </message>
+        <message>
+            <source>No audio input available</source>
+            <translation>没有可用的音频输入</translation>
+        </message>
+        <message>
+            <source>Pause</source>
+            <translation>暂停</translation>
+        </message>
+        <message>
+            <source>Place recording on selected track at playhead</source>
+            <translation>将录音放入所选轨道的播放头位置</translation>
+        </message>
+        <message>
+            <source>Record audio</source>
+            <translation>录制音频</translation>
+        </message>
+        <message>
+            <source>Recording stays local</source>
+            <translation>录音保存在本地</translation>
+        </message>
+        <message>
+            <source>Refresh inputs</source>
+            <translation>刷新输入设备</translation>
+        </message>
+        <message>
+            <source>Resume</source>
+            <translation>继续</translation>
+        </message>
+        <message>
+            <source>Start recording</source>
+            <translation>开始录音</translation>
+        </message>
+        <message>
+            <source>Stop recording</source>
+            <translation>停止录音</translation>
+        </message>
+    </context>
+    <context>
+        <name>WaveAudioEditController</name>
+        <message>
+            <source>Select a range of up to 60 seconds.</source>
+            <translation>请选择不超过 60 秒的区间。</translation>
+        </message>
+        <message>
+            <source>The saved clip processing could not be resolved.</source>
+            <translation>无法读取片段已保存的处理设置。</translation>
+        </message>
+    </context>
+    <context>
+        <name>WaveAudioEditDialog</name>
+        <message>
+            <source>48 kHz · stereo · %1</source>
+            <translation>48 kHz · 立体声 · %1</translation>
+        </message>
+        <message>
+            <source>AI audio repair</source>
+            <translation>AI 音频修复</translation>
+        </message>
+        <message>
+            <source>Accompaniment</source>
+            <translation>伴奏</translation>
+        </message>
+        <message>
+            <source>Apply to timeline</source>
+            <translation>应用到时间轴</translation>
+        </message>
+        <message>
+            <source>Audition</source>
+            <translation>试听</translation>
+        </message>
+        <message>
+            <source>Cancel</source>
+            <translation>取消</translation>
+        </message>
+        <message>
+            <source>Choose at most 60 seconds within the selected source or clip.</source>
+            <translation>请在所选素材或片段内选择不超过 60 秒的范围。</translation>
+        </message>
+        <message>
+            <source>Close</source>
+            <translation>关闭</translation>
+        </message>
+        <message>
+            <source>Discarding result when the local job finishes…</source>
+            <translation>本地任务完成后将丢弃结果…</translation>
+        </message>
+        <message>
+            <source>End</source>
+            <translation>结束</translation>
+        </message>
+        <message>
+            <source>Extract vocals from a musical mixture. Review both aligned stems.</source>
+            <translation>从混合音乐中提取人声，试听两个对齐的分轨。</translation>
+        </message>
+        <message>
+            <source>Generate preview</source>
+            <translation>生成预览</translation>
+        </message>
+        <message>
+            <source>Heard</source>
+            <translation>已试听</translation>
+        </message>
+        <message>
+            <source>Keep in project</source>
+            <translation>保留到工程</translation>
+        </message>
+        <message>
+            <source>Keeping audio…</source>
+            <translation>正在保留音频…</translation>
+        </message>
+        <message>
+            <source>Local model</source>
+            <translation>本地模型</translation>
+        </message>
+        <message>
+            <source>Neural noise reduction</source>
+            <translation>神经网络降噪</translation>
+        </message>
+        <message>
+            <source>Original selection</source>
+            <translation>原始选区</translation>
+        </message>
+        <message>
+            <source>Processed candidate</source>
+            <translation>处理候选</translation>
+        </message>
+        <message>
+            <source>Processing locally…</source>
+            <translation>本地处理中…</translation>
+        </message>
+        <message>
+            <source>Reduce background noise in speech recordings.</source>
+            <translation>降低语音录音中的背景噪声。</translation>
+        </message>
+        <message>
+            <source>Repair noisy, reverberant or distorted speech.</source>
+            <translation>修复存在噪声、混响或失真的语音。</translation>
+        </message>
+        <message>
+            <source>Replace the exact interval in the timeline</source>
+            <translation>替换时间轴中指定的区间</translation>
+        </message>
+        <message>
+            <source>Separate vocals and accompaniment</source>
+            <translation>分离人声与伴奏</translation>
+        </message>
+        <message>
+            <source>Speech restoration</source>
+            <translation>语音修复</translation>
+        </message>
+        <message>
+            <source>Start</source>
+            <translation>开始</translation>
+        </message>
+        <message>
+            <source>The audio was saved. Reopen the project to see the updated timeline.</source>
+            <translation>音频已保存。重新打开工程以查看更新后的时间轴。</translation>
+        </message>
+        <message>
+            <source>The model reads the original selection. The result becomes a separate source.</source>
+            <translation>模型处理原始选区，结果保存为独立素材。</translation>
+        </message>
+        <message>
+            <source>The model reads the pinned clip's processed source. Clip and track mixing are retained.</source>
+            <translation>模型处理片段固定版本的音频，保留片段与轨道的混音设置。</translation>
+        </message>
+        <message>
+            <source>Vocals</source>
+            <translation>人声</translation>
+        </message>
+        <message>
+            <source>Vocals replace the selected interval. Accompaniment is added on a new aligned track.</source>
+            <translation>人声替换所选区间，伴奏添加至新的时间对齐轨道。</translation>
+        </message>
+    </context>
+    <context>
+        <name>WaveSourceRail</name>
+        <message>
+            <source>Generate a sound</source>
+            <translation>生成声音</translation>
+        </message>
+        <message>
+            <source>Open audio…</source>
+            <translation>打开音频…</translation>
+        </message>
+        <message>
+            <source>Record audio…</source>
+            <translation>录制音频…</translation>
+        </message>
+        <message>
+            <source>Sources</source>
+            <translation>工程素材</translation>
+        </message>
+    </context>
+    <context>
+        <name>WaveExternalMcpController</name>
+        <message>
+            <source>Codex already has a different Wave MCP registration.</source>
+            <translation>Codex 中已有另一条 Wave MCP 配置。</translation>
+        </message>
+        <message>
+            <source>The Wave MCP port is already in use. Disconnect the other Wave window first.</source>
+            <translation>Wave 的 MCP 端口已被占用。请先断开另一个 Wave 窗口。</translation>
+        </message>
+        <message>
+            <source>Wave could not register MCP in the Codex configuration.</source>
+            <translation>无法在 Codex 配置中注册 Wave MCP。</translation>
+        </message>
+    </context>
+    <context>
+        <name>WaveExternalReview</name>
+        <message>
+            <source>Audition %1</source>
+            <translation>试听%1</translation>
+        </message>
+        <message>
+            <source>Stop %1</source>
+            <translation>停止试听%1</translation>
+        </message>
+        <message>
+            <source>Dismiss proposal</source>
+            <translation>舍弃提案</translation>
+        </message>
+        <message>
+            <source>Original selection</source>
+            <translation>原始选区</translation>
+        </message>
+        <message>
+            <source>%1 s</source>
+            <translation>%1 秒</translation>
+        </message>
+        <message>
+            <source>AI edit proposal</source>
+            <translation>AI 编辑提案</translation>
+        </message>
+        <message>
+            <source>AI proposal applied.</source>
+            <translation>AI 提案已采用。</translation>
+        </message>
+        <message>
+            <source>Apply proposal</source>
+            <translation>采用提案</translation>
+        </message>
+        <message>
+            <source>Applying the proposal…</source>
+            <translation>正在采用提案…</translation>
+        </message>
+        <message>
+            <source>Audition covers the first minute of the selection.</source>
+            <translation>可试听选区的前一分钟。</translation>
+        </message>
+        <message>
+            <source>Audition the candidates, then apply the proposal together.</source>
+            <translation>试听候选后，可以一次采用整组改动。</translation>
+        </message>
+        <message>
+            <source>Denoise</source>
+            <translation>降噪</translation>
+        </message>
+        <message>
+            <source>Gain %1 dB</source>
+            <translation>增益 %1 dB</translation>
+        </message>
+        <message>
+            <source>Generated sound in project materials</source>
+            <translation>保留音效到工程素材</translation>
+        </message>
+        <message>
+            <source>Generated sound on the timeline</source>
+            <translation>生成音效并放入时间轴</translation>
+        </message>
+        <message>
+            <source>Keep the displayed range</source>
+            <translation>裁剪并保留所示区间</translation>
+        </message>
+        <message>
+            <source>Preparing the requested edits…</source>
+            <translation>正在准备本次编辑…</translation>
+        </message>
+        <message>
+            <source>Sound effects</source>
+            <translation>音效</translation>
+        </message>
+    </context>
+    <context>
+        <name>AssemblyMixInspector</name>
+        <message>
+            <source>Add bus</source>
+            <translation>添加总线</translation>
+        </message>
+        <message>
+            <source>Add effect…</source>
+            <translation>添加效果…</translation>
+        </message>
+        <message>
+            <source>Add send…</source>
+            <translation>添加发送…</translation>
+        </message>
+        <message>
+            <source>Attack (ms)</source>
+            <translation>起音（毫秒）</translation>
+        </message>
+        <message>
+            <source>Bus</source>
+            <translation>总线</translation>
+        </message>
+        <message>
+            <source>Bus name</source>
+            <translation>总线名称</translation>
+        </message>
+        <message>
+            <source>Buses</source>
+            <translation>总线</translation>
+        </message>
+        <message>
+            <source>Compressor</source>
+            <translation>压缩器</translation>
+        </message>
+        <message>
+            <source>Create a bus to group tracks or receive sends.</source>
+            <translation>创建总线，将轨道分组或接收发送。</translation>
+        </message>
+        <message>
+            <source>Cutoff (Hz)</source>
+            <translation>截止频率（Hz）</translation>
+        </message>
+        <message>
+            <source>Decay (ms)</source>
+            <translation>衰减时间（毫秒）</translation>
+        </message>
+        <message>
+            <source>Enable effect</source>
+            <translation>启用效果</translation>
+        </message>
+        <message>
+            <source>Equalizer</source>
+            <translation>均衡器</translation>
+        </message>
+        <message>
+            <source>Gain (dB)</source>
+            <translation>增益（dB）</translation>
+        </message>
+        <message>
+            <source>High shelf (dB)</source>
+            <translation>高架增益（dB）</translation>
+        </message>
+        <message>
+            <source>High-pass filter</source>
+            <translation>高通滤波</translation>
+        </message>
+        <message>
+            <source>Inserts</source>
+            <translation>插入效果</translation>
+        </message>
+        <message>
+            <source>Low shelf (dB)</source>
+            <translation>低架增益（dB）</translation>
+        </message>
+        <message>
+            <source>Makeup (dB)</source>
+            <translation>补偿增益（dB）</translation>
+        </message>
+        <message>
+            <source>Master output</source>
+            <translation>总输出</translation>
+        </message>
+        <message>
+            <source>Mid frequency (Hz)</source>
+            <translation>中频频率（Hz）</translation>
+        </message>
+        <message>
+            <source>Mid gain (dB)</source>
+            <translation>中频增益（dB）</translation>
+        </message>
+        <message>
+            <source>Mixer</source>
+            <translation>混音器</translation>
+        </message>
+        <message>
+            <source>Move effect down</source>
+            <translation>下移效果</translation>
+        </message>
+        <message>
+            <source>Move effect up</source>
+            <translation>上移效果</translation>
+        </message>
+        <message>
+            <source>Mute bus</source>
+            <translation>静音总线</translation>
+        </message>
+        <message>
+            <source>Output</source>
+            <translation>输出</translation>
+        </message>
+        <message>
+            <source>Pan (%)</source>
+            <translation>声像（%）</translation>
+        </message>
+        <message>
+            <source>Post-fader sends</source>
+            <translation>推子后发送</translation>
+        </message>
+        <message>
+            <source>Pre-delay (ms)</source>
+            <translation>预延迟（毫秒）</translation>
+        </message>
+        <message>
+            <source>Ratio</source>
+            <translation>压缩比</translation>
+        </message>
+        <message>
+            <source>Release (ms)</source>
+            <translation>释放（毫秒）</translation>
+        </message>
+        <message>
+            <source>Remove bus</source>
+            <translation>移除总线</translation>
+        </message>
+        <message>
+            <source>Remove effect</source>
+            <translation>移除效果</translation>
+        </message>
+        <message>
+            <source>Remove send</source>
+            <translation>移除发送</translation>
+        </message>
+        <message>
+            <source>Reverb</source>
+            <translation>混响</translation>
+        </message>
+        <message>
+            <source>Threshold (dB)</source>
+            <translation>阈值（dB）</translation>
+        </message>
+        <message>
+            <source>Track</source>
+            <translation>轨道</translation>
+        </message>
+        <message>
+            <source>Track output</source>
+            <translation>轨道输出</translation>
+        </message>
+        <message>
+            <source>Wet mix (%)</source>
+            <translation>湿声比例（%）</translation>
         </message>
     </context>
 </TS>

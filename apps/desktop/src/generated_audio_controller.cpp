@@ -2,6 +2,7 @@
 #include "echo-desktop-bridge/src/lib.rs.h"
 #include <QFileInfo>
 #include <QFutureWatcher>
+#include <QJsonDocument>
 #include <QRandomGenerator>
 #include <QTemporaryDir>
 #include <QUuid>
@@ -70,6 +71,16 @@ GeneratedAudioController::GeneratedAudioController(
                 return std::make_shared<RuntimeResult>(
                     echo::desktop::generate_sound_material_candidate(
                         request,
+                        directory.toStdString(),
+                        endpoint.toStdString()
+                    )
+                );
+            }
+            if (!input.voiceId.isEmpty()) {
+                return std::make_shared<RuntimeResult>(
+                    echo::desktop::generate_subscription_narration_candidate(
+                        input.text.toStdString(),
+                        input.voiceId.toStdString(),
                         directory.toStdString(),
                         endpoint.toStdString()
                     )
@@ -152,6 +163,57 @@ void GeneratedAudioController::request(const QString& text, const QString& endpo
         return;
     start({text.trimmed()}, endpoint);
 }
+void GeneratedAudioController::requestSubscriptionNarration(
+    const QString& text,
+    const QString& voiceId,
+    const QString& endpoint
+) {
+    if (kind_ != Kind::Narration || loading_subscription_voices_ || voiceId.isEmpty()
+        || endpoint != subscription_voice_endpoint_)
+        return;
+    const auto found = std::any_of(
+        subscription_voices_.cbegin(),
+        subscription_voices_.cend(),
+        [&](const auto& voice) { return voice.toMap().value("voice_id").toString() == voiceId; }
+    );
+    if (!found)
+        return;
+    GeneratedAudioRequest input;
+    input.text = text.trimmed();
+    input.voiceId = voiceId;
+    start(input, endpoint);
+}
+
+void GeneratedAudioController::loadSubscriptionVoices(const QString& endpoint) {
+    if (kind_ != Kind::Narration || loading_subscription_voices_)
+        return;
+    if (!subscription_voices_.isEmpty() && endpoint == subscription_voice_endpoint_)
+        return;
+    subscription_voice_endpoint_ = endpoint;
+    subscription_voices_.clear();
+    subscription_voices_error_ = false;
+    loading_subscription_voices_ = true;
+    emit stateChanged();
+    auto* watcher = new QFutureWatcher<QVariantList>(this);
+    connect(watcher, &QFutureWatcher<QVariantList>::finished, this, [this, watcher] {
+        subscription_voices_ = watcher->result();
+        subscription_voices_error_ = subscription_voices_.isEmpty();
+        loading_subscription_voices_ = false;
+        watcher->deleteLater();
+        emit stateChanged();
+    });
+    watcher->setFuture(QtConcurrent::run([endpoint] {
+        try {
+            const auto json =
+                echo::desktop::discover_sound_subscription_voices(endpoint.toStdString());
+            const auto bytes = QByteArray(json.data(), static_cast<qsizetype>(json.size()));
+            return QJsonDocument::fromJson(bytes).toVariant().toList();
+        } catch (const std::exception&) {
+            return QVariantList{};
+        }
+    }));
+}
+
 void GeneratedAudioController::requestSoundMaterial(
     const QString& prompt,
     int durationSeconds,
@@ -179,7 +241,10 @@ void GeneratedAudioController::start(const GeneratedAudioRequest& input, const Q
         emit stateChanged();
         return;
     }
-    const bool knownModel = input.model == QStringLiteral("stable_audio_3_small_sfx")
+    const bool subscription = input.model == QStringLiteral("openai_sound_subscription")
+                              || input.model == QStringLiteral("openai_sound_subscription_music");
+    const bool knownModel = subscription
+                            || input.model == QStringLiteral("stable_audio_3_small_sfx")
                             || input.model == QStringLiteral("stable_audio_3_small_music")
                             || input.model == QStringLiteral("stable_audio_open_small");
     const int maxSeconds = input.model == QStringLiteral("stable_audio_open_small") ? 11 : 30;
@@ -195,7 +260,7 @@ void GeneratedAudioController::start(const GeneratedAudioRequest& input, const Q
     }
     running_ = true;
     stopping_ = false;
-    if (kind_ != Kind::SoundMaterial) {
+    if (kind_ != Kind::SoundMaterial || subscription) {
         beginGeneration(input, endpoint);
         return;
     }

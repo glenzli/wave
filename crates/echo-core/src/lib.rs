@@ -53,8 +53,9 @@ pub use editor_transcription::{
 pub use error::{CoreError, CoreErrorKind};
 pub use generated_audio::{
     GeneratedAudioCandidate, SoundMaterialModel, SoundMaterialSpec, accept_generated_audio,
-    generate_narration, generate_prepared_sound_material, generate_sound_material,
-    prepare_sound_material_prompt,
+    accept_generated_audio_with, generate_narration, generate_prepared_sound_material,
+    generate_sound_material, generate_subscription_narration, prepare_sound_material_prompt,
+    sound_subscription_voices,
 };
 // Preserve the original narration facade for existing consumers.
 pub use generated_audio::{
@@ -64,15 +65,16 @@ pub use import::{ImportOutcome, hash_file, import_asset, import_asset_with_probe
 pub use infer_runtime::{
     ALIGNMENT_INTENT, AUDIO_EMBEDDING_INTENT, AUDIO_EVENT_DETECTION_INTENT,
     AUDIO_TEXT_QUERY_EMBEDDING_INTENT, AlignmentIntent, AlignmentItem, AlignmentPayload,
-    AudioAnalysisCoverage, AudioCoverageStatus, AudioEmbeddingPayload, AudioEventDetection,
-    AudioEventDetectionIntent, AudioTextQueryEmbeddingIntent, CONTEXTUAL_INTENT, ContextualIntent,
-    ContextualResponse, DetectedAudioEvent, EXPECTED_CONTRACT_VERSION, InferRuntimeClient,
-    InferRuntimeConfig, InferRuntimeError, InferRuntimeErrorKind, MAX_AUDIO_UPLOAD_BYTES,
-    MAX_CONTEXTUAL_INPUT_BYTES, RuntimeAttempt, RuntimeCandidateDecision, RuntimeJobConstraints,
-    RuntimeJobSnapshot, RuntimeProvenance, RuntimeRoutingDecision, SoundEventDetectionPolicy,
-    SoundEventOntology, SoundEventProvenance, SoundEventSmoothingPolicy, SpeechPresence,
-    SpeechPresenceStatus, TEXT_EMBEDDING_INTENT, TRANSCRIPTION_INTENT, TextEmbeddingIntent,
-    TextEmbeddingPayload, TextEmbeddingProviderProvenance, TranscriptionIntent,
+    AudioAnalysisCoverage, AudioCoverageStatus, AudioEditExecution, AudioEmbeddingPayload,
+    AudioEventDetection, AudioEventDetectionIntent, AudioTextQueryEmbeddingIntent,
+    CONTEXTUAL_INTENT, ContextualIntent, ContextualResponse, DetectedAudioEvent,
+    EXPECTED_CONTRACT_VERSION, InferRuntimeClient, InferRuntimeConfig, InferRuntimeError,
+    InferRuntimeErrorKind, MAX_AUDIO_UPLOAD_BYTES, MAX_CONTEXTUAL_INPUT_BYTES, RuntimeAttempt,
+    RuntimeCandidateDecision, RuntimeJobConstraints, RuntimeJobSnapshot, RuntimeProvenance,
+    RuntimeRoutingDecision, SoundEventDetectionPolicy, SoundEventOntology, SoundEventProvenance,
+    SoundEventSmoothingPolicy, SpeechPresence, SpeechPresenceStatus, TEXT_EMBEDDING_INTENT,
+    TRANSCRIPTION_INTENT, TextEmbeddingIntent, TextEmbeddingPayload,
+    TextEmbeddingProviderProvenance, TranscriptionIntent, edit_audio_selection,
 };
 pub use infer_runtime_credentials::{
     InferRuntimeCredentialError, InferRuntimeCredentialStore, infer_runtime_credential_available,

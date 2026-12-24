@@ -13,10 +13,7 @@ Rectangle {
     required property var draft
     readonly property var family: draft.creativeVfxFamily("pitch")
 
-    radius: Theme.panelRadius
     color: Theme.parameterPanel
-    border.width: 1
-    border.color: Theme.border
 
     function updateValue(name: string, value: var): void {
         const next = draft.creativeVfxFamily("pitch");

@@ -22,6 +22,7 @@ Rectangle {
     required property int playbackPositionMillis
     required property bool isPlaying
     required property var draft
+    property Item toolsHost: null
 
     property real zoomFactor: 1.0
     property real viewStartMillis: 0.0
@@ -40,6 +41,12 @@ Rectangle {
     readonly property int minimumSelectionMillis: Math.min(1000, Math.max(50, Math.round(sourceDurationMillis / 10000)))
     readonly property real viewStartRatio: sourceDurationMillis > 0 ? viewStartMillis / sourceDurationMillis : 0
     readonly property real viewEndRatio: sourceDurationMillis > 0 ? viewEndMillis / sourceDurationMillis : 1
+    readonly property real timeAxisStart: Math.min(Theme.timelineEndPadding, trackSurface.width / 4)
+    readonly property real timeAxisWidth: trackSurface.width - 2 * timeAxisStart
+    readonly property real timeAxisEnd: timeAxisStart + timeAxisWidth
+    readonly property bool hasAuthoredEnvelope: gainCentibels !== 0 || fadeInMillis > 0 || fadeOutMillis > 0
+    readonly property color envelopeInk: hasAuthoredEnvelope || activeGesture === "gain" || activeGesture === "fade"
+        ? Theme.accent : Theme.borderStrong
     readonly property int tickIntervalMillis: chooseTickInterval()
     readonly property int firstTickMillis: tickIntervalMillis > 0 ? Math.ceil(viewStartMillis / tickIntervalMillis) * tickIntervalMillis : 0
     readonly property int tickCount: tickIntervalMillis > 0 ? Math.ceil(viewDurationMillis / tickIntervalMillis) + 2 : 0
@@ -57,8 +64,6 @@ Rectangle {
 
     implicitHeight: 440
     color: Theme.panelRaised
-    radius: Theme.panelRadius
-    border.color: Theme.border
     clip: true
     focus: true
 
@@ -128,7 +133,7 @@ Rectangle {
 
     function chooseTickInterval(): int {
         const candidates = [100, 250, 500, 1000, 2000, 5000, 10000, 15000, 30000, 60000, 120000, 300000, 600000, 1800000, 3600000];
-        const target = viewDurationMillis / Math.max(2, trackSurface.width / 90);
+        const target = viewDurationMillis / Math.max(2, timeAxisWidth / 90);
         for (let index = 0; index < candidates.length; ++index) {
             if (candidates[index] >= target) {
                 return candidates[index];
@@ -138,17 +143,21 @@ Rectangle {
     }
 
     function timeToX(millis: real): real {
-        if (trackSurface.width <= 0 || viewDurationMillis <= 0) {
-            return 0;
+        if (viewDurationMillis <= 0) {
+            return timeAxisStart;
         }
-        return (millis - viewStartMillis) / viewDurationMillis * trackSurface.width;
+        return timeAxisStart + (millis - viewStartMillis) / viewDurationMillis * timeAxisWidth;
     }
 
     function xToTime(x: real): int {
-        if (trackSurface.width <= 0) {
+        if (timeAxisWidth <= 0) {
             return 0;
         }
-        return Math.round(clamp(viewStartMillis + x / trackSurface.width * viewDurationMillis, 0, sourceDurationMillis));
+        // Hold the edge time across its gutter and retain motion from captured drags beyond the widget.
+        const position = clamp(x - timeAxisStart, 0, timeAxisWidth);
+        const overshoot = x - clamp(x, 0, trackSurface.width);
+        const millis = viewStartMillis + (position + overshoot) / timeAxisWidth * viewDurationMillis;
+        return Math.round(clamp(millis, 0, sourceDurationMillis));
     }
 
     function gainToY(centibels: int): real {
@@ -173,10 +182,10 @@ Rectangle {
     }
 
     function setZoomAround(anchorX: real, requestedZoom: real, manual: bool): void {
-        if (sourceDurationMillis <= 0 || trackSurface.width <= 0) {
+        if (sourceDurationMillis <= 0 || timeAxisWidth <= 0) {
             return;
         }
-        const anchorRatio = clamp(anchorX / trackSurface.width, 0, 1);
+        const anchorRatio = clamp((anchorX - timeAxisStart) / timeAxisWidth, 0, 1);
         const anchorTime = viewStartMillis + anchorRatio * viewDurationMillis;
         zoomFactor = clamp(requestedZoom, 1, maximumZoomFactor);
         const nextDuration = sourceDurationMillis / zoomFactor;
@@ -299,6 +308,7 @@ Rectangle {
     onGainCentibelsChanged: envelopeCanvas.requestPaint()
     onViewStartMillisChanged: envelopeCanvas.requestPaint()
     onViewDurationMillisChanged: envelopeCanvas.requestPaint()
+    onEnvelopeInkChanged: envelopeCanvas.requestPaint()
     onPlaybackPositionMillisChanged: {
         if (!isPlaying || !followPlayhead || zoomFactor <= 1) {
             return;
@@ -342,16 +352,23 @@ Rectangle {
     }
 
     ColumnLayout {
+        id: timelineLayout
         anchors.fill: parent
-        anchors.margins: 10
         spacing: 0
 
         RowLayout {
+            id: viewportTools
+            objectName: "waveTimelineTools"
+            parent: timeline.toolsHost || timelineLayout
+            enabled: timeline.enabled
             Layout.fillWidth: true
-            Layout.preferredHeight: 36
-            spacing: 8
+            Layout.preferredHeight: Theme.editorStripHeight
+            Layout.leftMargin: timeline.toolsHost ? 0 : Theme.spaceMd
+            Layout.rightMargin: timeline.toolsHost ? 0 : Theme.spaceMd
+            spacing: timeline.toolsHost ? 3 : 5
 
             Text {
+                visible: !timeline.toolsHost
                 text: qsTr("Timeline")
                 color: Theme.textPrimary
                 font.pixelSize: Theme.fontBody
@@ -359,9 +376,11 @@ Rectangle {
             }
 
             Text {
+                visible: !timeline.toolsHost
                 text: timeline.formatTime(timeline.viewStartMillis, true) + " — " + timeline.formatTime(timeline.viewEndMillis, true)
                 color: Theme.textSecondary
                 font.pixelSize: Theme.fontMeta
+                font.family: "Menlo"
             }
 
             Item {
@@ -420,7 +439,7 @@ Rectangle {
             Slider {
                 id: zoomSlider
 
-                Layout.preferredWidth: 104
+                Layout.preferredWidth: timeline.toolsHost ? 76 : 104
                 Layout.preferredHeight: 24
                 from: 0
                 to: Math.log(Math.max(1, timeline.maximumZoomFactor)) / Math.LN2
@@ -465,7 +484,7 @@ Rectangle {
                 text: Math.round(timeline.zoomFactor * 10) / 10 + "×"
                 color: Theme.textPrimary
                 font.pixelSize: Theme.fontMeta
-                Layout.preferredWidth: 42
+                Layout.preferredWidth: timeline.toolsHost ? 28 : 42
                 horizontalAlignment: Text.AlignRight
             }
         }
@@ -474,10 +493,16 @@ Rectangle {
             id: ruler
 
             Layout.fillWidth: true
-            Layout.preferredHeight: 26
-            color: Theme.surfaceSubtle
-            border.color: Theme.border
+            Layout.preferredHeight: 23
+            color: Theme.panelInset
             clip: true
+
+            Rectangle {
+                anchors.bottom: parent.bottom
+                width: parent.width
+                height: 1
+                color: Theme.border
+            }
 
             Repeater {
                 model: timeline.tickCount
@@ -499,11 +524,13 @@ Rectangle {
                     }
 
                     Text {
-                        x: 5
+                        x: parent.x + 5 + implicitWidth <= ruler.width - Theme.spaceXs
+                            ? 5 : -implicitWidth - 5
                         y: 4
                         text: timeline.formatTime(parent.tickMillis, timeline.tickIntervalMillis < 1000)
                         color: Theme.textSecondary
                         font.pixelSize: 9
+                        font.family: "Menlo"
                     }
                 }
             }
@@ -522,6 +549,8 @@ Rectangle {
             Rectangle {
                 anchors.left: parent.left
                 anchors.right: parent.right
+                anchors.leftMargin: timeline.timeAxisStart
+                anchors.rightMargin: timeline.timeAxisStart
                 y: timeline.gainToY(0)
                 height: 1
                 color: Theme.borderStrong
@@ -530,7 +559,7 @@ Rectangle {
 
             Text {
                 anchors.right: parent.right
-                anchors.rightMargin: 6
+                anchors.rightMargin: timeline.timeAxisStart + 4
                 y: timeline.gainToY(0) - height - 3
                 text: "0 dB"
                 color: Theme.textDisabled
@@ -540,8 +569,8 @@ Rectangle {
             WaveformView {
                 anchors.left: parent.left
                 anchors.right: parent.right
-                anchors.leftMargin: 14
-                anchors.rightMargin: 14
+                anchors.leftMargin: timeline.timeAxisStart
+                anchors.rightMargin: timeline.timeAxisStart
                 anchors.verticalCenter: parent.verticalCenter
                 height: Math.max(64, parent.height - 28)
                 levels: timeline.waveformLevels
@@ -555,7 +584,9 @@ Rectangle {
             }
 
             SourceEditTimeline {
-                anchors.fill: parent
+                x: timeline.timeAxisStart
+                width: timeline.timeAxisWidth
+                height: parent.height
                 z: 6
                 draft: timeline.draft
                 timeline: timeline
@@ -606,7 +637,7 @@ Rectangle {
                     const scrollModifier = (wheel.modifiers & Qt.ShiftModifier) !== 0;
                     if (horizontal || scrollModifier) {
                         const pixels = horizontal ? wheel.pixelDelta.x : wheel.pixelDelta.y !== 0 ? wheel.pixelDelta.y : wheel.angleDelta.y / 2;
-                        timeline.scrollBy(-pixels / Math.max(1, width) * timeline.viewDurationMillis, true);
+                        timeline.scrollBy(-pixels / Math.max(1, timeline.timeAxisWidth) * timeline.viewDurationMillis, true);
                     } else {
                         const delta = wheel.pixelDelta.y !== 0 ? wheel.pixelDelta.y : wheel.angleDelta.y;
                         timeline.setZoomAround(wheel.x, timeline.zoomFactor * Math.pow(1.0025, delta), true);
@@ -617,9 +648,9 @@ Rectangle {
 
             Rectangle {
                 z: 2
-                x: 0
+                x: timeline.timeAxisStart
                 y: 0
-                width: Math.max(0, timeline.timeToX(timeline.trimStartMillis))
+                width: Math.max(0, Math.min(timeline.timeAxisEnd, timeline.timeToX(timeline.trimStartMillis)) - x)
                 height: parent.height
                 color: Theme.window
                 opacity: 0.74
@@ -627,9 +658,9 @@ Rectangle {
 
             Rectangle {
                 z: 2.5
-                x: timeline.timeToX(timeline.selectionStartMillis)
+                x: Math.max(timeline.timeAxisStart, timeline.timeToX(timeline.selectionStartMillis))
                 y: 0
-                width: Math.max(0, timeline.timeToX(timeline.selectionEndMillis) - x)
+                width: Math.max(0, Math.min(timeline.timeAxisEnd, timeline.timeToX(timeline.selectionEndMillis)) - x)
                 height: parent.height
                 color: Theme.accentSurface
                 border.color: Theme.accent
@@ -639,9 +670,9 @@ Rectangle {
 
             Rectangle {
                 z: 2
-                x: Math.max(0, timeline.timeToX(timeline.trimEndMillis))
+                x: Math.max(timeline.timeAxisStart, timeline.timeToX(timeline.trimEndMillis))
                 y: 0
-                width: Math.max(0, parent.width - x)
+                width: Math.max(0, timeline.timeAxisEnd - x)
                 height: parent.height
                 color: Theme.window
                 opacity: 0.74
@@ -669,21 +700,27 @@ Rectangle {
                     const endX = timeline.timeToX(timeline.trimEndMillis);
                     const silenceY = height - 18;
 
-                    context.strokeStyle = Theme.accent;
-                    context.lineWidth = 2;
+                    context.save();
+                    context.beginPath();
+                    context.rect(timeline.timeAxisStart, 0, timeline.timeAxisWidth, height);
+                    context.clip();
+                    context.strokeStyle = timeline.envelopeInk;
+                    context.lineWidth = timeline.hasAuthoredEnvelope ? 2 : 1;
                     context.beginPath();
                     timeline.appendEnvelopePath(context, true);
                     context.stroke();
 
-                    context.fillStyle = Theme.accent;
-                    context.globalAlpha = 0.08;
-                    context.beginPath();
-                    context.moveTo(startX, silenceY);
-                    timeline.appendEnvelopePath(context, false);
-                    context.lineTo(endX, silenceY);
-                    context.closePath();
-                    context.fill();
-                    context.globalAlpha = 1;
+                    if (timeline.hasAuthoredEnvelope) {
+                        context.fillStyle = Theme.accent;
+                        context.globalAlpha = 0.06;
+                        context.beginPath();
+                        context.moveTo(startX, silenceY);
+                        timeline.appendEnvelopePath(context, false);
+                        context.lineTo(endX, silenceY);
+                        context.closePath();
+                        context.fill();
+                    }
+                    context.restore();
                 }
             }
 
@@ -691,9 +728,9 @@ Rectangle {
                 id: gainGesture
 
                 z: 5
-                x: Math.max(0, timeline.timeToX(timeline.trimStartMillis + timeline.fadeInMillis))
+                x: Math.max(timeline.timeAxisStart, timeline.timeToX(timeline.trimStartMillis + timeline.fadeInMillis))
                 y: timeline.gainToY(timeline.gainCentibels) - 10
-                width: Math.max(0, Math.min(trackSurface.width, timeline.timeToX(timeline.trimEndMillis - timeline.fadeOutMillis)) - x)
+                width: Math.max(0, Math.min(timeline.timeAxisEnd, timeline.timeToX(timeline.trimEndMillis - timeline.fadeOutMillis)) - x)
                 height: 20
                 enabled: timeline.enabled && width > 20
                 hoverEnabled: true
@@ -715,25 +752,27 @@ Rectangle {
 
             Rectangle {
                 id: trimInHandle
+                readonly property bool highlighted: trimInMouse.containsMouse || trimInMouse.pressed
 
                 z: 7
                 x: timeline.timeToX(timeline.trimStartMillis) - width / 2
                 width: 12
                 height: trackSurface.height
-                color: Theme.accentSurface
-                border.color: Theme.accent
+                color: highlighted ? Theme.accentSurface : Theme.transparent
+                border.color: highlighted ? Theme.accent : Theme.transparent
                 visible: x + width >= 0 && x <= trackSurface.width
 
                 Rectangle {
                     anchors.verticalCenter: parent.verticalCenter
                     anchors.horizontalCenter: parent.horizontalCenter
-                    width: 5
-                    height: 42
+                    width: 4
+                    height: 34
                     radius: 2
-                    color: Theme.accent
+                    color: trimInHandle.highlighted ? Theme.accent : Theme.textMuted
                 }
 
                 MouseArea {
+                    id: trimInMouse
                     anchors.fill: parent
                     enabled: timeline.enabled
                     hoverEnabled: true
@@ -754,25 +793,27 @@ Rectangle {
 
             Rectangle {
                 id: trimOutHandle
+                readonly property bool highlighted: trimOutMouse.containsMouse || trimOutMouse.pressed
 
                 z: 7
                 x: timeline.timeToX(timeline.trimEndMillis) - width / 2
                 width: 12
                 height: trackSurface.height
-                color: Theme.accentSurface
-                border.color: Theme.accent
+                color: highlighted ? Theme.accentSurface : Theme.transparent
+                border.color: highlighted ? Theme.accent : Theme.transparent
                 visible: x + width >= 0 && x <= trackSurface.width
 
                 Rectangle {
                     anchors.verticalCenter: parent.verticalCenter
                     anchors.horizontalCenter: parent.horizontalCenter
-                    width: 5
-                    height: 42
+                    width: 4
+                    height: 34
                     radius: 2
-                    color: Theme.accent
+                    color: trimOutHandle.highlighted ? Theme.accent : Theme.textMuted
                 }
 
                 MouseArea {
+                    id: trimOutMouse
                     anchors.fill: parent
                     enabled: timeline.enabled
                     hoverEnabled: true
@@ -802,10 +843,11 @@ Rectangle {
                 radius: 7
                 color: Theme.panelRaised
                 border.width: 2
-                border.color: Theme.accent
+                border.color: fadeInMouse.containsMouse || fadeInMouse.pressed ? Theme.accent : Theme.textMuted
                 visible: x + width >= 0 && x <= trackSurface.width
 
                 MouseArea {
+                    id: fadeInMouse
                     anchors.fill: parent
                     anchors.margins: -7
                     enabled: timeline.enabled
@@ -837,10 +879,11 @@ Rectangle {
                 radius: 7
                 color: Theme.panelRaised
                 border.width: 2
-                border.color: Theme.accent
+                border.color: fadeOutMouse.containsMouse || fadeOutMouse.pressed ? Theme.accent : Theme.textMuted
                 visible: x + width >= 0 && x <= trackSurface.width
 
                 MouseArea {
+                    id: fadeOutMouse
                     anchors.fill: parent
                     anchors.margins: -7
                     enabled: timeline.enabled
@@ -867,7 +910,7 @@ Rectangle {
                 width: 1
                 height: parent.height
                 color: Theme.textPrimary
-                visible: x >= 0 && x <= parent.width
+                visible: x >= timeline.timeAxisStart && x <= timeline.timeAxisEnd
 
                 Rectangle {
                     anchors.horizontalCenter: parent.horizontalCenter
@@ -902,6 +945,8 @@ Rectangle {
         RowLayout {
             Layout.fillWidth: true
             Layout.preferredHeight: timeline.showNavigator ? 34 : 0
+            Layout.leftMargin: timeline.timeAxisStart
+            Layout.rightMargin: timeline.timeAxisStart
             spacing: 10
             visible: timeline.showNavigator
 

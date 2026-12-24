@@ -16,7 +16,8 @@ Popup {
     readonly property bool importedLabels: Disclosure.sources(asset).some(source => source.origin === "embedded_export")
     readonly property var generation: asset ? Disclosure.ownRevision(asset).generation || null : null
     readonly property var voxHandoff: asset ? Disclosure.ownRevision(asset).voxHandoff || null : null
-    readonly property bool readOnly: !!(asset && asset.assemblyId) || !!generation || !!voxHandoff
+    readonly property var audioEdit: asset ? Disclosure.ownRevision(asset).audioEdit || null : null
+    readonly property bool readOnly: !!(asset && asset.assemblyId) || !!generation || !!voxHandoff || !!audioEdit
     property alias kindIndex: kind.currentIndex
     property alias noteText: note.text
     property alias labelList: list
@@ -40,6 +41,12 @@ Popup {
             const m=voxHandoff.manifest;
             return qsTr("Vox project: %1\nSource revision: %2\nTake: %3\nVoice text: %4")
                 .arg(m.vox_project_id).arg(m.source_revision).arg(m.take_id).arg(m.text);
+        }
+        if(audioEdit) {
+            const receipt=audioEdit;
+            return qsTr("Model: %1\nBuild: %2\nJob: %3\nProcessed range: %4–%5 ms\nRole: %6")
+                .arg(receipt.runtime.job.physical_model).arg(receipt.runtime.job.model_build).arg(receipt.runtime.job.id)
+                .arg(receipt.range.start_ms).arg(receipt.range.end_ms).arg(receipt.role);
         }
         const g=generation;
         if (!g) return "";
@@ -68,7 +75,7 @@ Popup {
         Text { text: qsTr("Source labels"); font.pixelSize: 18; font.weight: Font.DemiBold; color: Theme.textPrimary }
         Text {
             Layout.fillWidth: true; wrapMode: Text.WordWrap; font.pixelSize: Theme.fontBody; color: Theme.textSecondary
-            text: dialog.voxHandoff ? qsTr("Vox returned this source with an AI-generated declaration and a preserved handoff record.") : dialog.generation ? qsTr("This source has a generation record attached to the audio.") : dialog.readOnly ? qsTr("Source declarations for this retained mix. Open a source to correct its labels.") : qsTr("Declare AI processing or generated additions in this source. This changes labels only; the original audio stays intact.")
+            text: dialog.audioEdit ? qsTr("This source has a verified local audio processing record.") : dialog.voxHandoff ? qsTr("Vox returned this source with an AI-generated declaration and a preserved handoff record.") : dialog.generation ? qsTr("This source has a generation record attached to the audio.") : dialog.readOnly ? qsTr("Source declarations for this retained mix. Open a source to correct its labels.") : qsTr("Declare AI processing or generated additions in this source. This changes labels only; the original audio stays intact.")
         }
         Text {
             Layout.fillWidth: true; visible: dialog.importedLabels; wrapMode: Text.WordWrap
@@ -77,15 +84,15 @@ Popup {
         }
         EchoButton {
             objectName: "generationRecordToggle"
-            visible: !!dialog.generation || !!dialog.voxHandoff; ghost: true
-            text: dialog.recordExpanded ? qsTr("Hide generation record") : qsTr("Show generation record")
+            visible: !!dialog.generation || !!dialog.voxHandoff || !!dialog.audioEdit; ghost: true
+            text: dialog.audioEdit ? (dialog.recordExpanded?qsTr("Hide processing record"):qsTr("Show processing record")) : dialog.recordExpanded ? qsTr("Hide generation record") : qsTr("Show generation record")
             onClicked: dialog.recordExpanded=!dialog.recordExpanded
         }
         ScrollView {
             id: recordScroll
             objectName: "generationRecordScroll"
             Layout.fillWidth: true; Layout.preferredHeight: 160
-            visible: (!!dialog.generation || !!dialog.voxHandoff) && dialog.recordExpanded
+            visible: (!!dialog.generation || !!dialog.voxHandoff || !!dialog.audioEdit) && dialog.recordExpanded
             clip: true; contentWidth: availableWidth
             ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
             TextArea {

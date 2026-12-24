@@ -18,6 +18,7 @@ Rectangle {
     readonly property color waveformColor: Theme.effectiveDark ? Qt.lighter(trackColor, 1.2) : Qt.darker(trackColor, 1.3)
     required property var snapPosition
     property bool automationEditing: false
+    property real timelineInset: 0
     property real viewportStart: 0
     property real viewportWidth: 1200
     property string gesture: ""
@@ -38,7 +39,7 @@ Rectangle {
     signal guideChanged(real position)
 
     objectName: "assemblyClip_" + clipData.id
-    x: shown.timelineStartMillis * pixelsPerSecond / 1000
+    x: timelineInset + shown.timelineStartMillis * pixelsPerSecond / 1000
     y: 12
     width: Math.max(2, duration * pixelsPerSecond / 1000)
     height: 102

@@ -1,5 +1,4 @@
-//! Positions the native traffic-light buttons at the vertical center of the
-//! one QML title toolbar, matching Shadow's extended-title-bar behavior.
+//! Aligns AppKit's traffic lights with the QML title toolbar in the client area.
 
 #import <AppKit/AppKit.h>
 
@@ -9,8 +8,9 @@
 #include <QGuiApplication>
 #include <QObject>
 #include <QPointer>
+#include <QQuickItem>
+#include <QQuickWindow>
 #include <QTimer>
-#include <QWindow>
 
 #include <array>
 
@@ -18,10 +18,13 @@ namespace {
 
 class MacTitleBarAlignment final : public QObject {
   public:
-    MacTitleBarAlignment(QWindow* window, const int title_bar_height) :
-        QObject(window), window_(window), title_bar_height_(title_bar_height) {
+    MacTitleBarAlignment(QQuickWindow* window, QQuickItem* toolbar) :
+        QObject(window), window_(window), toolbar_(toolbar) {
         window_->installEventFilter(this);
         connect(window_, &QWindow::screenChanged, this, [this] { scheduleAlignment(); });
+        connect(window_, &QWindow::activeChanged, this, [this] { scheduleAlignment(); });
+        connect(toolbar_, &QQuickItem::heightChanged, this, [this] { scheduleAlignment(); });
+        connect(toolbar_, &QQuickItem::yChanged, this, [this] { scheduleAlignment(); });
         scheduleAlignment();
     }
 
@@ -30,6 +33,7 @@ class MacTitleBarAlignment final : public QObject {
         if (watched == window_) {
             switch (event->type()) {
             case QEvent::Show:
+            case QEvent::Expose:
             case QEvent::Resize:
             case QEvent::WindowStateChange:
                 scheduleAlignment();
@@ -54,7 +58,9 @@ class MacTitleBarAlignment final : public QObject {
     }
 
     void alignNativeButtons() const {
-        if (!window_ || !window_->isVisible() || window_->visibility() == QWindow::FullScreen) {
+        if (!window_ || !window_->isVisible() || !window_->handle()
+            || window_->visibility() == QWindow::FullScreen || !toolbar_
+            || toolbar_->height() <= 0) {
             return;
         }
         NSView* const qt_view = reinterpret_cast<NSView*>(window_->winId());
@@ -62,15 +68,15 @@ class MacTitleBarAlignment final : public QObject {
         if (native_window == nil) {
             return;
         }
-        // Keep the document title for Window menus, without drawing a second
-        // title over the QML navigation in the expanded client area.
         native_window.titleVisibility = NSWindowTitleHidden;
-        const NSRect window_frame = native_window.frame;
-        const NSPoint target_in_screen = NSMakePoint(
-            NSMidX(window_frame),
-            NSMaxY(window_frame) - static_cast<CGFloat>(title_bar_height_) / 2.0
+        // The expanded client view and the titled frame can have different origins.
+        const QPointF center =
+            toolbar_->mapToScene(QPointF(toolbar_->width() / 2, toolbar_->height() / 2));
+        const NSRect bounds = qt_view.bounds;
+        const NSPoint target = NSMakePoint(
+            NSMinX(bounds) + center.x(),
+            qt_view.isFlipped ? NSMinY(bounds) + center.y() : NSMaxY(bounds) - center.y()
         );
-        const NSPoint target_in_window = [native_window convertPointFromScreen:target_in_screen];
 
         constexpr std::array<NSWindowButton, 3> button_types = {
             NSWindowCloseButton,
@@ -80,33 +86,29 @@ class MacTitleBarAlignment final : public QObject {
         for (const NSWindowButton button_type : button_types) {
             NSButton* const button = [native_window standardWindowButton:button_type];
             NSView* const container = button.superview;
-            if (button == nil || container == nil) {
-                std::fprintf(
-                    stderr,
-                    "[mac-titlebar] button %ld missing\n",
-                    static_cast<long>(button_type)
-                );
+            if (container == nil) {
                 continue;
             }
-            const NSPoint target_in_container = [container convertPoint:target_in_window
-                                                               fromView:nil];
+            const NSPoint target_in_container = [container convertPoint:target fromView:qt_view];
             NSRect frame = button.frame;
-            frame.origin.y = target_in_container.y - NSHeight(frame) / 2.0;
-            [button setFrameOrigin:frame.origin];
+            if (!qFuzzyCompare(NSMidY(frame), target_in_container.y)) {
+                frame.origin.y = target_in_container.y - NSHeight(frame) / 2.0;
+                [button setFrameOrigin:frame.origin];
+            }
         }
     }
 
-    QPointer<QWindow> window_;
-    int title_bar_height_ = 0;
+    QPointer<QQuickWindow> window_;
+    QPointer<QQuickItem> toolbar_;
     bool alignment_pending_ = false;
 };
 
 } // namespace
 
-void installMacTitleBarAlignment(QWindow* window, const int title_bar_height) {
-    if (window == nullptr || title_bar_height <= 0
+void installMacTitleBarAlignment(QQuickWindow* window, QQuickItem* toolbar) {
+    if (window == nullptr || toolbar == nullptr
         || QGuiApplication::platformName() != QStringLiteral("cocoa")) {
         return;
     }
-    new MacTitleBarAlignment(window, title_bar_height);
+    new MacTitleBarAlignment(window, toolbar);
 }

@@ -62,9 +62,17 @@ ColumnLayout {
         EchoValueSpinBox { Layout.preferredWidth: 128; id: release; from: 10; to: 5000; value: 600; stepSize: 10; Accessible.name: qsTr("Recovery (ms)"); onValueModified: panel.cancel() }
     }
     RowLayout {
-        EchoButton { Layout.fillWidth: true; implicitHeight: 26; font.pixelSize: Theme.fontSection; ghost: true; text: panel.running ? qsTr("Cancel") : qsTr("Generate"); enabled: panel.references.length > 0 && !panel.blocked; onClicked: panel.running ? panel.cancel() : panel.generate() }
+        Layout.alignment: Qt.AlignRight
+        spacing: Theme.spaceXs
         EchoButton {
-            Layout.fillWidth: true; implicitHeight: 26; font.pixelSize: Theme.fontSection
+            compact: true
+            ghost: true
+            text: panel.running ? qsTr("Cancel") : qsTr("Generate")
+            enabled: panel.references.length > 0 && !panel.blocked
+            onClicked: panel.running ? panel.cancel() : panel.generate()
+        }
+        EchoButton {
+            compact: true
             text: qsTr("Apply to track")
             enabled: panel.candidates.length > 0 && !panel.blocked && !panel.running
             onClicked: { const result = panel.candidates; panel.cancel(); panel.applyRequested(result); }

@@ -21,8 +21,9 @@ TestCase {
     }
     SignalSpy { id: edits; target: track; signalName: "trackValueRequested" }
     SignalSpy { id: previews; target: track; signalName: "trackPreviewRequested" }
+    SignalSpy { id: seeks; target: track; signalName: "seekRequested" }
     function init() {
-        edits.clear(); previews.clear();
+        edits.clear(); previews.clear(); seeks.clear();
         track.track = {id:"track",name:"Ambience",clips:[],gainCentibels:0,panPercent:0,muted:false,solo:false};
     }
     function sliderInside(item) {
@@ -54,5 +55,21 @@ TestCase {
         slider.forceActiveFocus(); keyClick(Qt.Key_Right);
         compare(edits.count, 1); compare(previews.count, 1);
         compare(edits.signalArguments[0][2], 1);
+    }
+    function test_clips_and_clicks_use_the_inset_timeline_origin() {
+        const clip = {
+            id: "padded", assetId: "source", sourceRole: "material",
+            timelineStartMillis: 1000, sourceStartMillis: 0, sourceEndMillis: 2000,
+            fadeInMillis: 0, fadeOutMillis: 0
+        };
+        track.track = Object.assign({}, track.track, {clips: [clip]});
+        const clipItem = findChild(track, "assemblyClip_padded");
+        const timeZero = track.headerWidth + Theme.timelineEndPadding;
+        compare(clipItem.mapToItem(track, 0, 0).x, timeZero + 90);
+        mouseClick(track, timeZero - 4, 65);
+        mouseClick(track, timeZero + 18, 65);
+        compare(seeks.count, 2);
+        compare(seeks.signalArguments[0][0], 0);
+        compare(seeks.signalArguments[1][0], 200);
     }
 }

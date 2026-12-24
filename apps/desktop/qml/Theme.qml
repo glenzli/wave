@@ -25,11 +25,17 @@ QtObject {
     }
 
     // Density tokens
-    readonly property int compactControlHeight: 30
-    readonly property int controlHeight: 34
-    readonly property int compactControlRadius: 6
-    readonly property int controlRadius: 8
-    readonly property int panelRadius: 12
+    readonly property int titleBarHeight: 40
+    readonly property int editorStripHeight: 34
+    readonly property int transportHeight: 38
+    readonly property int workbenchBarHeight: 38
+    readonly property int timelineEndPadding: 16
+    readonly property int compactControlHeight: 28
+    readonly property int controlHeight: 32
+    readonly property int compactControlRadius: 5
+    readonly property int controlRadius: 6
+    readonly property int panelRadius: 7
+    readonly property int dialogRadius: 10
     readonly property int cardRadius: 13
     readonly property int spaceXs: 4
     readonly property int spaceSm: 8
@@ -42,60 +48,59 @@ QtObject {
     readonly property int fontSection: 11
     readonly property var assemblyTrackColors: ["#498eba", "#759b71", "#b49360", "#ad799e", "#6c9ea0", "#af7d63", "#8286ba", "#979561"]
 
-    // Editing workbench geometry. Audio parameters remain readable at a
-    // stable measure instead of stretching with the window like a timeline.
-    // The empty remainder is intentional workspace, matching Shadow's
-    // bounded navigator / inspector convention.
-    readonly property int editorRailWidth: 210
+    // Keep parameter controls at a readable width as the timeline expands.
+    readonly property int editorRailWidth: 208
+    readonly property int editorInspectorWidth: 330
     readonly property int editorParameterMaxWidth: 820
     readonly property int editorControlTrackWidth: 260
     readonly property int editorSectionColumnWidth: 320
-    readonly property int editorPanelGap: 12
-    readonly property int editorPanelHeaderHeight: 38
+    readonly property int editorPanelGap: 10
+    readonly property int editorPanelHeaderHeight: 32
 
     // Base surfaces
-    readonly property color window: effectiveDark ? "#101214" : "#f1f3f5"
-    readonly property color chrome: effectiveDark ? "#141619" : "#fcfcfd"
-    readonly property color panel: effectiveDark ? "#181a1e" : "#f7f8fa"
-    readonly property color panelRaised: effectiveDark ? "#1e2125" : "#ffffff"
-    readonly property color panelInset: effectiveDark ? "#14171a" : "#eef0f2"
-    readonly property color surfaceSubtle: effectiveDark ? "#22262b" : "#f1f3f5"
-    readonly property color surfaceSelected: effectiveDark ? "#272d34" : "#e9eef3"
-    readonly property color parameterPanel: effectiveDark ? "#181a1e" : "#f8f9fa"
-    readonly property color parameterSection: effectiveDark ? "#202328" : "#ffffff"
-    readonly property color parameterGraph: effectiveDark ? "#14171a" : "#f4f5f7"
+    readonly property color window: effectiveDark ? "#18191b" : "#f3f3f1"
+    readonly property color chrome: effectiveDark ? "#222325" : "#fdfdfc"
+    readonly property color panel: effectiveDark ? "#202123" : "#fafaf9"
+    readonly property color panelRaised: effectiveDark ? "#262729" : "#ffffff"
+    readonly property color panelInset: effectiveDark ? "#1b1c1e" : "#f0f0ee"
+    readonly property color surfaceSubtle: effectiveDark ? "#2c2d30" : "#f2f2f0"
+    readonly property color surfaceSelected: effectiveDark ? "#2b3641" : "#e8eff6"
+    readonly property color parameterPanel: panelRaised
+    readonly property color parameterSection: panelRaised
+    readonly property color parameterGraph: panelInset
+    readonly property color canvasSurround: effectiveDark ? "#181b21" : "#edf0f4"
     readonly property color graphGrid: effectiveDark ? "#2b3036" : "#e1e4e7"
     readonly property color graphGridStrong: effectiveDark ? "#424951" : "#cbd1d6"
     readonly property color graphFill: effectiveDark ? "#22374c" : "#dfeaf5"
-    readonly property color waveformSurface: effectiveDark ? "#151e27" : "#f2f6f9"
-    readonly property color waveformFill: effectiveDark ? "#a2c6db" : "#456b84"
+    readonly property color waveformSurface: effectiveDark ? "#1e2631" : "#f8fafc"
+    readonly property color waveformFill: effectiveDark ? "#9cb9d9" : "#3b618b"
     readonly property color waveformPlayed: effectiveDark ? "#72cbd3" : "#176877"
     readonly property color waveformCenter: effectiveDark ? "#354959" : "#ccdbe5"
-    readonly property color control: effectiveDark ? "#1d2228" : "#ffffff"
-    readonly property color controlQuiet: effectiveDark ? "#20252b" : "#f3f5f7"
-    readonly property color controlPressed: effectiveDark ? "#2b323a" : "#e9edf2"
+    readonly property color control: panelRaised
+    readonly property color controlQuiet: surfaceSubtle
+    readonly property color controlPressed: effectiveDark ? "#333538" : "#e9e9e6"
 
     // Buttons and interactions
-    readonly property color buttonSurface: effectiveDark ? "#252d36" : "#ffffff"
-    readonly property color buttonHoverSurface: effectiveDark ? "#303b47" : "#f3f6f8"
-    readonly property color buttonPressedSurface: effectiveDark ? "#3b4856" : "#e9edf2"
-    readonly property color buttonGhostHover: effectiveDark ? "#252f39" : "#f1f3f5"
-    readonly property color buttonGhostPressed: effectiveDark ? "#303c48" : "#e7ebef"
-    readonly property color buttonBorder: effectiveDark ? "#53616e" : "#d1d8e0"
+    readonly property color buttonSurface: panelRaised
+    readonly property color buttonHoverSurface: effectiveDark ? "#303236" : "#f5f5f3"
+    readonly property color buttonPressedSurface: controlPressed
+    readonly property color buttonGhostHover: surfaceSubtle
+    readonly property color buttonGhostPressed: controlPressed
+    readonly property color buttonBorder: effectiveDark ? "#494b50" : "#d6d7d4"
     readonly property color focusRing: effectiveDark ? "#76a6d4" : "#5a91cb"
 
     // Structure and borders
-    readonly property color border: effectiveDark ? "#30353b" : "#d9dee5"
-    readonly property color borderStrong: effectiveDark ? "#485059" : "#c8d0d8"
-    readonly property color separatorStrong: effectiveDark ? "#40474f" : "#bbc4cd"
-    readonly property color track: effectiveDark ? "#3b424a" : "#d0d6dd"
+    readonly property color border: effectiveDark ? "#36373a" : "#dedfdb"
+    readonly property color borderStrong: effectiveDark ? "#4d5055" : "#ccceca"
+    readonly property color separatorStrong: effectiveDark ? "#484b50" : "#bfc2c2"
+    readonly property color track: effectiveDark ? "#42464b" : "#cdd0ce"
 
     // Text and icons
-    readonly property color textPrimary: effectiveDark ? "#f1f4f6" : "#20252a"
-    readonly property color textSecondary: effectiveDark ? "#cbd3d9" : "#4f5964"
-    readonly property color textMuted: effectiveDark ? "#9ea9b4" : "#626e79"
-    readonly property color textDisabled: effectiveDark ? "#74818d" : "#a4acb5"
-    readonly property color accent: effectiveDark ? "#70a3d6" : "#3574b9"
+    readonly property color textPrimary: effectiveDark ? "#f0f0ef" : "#222427"
+    readonly property color textSecondary: effectiveDark ? "#c8c9cb" : "#4b5056"
+    readonly property color textMuted: effectiveDark ? "#a1a5ac" : "#62686e"
+    readonly property color textDisabled: effectiveDark ? "#787c83" : "#a0a4aa"
+    readonly property color accent: effectiveDark ? "#7baadb" : "#286ca9"
     readonly property color accentText: effectiveDark ? "#0d1117" : "#ffffff"
     readonly property color accentSurfaceQuiet: effectiveDark ? "#1b2a39" : "#f4f8fc"
     readonly property color accentSurface: effectiveDark ? "#223d58" : "#eaf2fa"
@@ -107,6 +112,8 @@ QtObject {
     readonly property color switchThumb: effectiveDark ? "#f2f7f8" : "#ffffff"
     readonly property color shadowSoft: effectiveDark ? "#44000000" : "#1618202a"
     readonly property color shadowStrong: effectiveDark ? "#66000000" : "#24151b24"
+    readonly property color dialogScrim: effectiveDark ? "#80000000" : "#48000000"
+    readonly property color destructiveText: effectiveDark ? "#f2a5a8" : "#a12d37"
 
     // Semantic chips are evidence signals, not navigation controls. Keep them
     // quieter than the accent and stable between the wall and inspector.

@@ -21,8 +21,9 @@ constexpr std::uint64_t kReaders = ~kClosed;
 class AssemblyPlaybackSession::Impl {
   public:
     Impl(AssemblyMixPlan plan, bool guard) :
-        track_count_(plan.tracks.size()), mixer_(std::move(plan)), frames_(mixer_.frame_count()),
-        ring_(capacity_frames, 2), guard_(48000), meter_(48000, 2), use_guard_(guard) {
+        track_count_(plan.tracks.size()), bus_count_(plan.buses.size()), mixer_(std::move(plan)),
+        frames_(mixer_.frame_count()), ring_(capacity_frames, 2), guard_(48000), meter_(48000, 2),
+        use_guard_(guard) {
         thread_ = std::jthread([this] { produce(); });
     }
     ~Impl() {
@@ -68,7 +69,7 @@ class AssemblyPlaybackSession::Impl {
         wake_.notify_one();
     }
     bool update_mix(const AssemblyMixControls& controls) {
-        if (!valid_assembly_mix_controls(controls, track_count_))
+        if (!valid_assembly_mix_controls(controls, track_count_, bus_count_))
             return false;
         std::lock_guard lock(control_);
         if (stopped_.load() || failed_.load())
@@ -88,6 +89,7 @@ class AssemblyPlaybackSession::Impl {
     }
     bool reposition() {
         std::uint64_t target = 0, generation = 0;
+        std::optional<AssemblyMixControls> mix_at_seek;
         {
             std::lock_guard lock(control_);
             if (!has_seek_)
@@ -95,6 +97,7 @@ class AssemblyPlaybackSession::Impl {
             target = pending_seek_;
             generation = requested_.load();
             has_seek_ = false;
+            mix_at_seek = std::exchange(pending_mix_, std::nullopt);
         }
         // The callback is excluded before resetting either ring index.
         while ((gate_.load() & kReaders) != 0 && !stopped_.load())
@@ -102,6 +105,10 @@ class AssemblyPlaybackSession::Impl {
         if (stopped_.load())
             return true;
         ring_.reset();
+        // A fader snapshot queued before this seek must take effect at the
+        // destination, including the first block after reopening the gate.
+        if (mix_at_seek)
+            mixer_.update_mix(*mix_at_seek);
         mixer_.seek(target);
         guard_.reset();
         meter_.reset();
@@ -183,6 +190,7 @@ class AssemblyPlaybackSession::Impl {
         }
     }
     const std::size_t track_count_;
+    const std::size_t bus_count_;
     AssemblyMixer mixer_;
     const std::uint64_t frames_;
     PlaybackFrameRing ring_;
@@ -200,7 +208,7 @@ class AssemblyPlaybackSession::Impl {
     struct AtomicPeak {
         std::atomic<float> left{-70}, right{-70};
     };
-    std::array<AtomicPeak, 8> track_peaks_;
+    std::array<AtomicPeak, kMaximumAssemblyTracks> track_peaks_;
     std::string error_;
     std::jthread thread_;
 };

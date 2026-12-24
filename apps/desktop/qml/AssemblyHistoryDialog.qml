@@ -69,7 +69,9 @@ Popup {
             const asset=workspace.libraryAssets.find(value=>value.id===row.assetId);
             return asset ? SoundSemantics.sourceTitle(asset) : qsTr("Unavailable source");
         }
-        return row.name || (row.kind==="track" ? qsTr("Track") : qsTr("Marker"));
+        if (row.name) return row.name;
+        if (row.kind === "bus") return qsTr("Bus");
+        return row.kind === "track" ? qsTr("Track") : qsTr("Marker");
     }
     function changeLabel(row) {
         const state=row.change==="added"?qsTr("Added"):row.change==="removed"?qsTr("Removed"):qsTr("Changed");
@@ -121,11 +123,40 @@ Popup {
                 Text { Layout.fillWidth: true; text: dialog.saved ? qsTr("Current draft compared with version %1").arg(dialog.saved.revisionNumber) : qsTr("Choose a saved version"); wrapMode: Text.WordWrap; color: Theme.textPrimary; font.pixelSize: Theme.fontBody; font.weight: Font.Medium }
                 RowLayout {
                     Layout.fillWidth: true
-                    EchoButton { objectName: "historyListenCurrent"; Layout.fillWidth: true; text: qsTr("A · Current draft"); selected: dialog.listeningSide==="current"; ghost: true; enabled: !!dialog.saved && !dialog.renderer.running; onClicked: dialog.listen("current") }
-                    EchoButton { objectName: "historyListenSaved"; Layout.fillWidth: true; text: qsTr("B · Saved version"); selected: dialog.listeningSide==="saved"; ghost: true; enabled: !!dialog.saved && !dialog.renderer.running; onClicked: dialog.listen("saved") }
-                    EchoIconButton { source: "qrc:/EchoDesktop/icons/stop.svg"; toolTipText: qsTr("Stop comparison"); onClicked: { dialog.stop(); dialog.resumePosition=0; } }
+                    spacing: Theme.spaceXs
+                    EchoButton {
+                        objectName: "historyListenCurrent"
+                        text: qsTr("A · Current draft")
+                        selected: dialog.listeningSide === "current"
+                        compact: true
+                        ghost: true
+                        enabled: !!dialog.saved && !dialog.renderer.running
+                        onClicked: dialog.listen("current")
+                    }
+                    EchoButton {
+                        objectName: "historyListenSaved"
+                        text: qsTr("B · Saved version")
+                        selected: dialog.listeningSide === "saved"
+                        compact: true
+                        ghost: true
+                        enabled: !!dialog.saved && !dialog.renderer.running
+                        onClicked: dialog.listen("saved")
+                    }
+                    EchoIconButton {
+                        source: "qrc:/EchoDesktop/icons/stop.svg"
+                        toolTipText: qsTr("Stop comparison")
+                        focusPolicy: Qt.TabFocus
+                        onClicked: { dialog.stop(); dialog.resumePosition = 0; }
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        Layout.leftMargin: Theme.spaceSm
+                        text: dialog.renderer.running ? qsTr("Preparing comparison…") : qsTr("Switching A/B continues at the same time position.")
+                        color: Theme.textMuted
+                        font.pixelSize: Theme.fontMeta
+                        wrapMode: Text.WordWrap
+                    }
                 }
-                Text { Layout.fillWidth: true; text: dialog.renderer.running ? qsTr("Preparing comparison…") : qsTr("Switching A/B continues at the same time position."); color: Theme.textMuted; font.pixelSize: Theme.fontMeta; wrapMode: Text.WordWrap }
                 ListView {
                     id: changeList; objectName: "assemblyVersionChanges"
                     Layout.fillWidth: true; Layout.fillHeight: true; clip: true; spacing: 6; model: dialog.differences

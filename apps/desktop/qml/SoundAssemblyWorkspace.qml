@@ -18,6 +18,9 @@ Rectangle {
     property var libraryAssets: []
     property string selectedClipId: ""
     property var selectedClipIds: []
+    property var clipClipboard: null
+    property string clipboardAssemblyId: ""
+    readonly property bool canPasteClips: !!clipClipboard && hasDocument && clipboardAssemblyId === document.id
     property string groupMoveId: ""
     property real groupMoveDelta: 0
     onSelectedClipIdChanged: {
@@ -43,7 +46,10 @@ Rectangle {
     readonly property string noticeText: memorySavedNotice ? qsTr("This version is now in your memory library.") : ""
     property bool sourcesVisible: false
     property bool inspectorVisible: true
+    property bool inspectorSpaceAvailable: true
+    property bool waveActionsEnabled: true
     property bool markersVisible: false
+    property bool mixerVisible: false
     property string selectedMarkerId: ""
     property string previewMarkerId: ""
     property alias ducking: clipInspector.ducking
@@ -79,18 +85,27 @@ Rectangle {
     signal editClipRequested(var asset, var revision, string clipId)
     signal memoryOpened(string assemblyId)
     signal voxDubbingRequested()
+    signal audioRepairRequested()
+    signal recordSourceRequested()
+    signal inspectorSpaceRequested()
 
     readonly property bool canUndo: undoStack.length > 0
     readonly property bool canRedo: redoStack.length > 0
     readonly property bool hasDocument: document && document.id !== undefined
     readonly property var tracks: hasDocument ? document.tracks : []
+    readonly property var buses: hasDocument ? document.buses || [] : []
+    readonly property int trackLimit: soundAssemblyController.trackLimit
+    readonly property int busLimit: soundAssemblyController.busLimit
+    readonly property int insertLimit: soundAssemblyController.insertLimit
     readonly property real durationMillis: assemblyDuration(document)
     readonly property var markers: (document.markers || []).slice().sort((a, b) => a.startMillis - b.startMillis || a.id.localeCompare(b.id))
-    readonly property real timelineWidth: Math.max(laneViewportWidth, durationMillis * pixelsPerSecond / 1000 + 100)
+    readonly property real timelineWidth: Math.max(laneViewportWidth, laneXAtTime(durationMillis) + 100)
     readonly property var selectedClip: clipById(selectedClipId)
     readonly property real tickStepSeconds: Editing.gridSeconds(pixelsPerSecond)
+    readonly property real tickStepPixels: tickStepSeconds * pixelsPerSecond
+    readonly property int firstVisibleTick: Math.max(0, Math.floor((scrollPosition - Theme.timelineEndPadding) / tickStepPixels))
 
-    color: Theme.window
+    color: Theme.canvasSurround
     focus: true
 
     function clone(value: var): var {
@@ -110,6 +125,7 @@ Rectangle {
             name: value.name,
             master: value.master,
             tracks: value.tracks,
+            buses: value.buses || [],
             markers: value.markers || []
         });
     }
@@ -144,6 +160,10 @@ Rectangle {
         previewMarkerId = "";
         selectedMarkerId = "";
         rememberRevisionBase(revision);
+        if (clipboardAssemblyId !== revision.id) {
+            clipClipboard = null;
+            clipboardAssemblyId = "";
+        }
         document = clone(revision);
         selectedTrackIndex = document.tracks.length > 0 ? 0 : -1;
         selectedClipId = document.tracks.length > 0 && document.tracks[0].clips.length > 0 ? document.tracks[0].clips[0].id : "";
@@ -291,7 +311,7 @@ Rectangle {
         if (!marker || marker.startMillis > durationMillis) return;
         selectedMarkerId = id;
         seekTo(marker.startMillis);
-        timelineFlick.contentX = Math.max(0, Math.min(timelineFlick.contentWidth - timelineFlick.width, marker.startMillis * pixelsPerSecond / 1000 - 40));
+        timelineFlick.contentX = Math.max(0, Math.min(timelineFlick.contentWidth - timelineFlick.width, laneXAtTime(marker.startMillis) - 40));
     }
 
     function navigateMarker(direction: int): void {
@@ -522,7 +542,8 @@ Rectangle {
                 duration: qsTr("This edit would exceed the four-hour timeline."),
                 empty: qsTr("Keep at least one clip in the project."),
                 split: qsTr("Place the playhead inside a selected clip before splitting."),
-                track: qsTr("The selected clips cannot move beyond the first or last track.")};
+                track: qsTr("The selected clips cannot move beyond the first or last track."),
+                clipboardTrack: qsTr("A copied clip's original track no longer exists.")};
             if (messages[result.error]) presentError(messages[result.error]);
             return false;
         }
@@ -537,6 +558,59 @@ Rectangle {
 
     function setTrackValue(trackIndex: int, key: string, value: var): void {
         mutate(next => next.tracks[trackIndex][key] = value);
+    }
+
+    function openTrackMixer(trackIndex: int): void {
+        if (trackIndex >= 0 && trackIndex < tracks.length)
+            mixInspector.trackId = tracks[trackIndex].id;
+        mixInspector.showBuses = false;
+        markersVisible = false;
+        mixerVisible = true;
+        if (!inspectorSpaceAvailable)
+            inspectorSpaceRequested();
+    }
+
+    function setTrackOutput(trackIndex: int, busId: string): void {
+        mutate(next => {
+            const track = next.tracks[trackIndex];
+            if (busId) track.outputBusId = busId;
+            else delete track.outputBusId;
+            const sends = (track.sends || []).filter(send => send.busId !== busId);
+            if (sends.length) track.sends = sends;
+            else delete track.sends;
+        });
+    }
+
+    function addMixBus(): string {
+        if (buses.length >= busLimit || !hasDocument || soundAssemblyController.running)
+            return "";
+        const id = backend.newAssemblyObjectId();
+        mutate(next => {
+            next.buses = (next.buses || []).concat({
+                id: id,
+                name: qsTr("Bus %1").arg(buses.length + 1),
+                gainCentibels: 0,
+                panPercent: 0,
+                muted: false
+            });
+        });
+        return id;
+    }
+
+    function removeMixBus(busId: string): void {
+        mutate(next => {
+            next.buses = (next.buses || []).filter(bus => bus.id !== busId);
+            for (const track of next.tracks) {
+                if (track.outputBusId === busId) delete track.outputBusId;
+                if (!track.sends) continue;
+                track.sends = track.sends.filter(send => send.busId !== busId);
+                if (!track.sends.length) delete track.sends;
+            }
+        });
+    }
+
+    function setBusValue(busIndex: int, key: string, value: var): void {
+        mutate(next => next.buses[busIndex][key] = value);
     }
 
     function deleteTrack(trackIndex: int): void {
@@ -586,6 +660,31 @@ Rectangle {
         applySelectionResult(Selection.remove(tracks, selectedClipIds));
     }
 
+    function copySelectedClips(): void {
+        commitFocusedInput();
+        if (!hasDocument || soundAssemblyController.running) return;
+        const copied = Selection.copy(tracks, selectedClipIds);
+        if (!copied) return;
+        clipClipboard = copied;
+        clipboardAssemblyId = document.id;
+    }
+
+    function cutSelectedClips(): void {
+        commitFocusedInput();
+        if (!hasDocument || soundAssemblyController.running) return;
+        const copied = Selection.copy(tracks, selectedClipIds);
+        if (copied && applySelectionResult(Selection.remove(tracks, selectedClipIds))) {
+            clipClipboard = copied;
+            clipboardAssemblyId = document.id;
+        }
+    }
+
+    function pasteClips(): void {
+        commitFocusedInput();
+        if (!canPasteClips) return;
+        applySelectionResult(Selection.paste(tracks, clipClipboard, playheadMillis, () => backend.newAssemblyObjectId()));
+    }
+
     function duplicateSelectedClip(): void {
         commitFocusedInput();
         applySelectionResult(Selection.duplicate(tracks, selectedClipIds, () => backend.newAssemblyObjectId()));
@@ -603,7 +702,7 @@ Rectangle {
 
     function addTrack(): void {
         commitFocusedInput();
-        if (!hasDocument || tracks.length >= 8)
+        if (!hasDocument || tracks.length >= trackLimit)
             return;
         const id = backend.newAssemblyObjectId();
         mutate(next => next.tracks.push({
@@ -790,6 +889,12 @@ Rectangle {
         } else
             preview();
     }
+    function laneXAtTime(millis: real): real {
+        return Theme.timelineEndPadding + millis * pixelsPerSecond / 1000;
+    }
+    function timeAtLaneX(x: real): real {
+        return (x - Theme.timelineEndPadding) * 1000 / pixelsPerSecond;
+    }
     function seekTo(position: real): void {
         playheadMillis = Editing.clamp(Math.round(position), 0, durationMillis);
         if (playbackOwned && previewCurrent && player.active)
@@ -802,7 +907,7 @@ Rectangle {
         contextKey: workspace.document ? String(workspace.document.assemblyId || "") : ""
         onRequested: (start,end) => {
             workspace.seekTo(start);
-            timelineFlick.contentX = Editing.clamp(start * workspace.pixelsPerSecond / 1000 - workspace.laneViewportWidth / 2, 0, Math.max(0, workspace.timelineWidth - workspace.laneViewportWidth));
+            timelineFlick.contentX = Editing.clamp(workspace.laneXAtTime(start) - workspace.laneViewportWidth / 2, 0, Math.max(0, workspace.timelineWidth - workspace.laneViewportWidth));
             workspace.forceActiveFocus();
         }
     }
@@ -810,19 +915,19 @@ Rectangle {
         if (!hasDocument) return;
         if (!visible || laneViewportWidth <= 80) { fitPending = true; return; }
         fitPending = false;
-        pixelsPerSecond = Editing.clamp((laneViewportWidth - 80) * 1000 / Math.max(1000, durationMillis), 0.02, 800);
+        pixelsPerSecond = Editing.clamp((laneViewportWidth - 2 * Theme.timelineEndPadding) * 1000 / Math.max(1000, durationMillis), 0.02, 800);
         timelineFlick.contentX = 0;
     }
     function fitSelection(): void {
         if (!selectionBounds)
             return;
         pixelsPerSecond = Editing.clamp((laneViewportWidth - 80) * 1000 / Math.max(10, selectionBounds.end - selectionBounds.start), 0.02, 800);
-        Qt.callLater(() => { if (selectionBounds) timelineFlick.contentX = Math.max(0, selectionBounds.start * pixelsPerSecond / 1000 - 40); });
+        Qt.callLater(() => { if (selectionBounds) timelineFlick.contentX = Math.max(0, laneXAtTime(selectionBounds.start) - 40); });
     }
     function zoomBy(factor: real): void {
-        const anchor = Math.max(0, (playheadMillis * pixelsPerSecond / 1000 - timelineFlick.contentX));
+        const anchor = Math.max(0, laneXAtTime(playheadMillis) - timelineFlick.contentX);
         pixelsPerSecond = Editing.clamp(pixelsPerSecond * factor, 0.02, 800);
-        timelineFlick.contentX = Editing.clamp(playheadMillis * pixelsPerSecond / 1000 - anchor, 0, Math.max(0, timelineWidth - laneViewportWidth));
+        timelineFlick.contentX = Editing.clamp(laneXAtTime(playheadMillis) - anchor, 0, Math.max(0, timelineWidth - laneViewportWidth));
     }
     function refreshWaveforms(): void {
         const ids = [];
@@ -859,6 +964,12 @@ Rectangle {
             navigateMarker(event.key === Qt.Key_Left ? -1 : 1);
         else if (event.key === Qt.Key_A && command)
             selectAllClips();
+        else if (event.key === Qt.Key_C && command)
+            copySelectedClips();
+        else if (event.key === Qt.Key_X && command)
+            cutSelectedClips();
+        else if (event.key === Qt.Key_V && command)
+            pasteClips();
         else if (event.key === Qt.Key_D && command)
             duplicateSelectedClip();
         else if (event.key === Qt.Key_Z && command) {
@@ -899,6 +1010,9 @@ Rectangle {
             text: qsTr("Split at playhead")
             onTriggered: workspace.splitSelectedClip()
         }
+        MenuItem { text: qsTr("Copy clips"); enabled: workspace.selectionCount > 0; onTriggered: workspace.copySelectedClips() }
+        MenuItem { text: qsTr("Cut clips"); enabled: workspace.selectionCount > 0 && workspace.totalClipCount() > workspace.selectionCount; onTriggered: workspace.cutSelectedClips() }
+        MenuItem { text: qsTr("Paste clips at playhead"); enabled: workspace.canPasteClips; onTriggered: workspace.pasteClips() }
         MenuItem {
             text: qsTr("Duplicate after selection")
             onTriggered: workspace.duplicateSelectedClip()
@@ -942,7 +1056,7 @@ Rectangle {
             if (!workspace.visible || !workspace.playbackOwned || !workspace.previewCurrent)
                 return;
             workspace.playheadMillis = workspace.previewRangeStart + player.position;
-            const x = workspace.playheadMillis * workspace.pixelsPerSecond / 1000;
+            const x = workspace.laneXAtTime(workspace.playheadMillis);
             if (workspace.followPlayback && player.playing && (x < timelineFlick.contentX || x > timelineFlick.contentX + workspace.laneViewportWidth - 50))
                 timelineFlick.contentX = Math.max(0, x - 50);
         }
@@ -952,33 +1066,28 @@ Rectangle {
         anchors.fill: parent
         spacing: 0
 
-        ColumnLayout {
+        SoundSourceBrowser {
+            id: sourceBrowser
+            objectName: "assemblySourceBrowser"
             visible: workspace.sourcesVisible
-            Layout.preferredWidth: 282
-            Layout.minimumWidth: 282
-            Layout.maximumWidth: 282
+            Layout.preferredWidth: Theme.editorRailWidth
+            Layout.minimumWidth: Theme.editorRailWidth
+            Layout.maximumWidth: Theme.editorRailWidth
             Layout.fillHeight: true
-            spacing: 0
-            EchoComboBox {
-                Layout.fillWidth: true
-                Layout.margins: 12
-                model: workspace.assemblies
-                textRole: "name"
-                selectionIndex: workspace.assemblies.findIndex(value => workspace.hasDocument && value.assemblyId === workspace.document.id)
-                displayText: workspace.hasDocument ? workspace.document.name : qsTr("Choose a project")
-                onActivated: workspace.openAssembly(workspace.assemblies[currentIndex].assemblyId)
-            }
-            SoundSourceBrowser {
-                id: sourceBrowser
-                objectName: "assemblySourceBrowser"
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                editorMode: true
-                assemblyId: workspace.hasDocument ? workspace.document.id : ""
-                projectDocument: workspace.document
-                onAddRequested: (asset, role) => workspace.addLibraryAsset(asset, role)
-                onOpenAssemblyRequested: id => workspace.openAssembly(id)
-            }
+            editorMode: true
+            recordAvailable: workspace.independentMode
+            recordEnabled: workspace.waveActionsEnabled
+            assemblyId: workspace.hasDocument ? workspace.document.id : ""
+            projectDocument: workspace.document
+            onAddRequested: (asset, role) => workspace.addLibraryAsset(asset, role)
+            onOpenAssemblyRequested: id => workspace.openAssembly(id)
+            onRecordRequested: workspace.recordSourceRequested()
+        }
+        Rectangle {
+            visible: workspace.sourcesVisible
+            Layout.fillHeight: true
+            implicitWidth: 1
+            color: Theme.border
         }
 
         ColumnLayout {
@@ -987,40 +1096,95 @@ Rectangle {
             spacing: 0
 
             Rectangle {
+                objectName: "assemblyWorkbenchToolbar"
                 Layout.fillWidth: true
-                Layout.preferredHeight: 56
+                Layout.preferredHeight: Theme.workbenchBarHeight
                 color: Theme.chrome
-                border.width: 1
-                border.color: Theme.border
+
+                Rectangle {
+                    anchors.bottom: parent.bottom
+                    width: parent.width
+                    height: 1
+                    color: Theme.border
+                }
 
                 RowLayout {
                     anchors.fill: parent
-                    anchors.leftMargin: 14
-                    anchors.rightMargin: 14
-                    spacing: 8
+                    anchors.leftMargin: Theme.spaceMd
+                    anchors.rightMargin: Theme.spaceMd
+                    spacing: 5
 
                     EchoIconButton {
-                        source: "qrc:/EchoDesktop/icons/folder.svg"
-                        toolTipText: qsTr("Show sources and projects")
+                        objectName: "toggleAssemblySources"
+                        source: "qrc:/EchoDesktop/icons/panel-left.svg"
+                        toolTipText: workspace.sourcesVisible ? qsTr("Hide sources") : qsTr("Show sources")
+                        focusPolicy: Qt.TabFocus
                         selected: workspace.sourcesVisible
                         onClicked: workspace.sourcesVisible = !workspace.sourcesVisible
                     }
-                    EchoTextField {
+                    Rectangle {
                         Layout.fillWidth: true
-                        Layout.minimumWidth: 100
-                        enabled: workspace.hasDocument
-                        text: workspace.hasDocument ? workspace.document.name : ""
-                        placeholderText: qsTr("Assembly name")
-                        onEditingFinished: {
-                            if (workspace.hasDocument && text.trim().length > 0 && text !== workspace.document.name)
-                                workspace.mutate(next => next.name = text.trim());
+                        Layout.minimumWidth: 112
+                        Layout.preferredWidth: 228
+                        Layout.maximumWidth: 262
+                        implicitHeight: Theme.controlHeight
+                        radius: Theme.controlRadius
+                        color: Theme.control
+                        border.color: assemblyName.activeFocus || projectPicker.activeFocus ? Theme.focusRing : Theme.border
+
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.margins: 1
+                            spacing: 0
+
+                            EchoTextField {
+                                id: assemblyName
+                                Layout.fillWidth: true
+                                Layout.fillHeight: true
+                                font.pixelSize: Theme.fontBody
+                                topPadding: 0
+                                bottomPadding: 0
+                                verticalAlignment: TextInput.AlignVCenter
+                                enabled: workspace.hasDocument
+                                text: workspace.hasDocument ? workspace.document.name : ""
+                                placeholderText: workspace.assemblies.length > 0 ? qsTr("Choose a project") : qsTr("Assembly name")
+                                background: Item {}
+                                onEditingFinished: {
+                                    if (workspace.hasDocument && text.trim().length > 0 && text !== workspace.document.name)
+                                        workspace.mutate(next => next.name = text.trim());
+                                }
+                            }
+                            Rectangle {
+                                visible: projectPicker.visible
+                                Layout.preferredWidth: 1
+                                Layout.preferredHeight: 14
+                                color: Theme.border
+                            }
+                            EchoComboBox {
+                                id: projectPicker
+                                objectName: "assemblyProjectPicker"
+                                visible: workspace.assemblies.length > 0
+                                Layout.preferredHeight: Theme.compactControlHeight
+                                indicatorOnly: true
+                                popupMinimumWidth: Math.max(224, parent.width)
+                                popup.x: -projectPicker.x
+                                Accessible.name: qsTr("Choose a project")
+                                ToolTip.visible: hovered && !popup.visible
+                                ToolTip.text: qsTr("Choose a project")
+                                ToolTip.delay: 600
+                                model: workspace.assemblies
+                                textRole: "name"
+                                selectionIndex: workspace.assemblies.findIndex(value => workspace.hasDocument && value.assemblyId === workspace.document.id)
+                                onActivated: index => workspace.openAssembly(workspace.assemblies[index].assemblyId)
+                            }
                         }
                     }
+                    Item { Layout.fillWidth: true }
 
-                    EchoButton {
+                    EchoIconButton {
                         objectName: "assemblyAddSound"
-                        text: qsTr("Add sound")
-                        ghost: true
+                        source: "qrc:/EchoDesktop/icons/plus.svg"
+                        toolTipText: qsTr("Add sound")
                         enabled: (workspace.hasDocument || workspace.independentMode) && workspace.totalClipCount() < 256
                         onClicked: {
                             if (!workspace.sourcesVisible)
@@ -1030,12 +1194,12 @@ Rectangle {
                         }
                     }
 
-                    EchoButton {
+                    EchoIconButton {
                         objectName: "assemblyVoxDubbing"
-                        text: qsTr("Vox dubbing…")
+                        source: "qrc:/EchoDesktop/icons/waveform.svg"
+                        toolTipText: qsTr("Vox dubbing…")
                         visible: workspace.independentMode
                         enabled: workspace.hasDocument && !soundAssemblyController.running
-                        ghost: true
                         onClicked: workspace.voxDubbingRequested()
                     }
                     Text {
@@ -1046,41 +1210,47 @@ Rectangle {
                     }
 
                     EchoIconButton {
-                        source: "qrc:/EchoDesktop/icons/fit-selection.svg"
-                                toolTipText: qsTr("Preview selection range")
-                        selected: workspace.previewSelection || workspace.previewMarkerId.length > 0
-                        enabled: workspace.selectedClip !== null && !soundAssemblyController.running
-                        onClicked: {
-                            const wasRange = workspace.previewSelection || workspace.previewMarkerId.length > 0;
-                            workspace.previewMarkerId = "";
-                            workspace.previewSelection = !wasRange;
-                        }
-                    }
-                    EchoIconButton {
-                        source: "qrc:/EchoDesktop/icons/loop.svg"
-                        toolTipText: qsTr("Loop preview")
-                        selected: workspace.loopPreview
-                        onClicked: workspace.loopPreview = !workspace.loopPreview
-                    }
-                    EchoButton {
-                        objectName: "assemblyPreviewButton"
-                        text: soundAssemblyController.running ? qsTr("Cancel") : workspace.playbackOwned && player.playing ? qsTr("Pause") : qsTr("Preview")
-                        enabled: workspace.hasDocument
-                        onClicked: workspace.togglePlayback()
+                        visible: workspace.independentMode
+                        source: "qrc:/EchoDesktop/icons/dynamics.svg"
+                        toolTipText: qsTr("AI audio repair")
+                        enabled: workspace.selectionCount === 1 && workspace.waveActionsEnabled
+                        onClicked: workspace.audioRepairRequested()
                     }
                     EchoIconButton {
                         source: "qrc:/EchoDesktop/icons/marker.svg"
                         toolTipText: qsTr("Markers & ranges")
-                        selected: workspace.markersVisible
-                        onClicked: workspace.markersVisible = !workspace.markersVisible
+                        selected: workspace.markersVisible && workspace.inspectorSpaceAvailable
+                        onClicked: {
+                            workspace.markersVisible = !workspace.inspectorSpaceAvailable || !workspace.markersVisible;
+                            workspace.mixerVisible = false;
+                            if (!workspace.inspectorSpaceAvailable)
+                                workspace.inspectorSpaceRequested();
+                        }
                     }
                     EchoIconButton {
                         source: "qrc:/EchoDesktop/icons/tune.svg"
                         toolTipText: qsTr("Show clip inspector")
-                        selected: workspace.inspectorVisible && !workspace.markersVisible
+                        selected: workspace.inspectorSpaceAvailable && workspace.inspectorVisible
+                            && !workspace.markersVisible && !workspace.mixerVisible
                         onClicked: {
-                            workspace.inspectorVisible = workspace.markersVisible || !workspace.inspectorVisible;
+                            workspace.inspectorVisible = !workspace.inspectorSpaceAvailable
+                                || workspace.markersVisible || workspace.mixerVisible || !workspace.inspectorVisible;
                             workspace.markersVisible = false;
+                            workspace.mixerVisible = false;
+                            if (!workspace.inspectorSpaceAvailable)
+                                workspace.inspectorSpaceRequested();
+                        }
+                    }
+                    EchoIconButton {
+                        objectName: "assemblyMixerButton"
+                        source: "qrc:/EchoDesktop/icons/equalizer.svg"
+                        toolTipText: qsTr("Mixer")
+                        focusPolicy: Qt.TabFocus
+                        selected: workspace.inspectorSpaceAvailable && workspace.mixerVisible
+                        enabled: workspace.hasDocument
+                        onClicked: {
+                            if (selected) workspace.mixerVisible = false;
+                            else workspace.openTrackMixer(workspace.selectedTrackIndex);
                         }
                     }
 
@@ -1139,311 +1309,363 @@ Rectangle {
                 value: soundAssemblyController.progress
             }
 
-            RowLayout {
+            Rectangle {
                 Layout.fillWidth: true
-                Layout.fillHeight: true
-                spacing: 0
-
-                ColumnLayout {
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    spacing: 0
-
-                    Rectangle {
+                Layout.preferredHeight: Theme.editorStripHeight
+                color: Theme.panelRaised
+                RowLayout {
+                    x: 10
+                    height: parent.height
+                    width: workspace.trackHeaderWidth - 20
+                    spacing: 4
+                    Text {
+                        text: qsTr("TRACKS")
+                        font.pixelSize: 9
+                        font.letterSpacing: 1
+                        color: Theme.textMuted
                         Layout.fillWidth: true
-                        Layout.preferredHeight: 38
-                        color: Theme.panelRaised
-                        RowLayout {
-                            x: 10
+                    }
+                    EchoIconButton {
+                        source: "qrc:/EchoDesktop/icons/plus.svg"
+                        toolTipText: qsTr("Add track")
+                        enabled: workspace.hasDocument && workspace.tracks.length < workspace.trackLimit
+                        onClicked: workspace.addTrack()
+                    }
+                }
+                Item {
+                    x: workspace.trackHeaderWidth
+                    width: parent.width - x
+                    height: parent.height
+                    clip: true
+                    Repeater {
+                        model: Math.ceil(parent.width / workspace.tickStepPixels) + 2
+                        delegate: Item {
+                            required property int index
+                            readonly property int tick: workspace.firstVisibleTick + index
+                            x: Theme.timelineEndPadding + tick * workspace.tickStepPixels - workspace.scrollPosition
+                            width: 1
                             height: parent.height
-                            width: workspace.trackHeaderWidth - 20
-                            spacing: 4
-                            Text {
-                                text: qsTr("TRACKS")
-                                font.pixelSize: 9
-                                font.letterSpacing: 1
-                                color: Theme.textMuted
-                                Layout.fillWidth: true
+                            Rectangle {
+                                anchors.bottom: parent.bottom
+                                width: 1
+                                height: 9
+                                color: Theme.borderStrong
                             }
-                            EchoIconButton {
-                                source: "qrc:/EchoDesktop/icons/plus.svg"
-                                toolTipText: qsTr("Add track")
-                                enabled: workspace.hasDocument && workspace.tracks.length < 8
-                                onClicked: workspace.addTrack()
+                            Text {
+                                x: parent.x + 5 + implicitWidth <= parent.parent.width - Theme.spaceXs
+                                    ? 5 : -implicitWidth - 5
+                                y: 6
+                                text: workspace.tickStepSeconds < 1 ? (tick * workspace.tickStepSeconds).toFixed(1) + " s" : workspace.formatTime(tick * workspace.tickStepSeconds * 1000)
+                                color: Theme.textMuted
+                                font.pixelSize: 9
+                                font.family: "Menlo"
                             }
                         }
-                        Item {
-                            x: workspace.trackHeaderWidth
-                            width: parent.width - x
-                            height: parent.height
-                            clip: true
-                            Repeater {
-                                model: Math.ceil(parent.width / (workspace.tickStepSeconds * workspace.pixelsPerSecond)) + 2
-                                delegate: Item {
-                                    required property int index
-                                    readonly property int tick: Math.floor(timelineFlick.contentX / (workspace.tickStepSeconds * workspace.pixelsPerSecond)) + index
-                                    x: tick * workspace.tickStepSeconds * workspace.pixelsPerSecond - timelineFlick.contentX
-                                    width: 1
-                                    height: parent.height
-                                    Rectangle {
-                                        anchors.bottom: parent.bottom
-                                        width: 1
-                                        height: 9
-                                        color: Theme.borderStrong
-                                    }
-                                    Text {
-                                        x: 5
-                                        y: 6
-                                        text: workspace.tickStepSeconds < 1 ? (tick * workspace.tickStepSeconds).toFixed(1) + " s" : workspace.formatTime(tick * workspace.tickStepSeconds * 1000)
-                                        color: Theme.textMuted
-                                        font.pixelSize: 9
-                                        font.family: "Menlo"
-                                    }
+                    }
+                    Rectangle {
+                        x: workspace.laneXAtTime(workspace.playheadMillis) - workspace.scrollPosition - width / 2
+                        anchors.bottom: parent.bottom
+                        width: 8
+                        height: 8
+                        rotation: 45
+                        color: Theme.accent
+                    }
+                    MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onPressed: mouse => {
+                            workspace.forceActiveFocus();
+                            workspace.seekTo(workspace.timeAtLaneX(mouse.x + workspace.scrollPosition));
+                        }
+                        onPositionChanged: mouse => {
+                            if (pressed)
+                                workspace.seekTo(workspace.timeAtLaneX(mouse.x + workspace.scrollPosition));
+                        }
+                    }
+                }
+            }
+            SoundAssemblyMarkerLane {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 28
+                visible: workspace.markers.length > 0
+                workspace: workspace
+            }
+            Item {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                Flickable {
+                    id: timelineFlick
+                    objectName: "assemblyTimeline"
+                    anchors.fill: parent
+                    contentWidth: workspace.trackHeaderWidth + workspace.timelineWidth
+                    contentHeight: Math.max(height, trackColumn.height + 30)
+                    clip: true
+                    boundsBehavior: Flickable.StopAtBounds
+                    acceptedButtons: Qt.MiddleButton
+                    Column {
+                        id: trackColumn
+                        width: timelineFlick.contentWidth
+                        spacing: 1
+                        enabled: !soundAssemblyController.running
+                        Repeater {
+                            model: workspace.tracks
+                            delegate: SoundAssemblyTrack {
+                                required property var modelData
+                                required property int index
+                                width: trackColumn.width
+                                automationEditing: workspace.automationEditing
+                                sourceAssets: workspace.libraryAssets
+                                clipSources: workspace.document.clipSources || []
+                                waveforms: assemblyWaveforms.waveforms
+                                snapPosition: workspace.snapPosition
+                                horizontalOffset: timelineFlick.contentX
+                                viewportWidth: timelineFlick.width
+                                anySolo: workspace.tracks.some(track => track.solo)
+                                track: modelData
+                                trackIndex: index
+                                pixelsPerSecond: workspace.pixelsPerSecond
+                                playheadMillis: workspace.playheadMillis
+                                selectedClipId: workspace.selectedClipId
+                                selectedClipIds: workspace.selectedClipIds
+                                groupMoveId: workspace.groupMoveId
+                                groupMoveDelta: workspace.groupMoveDelta
+                                onMovePreviewRequested: (clipId, delta) => { workspace.groupMoveId = clipId; workspace.groupMoveDelta = delta; }
+                                canDeleteTrack: workspace.tracks.length > 1 && workspace.totalClipCount() > modelData.clips.length
+                                headerWidth: workspace.trackHeaderWidth
+                                timelineWidth: workspace.timelineWidth
+                                onSourceDropped: (asset, targetTrack, positionMillis) => {
+                                    workspace.selectedTrackIndex = targetTrack;
+                                    workspace.playheadMillis = positionMillis;
+                                    workspace.addLibraryAsset(asset, sourceBrowser.roleFor(asset));
                                 }
-                            }
-                            Rectangle {
-                                x: workspace.playheadMillis * workspace.pixelsPerSecond / 1000 - timelineFlick.contentX - 4
-                                anchors.bottom: parent.bottom
-                                width: 8
-                                height: 8
-                                rotation: 45
-                                color: Theme.accent
-                            }
-                            MouseArea {
-                                anchors.fill: parent
-                                cursorShape: Qt.PointingHandCursor
-                                onPressed: mouse => {
+                                onClipEditRequested: (trackIndex, clipId) => {
+                                    workspace.selectClip(trackIndex, clipId);
+                                    workspace.openClipEditor();
+                                }
+                                onTrackValueRequested: workspace.setTrackValue(trackIndex, key, value)
+                                onTrackPreviewRequested: workspace.previewTrackValue(trackIndex, key, value)
+                                meterPeaks: workspace.playbackOwned && player.playing ? player.assemblyTrackPeaks[index] || ({}) : ({})
+                                onTrackMixResetRequested: trackIndex => workspace.mutate(next => {
+                                        next.tracks[trackIndex].gainCentibels = 0;
+                                        next.tracks[trackIndex].panPercent = 0;
+                                    })
+                                onTrackDeleteRequested: workspace.deleteTrack(trackIndex)
+                                onTrackMixerRequested: workspace.openTrackMixer(trackIndex)
+                                onClipSelected: (trackIndex, clipId, modifiers, preserve) => workspace.selectClip(trackIndex, clipId, modifiers, preserve)
+                                onClipPatchRequested: (clipId, patch, kind) => workspace.patchClip(clipId, patch, kind)
+                                onContextRequested: clipMenu.popup()
+                                onGuideChanged: position => workspace.snapGuideMillis = position
+                                onSeekRequested: position => {
                                     workspace.forceActiveFocus();
-                                    workspace.seekTo((mouse.x + timelineFlick.contentX) * 1000 / workspace.pixelsPerSecond);
-                                }
-                                onPositionChanged: mouse => {
-                                    if (pressed)
-                                        workspace.seekTo((mouse.x + timelineFlick.contentX) * 1000 / workspace.pixelsPerSecond);
+                                    workspace.seekTo(position);
                                 }
                             }
                         }
                     }
-                    SoundAssemblyMarkerLane {
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: 28
-                        visible: workspace.markers.length > 0
-                        workspace: workspace
+                    ScrollBar.horizontal: ScrollBar {
+                        policy: ScrollBar.AsNeeded
+                    }
+                    ScrollBar.vertical: ScrollBar {
+                        policy: ScrollBar.AsNeeded
+                    }
+                }
+                Item {
+                    x: workspace.trackHeaderWidth
+                    width: parent.width - x
+                    height: parent.height
+                    clip: true
+                    Repeater {
+                        model: Math.ceil(parent.width / workspace.tickStepPixels) + 2
+                        delegate: Rectangle {
+                            required property int index
+                            readonly property int tick: workspace.firstVisibleTick + index
+                            x: Theme.timelineEndPadding + tick * workspace.tickStepPixels - workspace.scrollPosition
+                            width: 1
+                            height: parent.height
+                            color: Qt.alpha(Theme.borderStrong, 0.18)
+                        }
+                    }
+                    Rectangle {
+                        x: workspace.laneXAtTime(workspace.playheadMillis) - workspace.scrollPosition
+                        width: 1
+                        height: parent.height
+                        color: Theme.accent
+                    }
+                    Rectangle {
+                        visible: workspace.snapGuideMillis >= 0
+                        x: workspace.laneXAtTime(workspace.snapGuideMillis) - workspace.scrollPosition
+                        width: 1
+                        height: parent.height
+                        color: Theme.warningText
+                    }
+                }
+            }
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.preferredHeight: Theme.transportHeight
+                color: Theme.chrome
+                Rectangle {
+                    width: parent.width
+                    height: 1
+                    color: Theme.border
+                }
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: 12
+                    anchors.rightMargin: 12
+                    spacing: 6
+                    EchoIconButton {
+                        objectName: "assemblyPreviewButton"
+                        text: soundAssemblyController.running ? qsTr("Cancel") : workspace.playbackOwned && player.playing ? qsTr("Pause") : qsTr("Preview")
+                        source: soundAssemblyController.running ? "qrc:/EchoDesktop/icons/stop.svg"
+                              : workspace.playbackOwned && player.playing ? "qrc:/EchoDesktop/icons/pause.svg"
+                              : "qrc:/EchoDesktop/icons/play.svg"
+                        toolTipText: text
+                        enabled: workspace.hasDocument
+                        buttonSize: 32
+                        iconSize: 18
+                        focusPolicy: Qt.TabFocus
+                        selected: true
+                        selectedSurfaceColor: Theme.accentSurface
+                        onClicked: workspace.togglePlayback()
+                    }
+                    Text {
+                        text: workspace.formatTime(workspace.playheadMillis) + "." + String(Math.floor(workspace.playheadMillis % 1000)).padStart(3, "0")
+                        color: Theme.textPrimary
+                        font.family: "Menlo"
+                        font.pixelSize: 12
+                        Layout.preferredWidth: 104
+                    }
+                    EchoIconButton {
+                        objectName: "goToProjectTimeButton"
+                        source: "qrc:/EchoDesktop/icons/clock.svg"
+                        toolTipText: qsTr("Go to time")
+                        enabled: workspace.durationMillis > 0 && !soundAssemblyController.running
+                        onClicked: projectTime.present(workspace.playheadMillis,workspace.playheadMillis)
+                    }
+                    EchoIconButton {
+                        source: "qrc:/EchoDesktop/icons/stop.svg"
+                        toolTipText: qsTr("Stop and return to start")
+                        onClicked: {
+                            workspace.stopPlayback();
+                            workspace.seekTo(0);
+                        }
+                    }
+                    EchoIconButton {
+                        source: "qrc:/EchoDesktop/icons/snap.svg"
+                        accessibleName: qsTr("Snap")
+                        toolTipText: qsTr("Snap to clips, playhead and grid · Hold Shift to bypass")
+                        focusPolicy: Qt.TabFocus
+                        checkable: true
+                        checked: workspace.snapping
+                        onClicked: workspace.snapping = checked
+                    }
+                    EchoIconButton {
+                        source: "qrc:/EchoDesktop/icons/follow-playhead.svg"
+                        toolTipText: qsTr("Follow playback")
+                        selected: workspace.followPlayback
+                        onClicked: workspace.followPlayback = !workspace.followPlayback
+                    }
+                    EchoIconButton {
+                        source: "qrc:/EchoDesktop/icons/loop.svg"
+                        toolTipText: qsTr("Loop preview")
+                        selected: workspace.loopPreview
+                        onClicked: workspace.loopPreview = !workspace.loopPreview
                     }
                     Item {
                         Layout.fillWidth: true
-                        Layout.fillHeight: true
-                        Flickable {
-                            id: timelineFlick
-                            objectName: "assemblyTimeline"
-                            anchors.fill: parent
-                            contentWidth: workspace.trackHeaderWidth + workspace.timelineWidth
-                            contentHeight: Math.max(height, trackColumn.height + 30)
-                            clip: true
-                            boundsBehavior: Flickable.StopAtBounds
-                            acceptedButtons: Qt.MiddleButton
-                            Column {
-                                id: trackColumn
-                                width: timelineFlick.contentWidth
-                                spacing: 1
-                                enabled: !soundAssemblyController.running
-                                Repeater {
-                                    model: workspace.tracks
-                                    delegate: SoundAssemblyTrack {
-                                        required property var modelData
-                                        required property int index
-                                        width: trackColumn.width
-                                        automationEditing: workspace.automationEditing
-                                        sourceAssets: workspace.libraryAssets
-                                        clipSources: workspace.document.clipSources || []
-                                        waveforms: assemblyWaveforms.waveforms
-                                        snapPosition: workspace.snapPosition
-                                        horizontalOffset: timelineFlick.contentX
-                                        viewportWidth: timelineFlick.width
-                                        anySolo: workspace.tracks.some(track => track.solo)
-                                        track: modelData
-                                        trackIndex: index
-                                        pixelsPerSecond: workspace.pixelsPerSecond
-                                        playheadMillis: workspace.playheadMillis
-                                        selectedClipId: workspace.selectedClipId
-                                        selectedClipIds: workspace.selectedClipIds
-                                        groupMoveId: workspace.groupMoveId
-                                        groupMoveDelta: workspace.groupMoveDelta
-                                        onMovePreviewRequested: (clipId, delta) => { workspace.groupMoveId = clipId; workspace.groupMoveDelta = delta; }
-                                        canDeleteTrack: workspace.tracks.length > 1 && workspace.totalClipCount() > modelData.clips.length
-                                        headerWidth: workspace.trackHeaderWidth
-                                        timelineWidth: workspace.timelineWidth
-                                        onSourceDropped: (asset, targetTrack, positionMillis) => {
-                                            workspace.selectedTrackIndex = targetTrack;
-                                            workspace.playheadMillis = positionMillis;
-                                            workspace.addLibraryAsset(asset, sourceBrowser.roleFor(asset));
-                                        }
-                                        onClipEditRequested: (trackIndex, clipId) => {
-                                            workspace.selectClip(trackIndex, clipId);
-                                            workspace.openClipEditor();
-                                        }
-                                        onTrackValueRequested: workspace.setTrackValue(trackIndex, key, value)
-                                        onTrackPreviewRequested: workspace.previewTrackValue(trackIndex, key, value)
-                                        meterPeaks: workspace.playbackOwned && player.playing ? player.assemblyTrackPeaks[index] || ({}) : ({})
-                                        onTrackMixResetRequested: trackIndex => workspace.mutate(next => {
-                                                next.tracks[trackIndex].gainCentibels = 0;
-                                                next.tracks[trackIndex].panPercent = 0;
-                                            })
-                                        onTrackDeleteRequested: workspace.deleteTrack(trackIndex)
-                                        onClipSelected: (trackIndex, clipId, modifiers, preserve) => workspace.selectClip(trackIndex, clipId, modifiers, preserve)
-                                        onClipPatchRequested: (clipId, patch, kind) => workspace.patchClip(clipId, patch, kind)
-                                        onContextRequested: clipMenu.popup()
-                                        onGuideChanged: position => workspace.snapGuideMillis = position
-                                        onSeekRequested: position => {
-                                            workspace.forceActiveFocus();
-                                            workspace.seekTo(position);
-                                        }
-                                    }
-                                }
-                            }
-                            ScrollBar.horizontal: ScrollBar {
-                                policy: ScrollBar.AsNeeded
-                            }
-                            ScrollBar.vertical: ScrollBar {
-                                policy: ScrollBar.AsNeeded
-                            }
-                        }
-                        Item {
-                            x: workspace.trackHeaderWidth
-                            width: parent.width - x
-                            height: parent.height
-                            clip: true
-                            Repeater {
-                                model: Math.ceil(parent.width / (workspace.tickStepSeconds * workspace.pixelsPerSecond)) + 2
-                                delegate: Rectangle {
-                                    required property int index
-                                    readonly property int tick: Math.floor(timelineFlick.contentX / (workspace.tickStepSeconds * workspace.pixelsPerSecond)) + index
-                                    x: tick * workspace.tickStepSeconds * workspace.pixelsPerSecond - timelineFlick.contentX
-                                    width: 1
-                                    height: parent.height
-                                    color: Qt.alpha(Theme.borderStrong, 0.18)
-                                }
-                            }
-                            Rectangle {
-                                x: workspace.playheadMillis * workspace.pixelsPerSecond / 1000 - timelineFlick.contentX
-                                width: 1
-                                height: parent.height
-                                color: Theme.accent
-                            }
-                            Rectangle {
-                                visible: workspace.snapGuideMillis >= 0
-                                x: workspace.snapGuideMillis * workspace.pixelsPerSecond / 1000 - timelineFlick.contentX
-                                width: 1
-                                height: parent.height
-                                color: Theme.warningText
-                            }
+                    }
+                    Text {
+                        visible: workspace.selectionCount > 1
+                        text: qsTr("%1 clips selected").arg(workspace.selectionCount)
+                        font.pixelSize: Theme.fontMeta
+                        color: Theme.textSecondary
+                    }
+                    EchoIconButton {
+                        source: "qrc:/EchoDesktop/icons/fit-all.svg"
+                        toolTipText: qsTr("Fit project (F)")
+                        onClicked: workspace.fitProject()
+                    }
+                    EchoIconButton {
+                        source: "qrc:/EchoDesktop/icons/fit-selection.svg"
+                        toolTipText: qsTr("Fit selection")
+                        enabled: workspace.selectedClip !== null
+                        onClicked: workspace.fitSelection()
+                    }
+                    EchoIconButton {
+                        source: "qrc:/EchoDesktop/icons/play.svg"
+                        toolTipText: qsTr("Preview selection range")
+                        selected: workspace.previewSelection || workspace.previewMarkerId.length > 0
+                        enabled: workspace.selectedClip !== null && !soundAssemblyController.running
+                        onClicked: {
+                            const wasRange = workspace.previewSelection || workspace.previewMarkerId.length > 0;
+                            workspace.previewMarkerId = "";
+                            workspace.previewSelection = !wasRange;
                         }
                     }
-                    Rectangle {
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: 46
-                        color: Theme.chrome
-                        RowLayout {
-                            anchors.fill: parent
-                            anchors.leftMargin: 12
-                            anchors.rightMargin: 12
-                            spacing: 6
-                            Text {
-                                text: workspace.formatTime(workspace.playheadMillis) + "." + String(Math.floor(workspace.playheadMillis % 1000)).padStart(3, "0")
-                                color: Theme.textPrimary
-                                font.family: "Menlo"
-                                font.pixelSize: 12
-                                Layout.preferredWidth: 104
-                            }
-                            EchoIconButton {
-                                objectName: "goToProjectTimeButton"
-                                source: "qrc:/EchoDesktop/icons/clock.svg"
-                                toolTipText: qsTr("Go to time")
-                                enabled: workspace.durationMillis > 0 && !soundAssemblyController.running
-                                onClicked: projectTime.present(workspace.playheadMillis,workspace.playheadMillis)
-                            }
-                            EchoIconButton {
-                                source: "qrc:/EchoDesktop/icons/stop.svg"
-                                toolTipText: qsTr("Stop and return to start")
-                                onClicked: {
-                                    workspace.stopPlayback();
-                                    workspace.seekTo(0);
-                                }
-                            }
-                            EchoButton {
-                                text: qsTr("Snap")
-                                ghost: true
-                                checkable: true
-                                checked: workspace.snapping
-                                selected: checked
-                                onClicked: workspace.snapping = checked
-                                ToolTip.visible: hovered
-                                ToolTip.text: qsTr("Snap to clips, playhead and grid · Hold Shift to bypass")
-                            }
-                            EchoIconButton {
-                                source: "qrc:/EchoDesktop/icons/follow-playhead.svg"
-                                toolTipText: qsTr("Follow playback")
-                                selected: workspace.followPlayback
-                                onClicked: workspace.followPlayback = !workspace.followPlayback
-                            }
-                            Item {
-                                Layout.fillWidth: true
-                            }
-                            Text {
-                                visible: workspace.selectionCount > 1
-                                text: qsTr("%1 clips selected").arg(workspace.selectionCount)
-                                font.pixelSize: Theme.fontMeta
-                                color: Theme.textSecondary
-                            }
-                            EchoIconButton {
-                                source: "qrc:/EchoDesktop/icons/fit-all.svg"
-                                toolTipText: qsTr("Fit project (F)")
-                                onClicked: workspace.fitProject()
-                            }
-                            EchoIconButton {
-                                source: "qrc:/EchoDesktop/icons/fit-selection.svg"
-                                toolTipText: qsTr("Fit selection")
-                                enabled: workspace.selectedClip !== null
-                                onClicked: workspace.fitSelection()
-                            }
-                            EchoButton {
-                                text: "−"
-                                ghost: true
-                                implicitWidth: 25
-                                onClicked: workspace.zoomBy(1 / 1.3)
-                                Accessible.name: qsTr("Zoom out")
-                            }
-                            EchoButton {
-                                text: "+"
-                                ghost: true
-                                implicitWidth: 25
-                                onClicked: workspace.zoomBy(1.3)
-                                Accessible.name: qsTr("Zoom in")
-                            }
-                        }
+                    EchoButton {
+                        text: "−"
+                        compact: true
+                        ghost: true
+                        implicitWidth: Theme.compactControlHeight
+                        font.pixelSize: 16
+                        onClicked: workspace.zoomBy(1 / 1.3)
+                        Accessible.name: qsTr("Zoom out")
+                        ToolTip.visible: hovered
+                        ToolTip.text: Accessible.name
                     }
-                }
-
-                SoundAssemblyInspector {
-                    id: clipInspector
-                    visible: workspace.inspectorVisible && !workspace.markersVisible
-                    Layout.preferredWidth: 280
-                    Layout.minimumWidth: 280
-                    Layout.maximumWidth: 280
-                    Layout.fillHeight: true
-                    workspace: workspace
-                    renderController: soundAssemblyController
-                    waveforms: assemblyWaveforms.waveforms
-                }
-                SoundAssemblyMarkers {
-                    visible: workspace.markersVisible
-                    enabled: workspace.hasDocument && !soundAssemblyController.running
-                    Layout.preferredWidth: 280
-                    Layout.minimumWidth: 280
-                    Layout.maximumWidth: 280
-                    Layout.fillHeight: true
-                    workspace: workspace
+                    EchoButton {
+                        text: "+"
+                        compact: true
+                        ghost: true
+                        implicitWidth: Theme.compactControlHeight
+                        font.pixelSize: 16
+                        onClicked: workspace.zoomBy(1.3)
+                        Accessible.name: qsTr("Zoom in")
+                        ToolTip.visible: hovered
+                        ToolTip.text: Accessible.name
+                    }
                 }
             }
+        }
+
+        Rectangle {
+            visible: clipInspector.visible || markerInspector.visible || mixInspector.visible
+            Layout.fillHeight: true
+            implicitWidth: 1
+            color: Theme.border
+        }
+        SoundAssemblyInspector {
+            id: clipInspector
+            visible: workspace.inspectorSpaceAvailable && workspace.inspectorVisible
+                && !workspace.markersVisible && !workspace.mixerVisible
+            Layout.preferredWidth: Theme.editorInspectorWidth
+            Layout.minimumWidth: Theme.editorInspectorWidth
+            Layout.maximumWidth: Theme.editorInspectorWidth
+            Layout.fillHeight: true
+            workspace: workspace
+            renderController: soundAssemblyController
+            waveforms: assemblyWaveforms.waveforms
+        }
+        SoundAssemblyMarkers {
+            id: markerInspector
+            visible: workspace.inspectorSpaceAvailable && workspace.markersVisible
+            enabled: workspace.hasDocument && !soundAssemblyController.running
+            Layout.preferredWidth: Theme.editorInspectorWidth
+            Layout.minimumWidth: Theme.editorInspectorWidth
+            Layout.maximumWidth: Theme.editorInspectorWidth
+            Layout.fillHeight: true
+            workspace: workspace
+        }
+        AssemblyMixInspector {
+            id: mixInspector
+            visible: workspace.inspectorSpaceAvailable && workspace.mixerVisible && workspace.hasDocument
+            enabled: !soundAssemblyController.running
+            Layout.preferredWidth: Theme.editorInspectorWidth
+            Layout.minimumWidth: Theme.editorInspectorWidth
+            Layout.maximumWidth: Theme.editorInspectorWidth
+            Layout.fillHeight: true
+            workspace: workspace
         }
     }
 

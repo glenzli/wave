@@ -4,14 +4,17 @@
 //! loopback transport, redirects/proxies, common headers and error envelopes.
 //! Echo owns product constraints, evidence validation and persistence shapes.
 
+mod audio_edit;
 mod audio_embeddings;
 mod audio_events;
 mod embeddings;
 mod responses;
 pub(crate) mod sound_generation;
+pub(crate) mod sound_subscription;
 pub(crate) mod speech;
 mod speech_input;
 
+pub use audio_edit::{AudioEditExecution, edit_audio_selection};
 pub use audio_embeddings::{
     AUDIO_EMBEDDING_INTENT, AUDIO_TEXT_QUERY_EMBEDDING_INTENT, AudioEmbeddingPayload,
     AudioTextQueryEmbeddingIntent,
@@ -206,6 +209,8 @@ pub struct RuntimeJobSnapshot {
 /// Sanitized admission constraints retained with each Runtime result.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct RuntimeJobConstraints {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_access_class: Option<String>,
     #[serde(default)]
     pub policy: Option<String>,
     #[serde(default)]

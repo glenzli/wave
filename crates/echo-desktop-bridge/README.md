@@ -173,3 +173,18 @@ Rust/CXX and Qt render the same proposed timeline through native SourceEditPlan.
 Publication independently verifies new-job duration against delivery PCM frames
 before publishing; prepared legacy replay retains its prior ordering. The actual
 synthetic consumer is [`scripts/test_headless_segments.py`](../../scripts/test_headless_segments.py).
+
+## Wave project conversation and local model processing
+
+`assistant.rs` owns per-project history and live provider sessions.
+`assistant/draft.rs` is the typed, bounded editing proposal contract;
+`assistant/session.rs`, `assistant/agy.rs` and `assistant/agy_tools.rs`
+connect actual local providers with restricted tools. `assistant/store.rs`
+retains portable conversation history. Qt applies only validated proposals
+through the existing draft and assembly owners.
+
+`audio_edit.rs` owns the private, sample-aligned local audio editing contract.
+The native renderer prepares a bounded selection; the core SDK validates
+Runtime execution and candidate bytes. Acceptance rechecks source content and
+the saved target revision, records verified provenance and publishes the
+optional timeline revision in the same Catalog transaction.

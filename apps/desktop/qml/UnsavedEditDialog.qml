@@ -12,7 +12,8 @@ Popup {
     width: Math.min(480,parent.width-32); padding: 20
     modal: true; dim: true; focus: true
     closePolicy: Popup.CloseOnEscape
-    background: Rectangle { radius: 12; color: Theme.panelRaised; border.color: Theme.border }
+    background: Rectangle { radius: Theme.dialogRadius; color: Theme.panelRaised; border.color: Theme.borderStrong }
+    Overlay.modal: Rectangle { color: Theme.dialogScrim }
     function request(action) {
         if (visible) return;
         if (!editor.dirty) { action(); return; }
@@ -31,9 +32,10 @@ Popup {
         Text { Layout.fillWidth: true; visible: dialog.saveFailed; text: qsTr("The edits could not be saved. Keep editing or try again."); wrapMode: Text.WordWrap; font.pixelSize: Theme.fontBody; color: Theme.warningText }
         RowLayout {
             Layout.fillWidth: true
-            EchoButton { objectName: "keepEditing"; text: qsTr("Keep editing"); ghost: true; onClicked: dialog.close() }
+            spacing: Theme.spaceSm
+            EchoButton { objectName: "discardEdits"; text: qsTr("Discard edits"); ghost: true; textColor: Theme.destructiveText; onClicked: { dialog.editor.adjustment.revert(); dialog.proceed(); } }
             Item { Layout.fillWidth: true }
-            EchoButton { objectName: "discardEdits"; text: qsTr("Discard edits"); ghost: true; onClicked: { dialog.editor.adjustment.revert(); dialog.proceed(); } }
+            EchoButton { objectName: "keepEditing"; text: qsTr("Keep editing"); ghost: true; onClicked: dialog.close() }
             EchoButton { objectName: "saveEdits"; text: qsTr("Save and continue"); onClicked: { dialog.editor.save(); if (dialog.editor.dirty) dialog.saveFailed=true; else dialog.proceed(); } }
         }
     }

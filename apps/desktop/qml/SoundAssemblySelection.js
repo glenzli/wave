@@ -31,6 +31,33 @@ function duplicate(tracks, ids, newId) {
     return {tracks: tracks.map(track => Object.assign({}, track, {clips: track.clips.concat(copies.filter((copy, i) =>
         track.clips.some(clip => clip.id === selected[i].id)))})), ids: copies.map(clip => clip.id)};
 }
+// Clipboard offsets use original timeline coordinates; each clip retains its
+// immutable source revision and the track to which it belongs.
+function copy(tracks, ids) {
+    const range = bounds(tracks, ids);
+    if (!range) return null;
+    const entries = [];
+    for (const track of tracks)
+        for (const clip of track.clips)
+            if (ids.includes(clip.id))
+                entries.push({trackId: track.id, clip: JSON.parse(JSON.stringify(clip))});
+    return {start: range.start, duration: range.end - range.start, entries: entries};
+}
+function paste(tracks, clipboard, position, newId) {
+    if (!clipboard || !clipboard.entries.length) return {error: "selection"};
+    if (tracks.reduce((sum, track) => sum + track.clips.length, 0) + clipboard.entries.length > 256)
+        return {error: "capacity"};
+    const start = Math.round(position);
+    if (start < 0 || start + clipboard.duration > 14400000) return {error: "duration"};
+    if (clipboard.entries.some(entry => !tracks.some(track => track.id === entry.trackId)))
+        return {error: "clipboardTrack"};
+    const copies = clipboard.entries.map(entry => ({trackId: entry.trackId,
+        clip: Object.assign({}, entry.clip, {id: newId(),
+            timelineStartMillis: start + entry.clip.timelineStartMillis - clipboard.start})}));
+    return {tracks: tracks.map(track => Object.assign({}, track, {
+        clips: track.clips.concat(copies.filter(entry => entry.trackId === track.id).map(entry => entry.clip))
+    })), ids: copies.map(entry => entry.clip.id)};
+}
 function split(tracks, ids, position, newId) {
     let added = 0;
     for (const clip of clips(tracks, ids)) if (Editing.split(clip, position)) ++added;

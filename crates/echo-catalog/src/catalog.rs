@@ -26,10 +26,11 @@ use crate::{
         METADATA_CALIBRATION_MIGRATION_SQL, METADATA_CALIBRATION_SCHEMA_VERSION,
         OLDER_COMPATIBLE_SCHEMA_VERSION, OLDEST_COMPATIBLE_SCHEMA_VERSION,
         ORIGINAL_FIRST_SPECTRAL_MIGRATION_SQL, ORIGINAL_FIRST_SPECTRAL_SCHEMA_VERSION,
-        PREVIOUS_SCHEMA_VERSION, PRIMITIVE_COMPATIBLE_SCHEMA_VERSION,
-        PROCESSING_RECIPE_MANAGEMENT_MIGRATION_SQL, PROCESSING_RECIPE_MANAGEMENT_SCHEMA_VERSION,
-        PROCESSING_RECIPES_MIGRATION_SQL, PROCESSING_RECIPES_SCHEMA_VERSION,
-        RENDER_EXPORTS_MIGRATION_SQL, RENDERED_SPECTRAL_WORKING_COPY_EDIT_MIGRATION_SQL,
+        PRE_MIXER_SCHEMA_IDENTITY, PRE_MIXER_SCHEMA_VERSION, PREVIOUS_SCHEMA_VERSION,
+        PRIMITIVE_COMPATIBLE_SCHEMA_VERSION, PROCESSING_RECIPE_MANAGEMENT_MIGRATION_SQL,
+        PROCESSING_RECIPE_MANAGEMENT_SCHEMA_VERSION, PROCESSING_RECIPES_MIGRATION_SQL,
+        PROCESSING_RECIPES_SCHEMA_VERSION, RENDER_EXPORTS_MIGRATION_SQL,
+        RENDERED_SPECTRAL_WORKING_COPY_EDIT_MIGRATION_SQL,
         RENDERED_SPECTRAL_WORKING_COPY_EDIT_SCHEMA_VERSION,
         RENDERED_SPECTRAL_WORKING_COPY_EXPORT_MIGRATION_SQL,
         RENDERED_SPECTRAL_WORKING_COPY_EXPORT_SCHEMA_VERSION,
@@ -210,11 +211,11 @@ fn initialize_schema(connection: &Connection) -> Result<(), CatalogError> {
             tx.execute_batch(crate::memory_info::SCHEMA_SQL)?;
             tx.execute(
                 "UPDATE catalog_meta SET value=?1 WHERE key='schema_version'",
-                [SCHEMA_VERSION.to_string()],
+                [PRE_MIXER_SCHEMA_VERSION.to_string()],
             )?;
             tx.execute(
                 "UPDATE catalog_meta SET value=?1 WHERE key='schema_identity'",
-                [SCHEMA_IDENTITY],
+                [PRE_MIXER_SCHEMA_IDENTITY],
             )?;
             tx.commit()?;
         }
@@ -242,11 +243,11 @@ fn initialize_schema(connection: &Connection) -> Result<(), CatalogError> {
             transaction.execute_batch(crate::memory_info::SCHEMA_SQL)?;
             transaction.execute(
                 "UPDATE catalog_meta SET value = ?1 WHERE key = 'schema_version'",
-                [SCHEMA_VERSION.to_string()],
+                [PRE_MIXER_SCHEMA_VERSION.to_string()],
             )?;
             transaction.execute(
                 "UPDATE catalog_meta SET value = ?1 WHERE key = 'schema_identity'",
-                [SCHEMA_IDENTITY],
+                [PRE_MIXER_SCHEMA_IDENTITY],
             )?;
             transaction.commit()?;
         }
@@ -262,11 +263,11 @@ fn initialize_schema(connection: &Connection) -> Result<(), CatalogError> {
             transaction.execute_batch(crate::memory_info::SCHEMA_SQL)?;
             transaction.execute(
                 "UPDATE catalog_meta SET value = ?1 WHERE key = 'schema_version'",
-                [SCHEMA_VERSION.to_string()],
+                [PRE_MIXER_SCHEMA_VERSION.to_string()],
             )?;
             transaction.execute(
                 "UPDATE catalog_meta SET value = ?1 WHERE key = 'schema_identity'",
-                [SCHEMA_IDENTITY],
+                [PRE_MIXER_SCHEMA_IDENTITY],
             )?;
             transaction.commit()?;
         }
@@ -282,11 +283,11 @@ fn initialize_schema(connection: &Connection) -> Result<(), CatalogError> {
             transaction.commit()?;
             connection.execute(
                 "INSERT INTO catalog_meta (key, value) VALUES ('schema_version', ?1)",
-                [SCHEMA_VERSION.to_string()],
+                [PRE_MIXER_SCHEMA_VERSION.to_string()],
             )?;
             connection.execute(
                 "INSERT INTO catalog_meta (key, value) VALUES ('schema_identity', ?1)",
-                [SCHEMA_IDENTITY.to_string()],
+                [PRE_MIXER_SCHEMA_IDENTITY],
             )?;
         }
         Some(version)
@@ -374,7 +375,9 @@ fn initialize_schema(connection: &Connection) -> Result<(), CatalogError> {
         Some(version)
             if version
                 .parse::<CatalogSchemaRevision>()
-                .is_ok_and(|revision| revision == SCHEMA_VERSION) =>
+                .is_ok_and(|revision| {
+                    revision == SCHEMA_VERSION || revision == PRE_MIXER_SCHEMA_VERSION
+                }) =>
         {
             connection.execute_batch(SCHEMA_SQL)?;
             connection.execute_batch(AUDIO_SEMANTIC_MIGRATION_SQL)?;
@@ -551,6 +554,7 @@ fn initialize_schema(connection: &Connection) -> Result<(), CatalogError> {
             ));
         }
     }
+    crate::schema::assembly_capacity::migrate(connection)?;
     Ok(())
 }
 
@@ -864,12 +868,12 @@ fn finish_migration(transaction: &rusqlite::Transaction<'_>) -> Result<(), Catal
     transaction.execute_batch(crate::memory_info::SCHEMA_SQL)?;
     transaction.execute(
         "UPDATE catalog_meta SET value = ?1 WHERE key = 'schema_version'",
-        [SCHEMA_VERSION.to_string()],
+        [PRE_MIXER_SCHEMA_VERSION.to_string()],
     )?;
     transaction.execute(
         "INSERT INTO catalog_meta (key, value) VALUES ('schema_identity', ?1) \
          ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-        [SCHEMA_IDENTITY],
+        [PRE_MIXER_SCHEMA_IDENTITY],
     )?;
     Ok(())
 }

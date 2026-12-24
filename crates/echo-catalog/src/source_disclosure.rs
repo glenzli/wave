@@ -29,6 +29,7 @@ pub enum SourceDisclosureOrigin {
     UserDeclared,
     EmbeddedExport,
     RuntimeGenerated,
+    RuntimeProcessed,
     VoxHandoff,
 }
 
@@ -42,6 +43,8 @@ pub struct SourceDisclosureRevision {
     pub generation: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vox_handoff: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_edit: Option<serde_json::Value>,
     pub revision_id: i64,
     pub asset_id: String,
     pub original_content_hash: String,
@@ -106,7 +109,7 @@ fn read_disclosures(
 ) -> Result<BTreeMap<String, SourceDisclosureRevision>, CatalogError> {
     let selection = if id.is_some() { " WHERE a.id=?1" } else { "" };
     let sql = format!(
-        "SELECT d.id,a.id,a.content_hash,d.spans_json,a.imported_at_millis,a.duration_millis,m.entries_json,d.created_at_millis,g.receipt_json,v.value FROM assets a LEFT JOIN asset_source_disclosures d ON d.id=(SELECT latest.id FROM asset_source_disclosures latest WHERE latest.asset_id=a.id ORDER BY latest.id DESC LIMIT 1) LEFT JOIN asset_source_metadata m ON m.asset_id=a.id AND d.id IS NULL AND m.entries_json LIKE '%Echo source disclosure: %' LEFT JOIN generated_audio_receipts g ON g.id=(SELECT latest.id FROM generated_audio_receipts latest WHERE latest.asset_id=a.id ORDER BY latest.id DESC LIMIT 1) LEFT JOIN catalog_meta v ON v.key='wave_vox_dubbing_v1/source/' || a.id{selection}"
+        "SELECT d.id,a.id,a.content_hash,d.spans_json,a.imported_at_millis,a.duration_millis,m.entries_json,d.created_at_millis,g.receipt_json,v.value,e.value FROM assets a LEFT JOIN asset_source_disclosures d ON d.id=(SELECT latest.id FROM asset_source_disclosures latest WHERE latest.asset_id=a.id ORDER BY latest.id DESC LIMIT 1) LEFT JOIN asset_source_metadata m ON m.asset_id=a.id AND d.id IS NULL AND m.entries_json LIKE '%Echo source disclosure: %' LEFT JOIN generated_audio_receipts g ON g.id=(SELECT latest.id FROM generated_audio_receipts latest WHERE latest.asset_id=a.id ORDER BY latest.id DESC LIMIT 1) LEFT JOIN catalog_meta v ON v.key='wave_vox_dubbing_v1/source/' || a.id LEFT JOIN catalog_meta e ON e.key='wave.audio_edit.v1/source/'||a.id{selection}"
     );
     let mut query = tx.prepare(&sql)?;
     let ids: Vec<String> = id.into_iter().map(|value| value.to_string()).collect();
@@ -122,6 +125,7 @@ fn read_disclosures(
             r.get::<_, Option<i64>>(7)?,
             r.get::<_, Option<String>>(8)?,
             r.get::<_, Option<String>>(9)?,
+            r.get::<_, Option<String>>(10)?,
         ))
     })?;
     let mut result = BTreeMap::new();
@@ -137,6 +141,7 @@ fn read_disclosures(
             changed_at,
             generation_json,
             vox_json,
+            edit_json,
         ) = row?;
         let generation = generation_json
             .as_deref()
@@ -148,7 +153,20 @@ fn read_disclosures(
             .map(serde_json::from_str::<serde_json::Value>)
             .transpose()
             .map_err(|e| error(e.to_string()))?;
-        let (spans, origin) = if generation.is_some() || vox_handoff.is_some() {
+        let audio_edit = edit_json
+            .as_deref()
+            .map(serde_json::from_str::<serde_json::Value>)
+            .transpose()
+            .map_err(|e| error(e.to_string()))?;
+        let (spans, origin) = if let Some(receipt) = &audio_edit {
+            (
+                crate::audio_edit_receipt::spans(
+                    receipt,
+                    u64::try_from(duration.unwrap_or(0)).unwrap_or(0),
+                )?,
+                SourceDisclosureOrigin::RuntimeProcessed,
+            )
+        } else if generation.is_some() || vox_handoff.is_some() {
             (
                 vec![SourceDisclosureSpan {
                     kind: echo_domain::SourceDisclosureKind::AiGenerated,
@@ -207,6 +225,7 @@ fn read_disclosures(
                 origin,
                 generation,
                 vox_handoff,
+                audio_edit,
                 revision_id: revision.unwrap_or(0),
                 asset_id,
                 original_content_hash,
@@ -234,7 +253,10 @@ pub fn record_source_disclosure(
         [&id],
         |r| r.get(0),
     )?;
-    if generated || crate::vox_source::has_vox_source(tx, &id)? {
+    if generated
+        || crate::vox_source::has_vox_source(tx, &id)?
+        || crate::audio_edit_receipt::read_receipt(tx, &id)?.is_some()
+    {
         return Err(error("generation provenance cannot be cleared"));
     }
     let (hash, duration): (String, Option<i64>) = tx.query_row(

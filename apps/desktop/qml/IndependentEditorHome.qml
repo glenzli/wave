@@ -9,25 +9,27 @@ Item {
     property bool generationAvailable: true
     readonly property var projects: controller.recentProjects || []
     signal openAudioRequested()
+    signal recordRequested()
     signal openProjectRequested()
     signal generationRequested(var anchor)
 
     ColumnLayout {
         id: content
         anchors.centerIn: parent
-        width: Math.min(820, home.width - 80)
-        height: Math.min(590, home.height - 64)
+        width: Math.min(780, home.width - 64)
+        height: Math.min(500, home.height - 56)
         spacing: 0
-        Text { text: qsTr("Sound editing"); color: Theme.textPrimary; font.pixelSize: 28; font.weight: Font.DemiBold }
+        Text { text: qsTr("Sound editing"); color: Theme.textPrimary; font.pixelSize: 24; font.weight: Font.DemiBold }
         Text { Layout.topMargin: 8; text: qsTr("Drop audio here, or pick up where you left off."); color: Theme.textMuted; font.pixelSize: Theme.fontBody }
         RowLayout {
             id: actions
             objectName: "editorStartActions"
-            Layout.fillWidth: true; Layout.topMargin: 26; Layout.bottomMargin: 34
-            spacing: 12
+            Layout.fillWidth: true; Layout.topMargin: 20; Layout.bottomMargin: 24
+            spacing: Theme.spaceSm
             Repeater {
                 model: [
                     {key: "audio", title: qsTr("Open audio…"), detail: qsTr("Edit, repair or arrange"), icon: "waveform"},
+                    {key: "record", title: qsTr("Record audio…"), detail: qsTr("Capture a new source"), icon: "mic"},
                     {key: "project", title: qsTr("Open project…"), detail: qsTr("Continue a Wave or Echo project"), icon: "folder"},
                     {key: "generation", title: qsTr("Generate a sound…"), detail: qsTr("Sound effects, backgrounds or narration"), icon: "sparkles"}
                 ]
@@ -36,12 +38,13 @@ Item {
                     required property var modelData
                     objectName: "editorStart-" + modelData.key
                     Layout.fillWidth: true; Layout.preferredWidth: 1
-                    implicitHeight: 82
+                    implicitHeight: 64
                     enabled: modelData.key !== "generation" || home.generationAvailable
                     Accessible.name: modelData.title
                     Accessible.role: Accessible.Button
                     onClicked: {
                         if (modelData.key === "audio") home.openAudioRequested();
+                        else if (modelData.key === "record") home.recordRequested();
                         else if (modelData.key === "project") home.openProjectRequested();
                         else home.generationRequested(action);
                     }
@@ -51,10 +54,10 @@ Item {
                         border.color: action.activeFocus ? Theme.focusRing : action.hovered ? Theme.borderStrong : Theme.border
                     }
                     contentItem: RowLayout {
-                        anchors.fill: parent; anchors.margins: 16; spacing: 14
-                        EchoIcon { source: "qrc:/EchoDesktop/icons/" + action.modelData.icon + ".svg"; size: 22; color: action.enabled ? Theme.accent : Theme.textDisabled }
+                        anchors.fill: parent; anchors.margins: Theme.spaceMd; spacing: Theme.spaceSm
+                        EchoIcon { source: "qrc:/EchoDesktop/icons/" + action.modelData.icon + ".svg"; size: 18; color: action.enabled ? Theme.textSecondary : Theme.textDisabled }
                         ColumnLayout {
-                            Layout.fillWidth: true; spacing: 6
+                            Layout.fillWidth: true; spacing: Theme.spaceXs
                             Text { Layout.fillWidth: true; text: action.modelData.title; elide: Text.ElideRight; color: action.enabled ? Theme.textPrimary : Theme.textDisabled; font.pixelSize: 13; font.weight: Font.Medium }
                             Text { Layout.fillWidth: true; text: action.modelData.detail; elide: Text.ElideRight; color: Theme.textMuted; font.pixelSize: Theme.fontMeta }
                         }
@@ -83,7 +86,7 @@ Item {
                 readonly property bool recovery: modelData.kind === "recovery"
                 readonly property string dateText: Qt.formatDateTime(new Date(Number(modelData.modifiedMillis)), "yyyy/MM/dd hh:mm")
                 objectName: "editorRecentProject-" + index
-                width: recentList.width; height: 66
+                width: recentList.width; height: 54
                 Accessible.name: modelData.title + " · " + (recovery ? qsTr("Recoverable edit") : qsTr("Saved project")) + " · " + dateText
                 Accessible.role: Accessible.Button
                 onClicked: home.controller.openRecentProject(modelData.path, recovery)

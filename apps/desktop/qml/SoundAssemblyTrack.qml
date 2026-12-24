@@ -51,6 +51,7 @@ Rectangle {
     signal trackValueRequested(int trackIndex, string key, var value)
     signal trackPreviewRequested(int trackIndex, string key, var value)
     signal trackMixResetRequested(int trackIndex)
+    signal trackMixerRequested(int trackIndex)
     signal trackDeleteRequested(int trackIndex)
     signal clipSelected(int trackIndex, string clipId, int modifiers, bool preserve)
     signal clipPatchRequested(string clipId, var patch, string kind)
@@ -74,6 +75,10 @@ Rectangle {
         return source === null ? [] : Editing.sourceSpans(source, Number(assetFor(clip).durationMillis || 0));
     }
 
+    function timeAtLaneX(x: real): real {
+        return Math.max(0, (x - Theme.timelineEndPadding) * 1000 / pixelsPerSecond);
+    }
+
     Item {
         id: lane
         x: trackRow.headerWidth
@@ -81,14 +86,14 @@ Rectangle {
         height: parent.height
         clip: true
         TapHandler {
-            onTapped: eventPoint => trackRow.seekRequested(Math.max(0, eventPoint.position.x * 1000 / trackRow.pixelsPerSecond))
+            onTapped: eventPoint => trackRow.seekRequested(trackRow.timeAtLaneX(eventPoint.position.x))
         }
         DropArea {
             anchors.fill: parent
             keys: ["echo-sound"]
             onDropped: drop => {
                 if (drop.source && drop.source.asset) {
-                    trackRow.sourceDropped(drop.source.asset, trackRow.trackIndex, Math.max(0, drop.x * 1000 / trackRow.pixelsPerSecond));
+                    trackRow.sourceDropped(drop.source.asset, trackRow.trackIndex, trackRow.timeAtLaneX(drop.x));
                     drop.acceptProposedAction();
                 }
             }
@@ -109,6 +114,7 @@ Rectangle {
                 originalDuration: Number(trackRow.assetFor(modelData).durationMillis || sourceDuration)
                 waveformLevels: trackRow.waveforms[modelData.assetId] || []
                 pixelsPerSecond: trackRow.pixelsPerSecond
+                timelineInset: Theme.timelineEndPadding
                 selected: trackRow.selectedClipIds.includes(modelData.id)
                 groupMoveOffset: selected && trackRow.groupMoveId && trackRow.groupMoveId !== modelData.id ? trackRow.groupMoveDelta : 0
                 onMovePreviewRequested: delta => trackRow.movePreviewRequested(delta === 0 ? "" : modelData.id, delta)
@@ -128,7 +134,7 @@ Rectangle {
             model: trackRow.crossfades
             delegate: Canvas {
                 required property var modelData
-                readonly property real start: modelData.start * trackRow.pixelsPerSecond / 1000
+                readonly property real start: Theme.timelineEndPadding + modelData.start * trackRow.pixelsPerSecond / 1000
                 readonly property real span: modelData.duration * trackRow.pixelsPerSecond / 1000
                 x: Math.max(start, trackRow.horizontalOffset)
                 y: 43
@@ -328,6 +334,10 @@ Rectangle {
         }
         Menu {
             id: trackMenu
+            MenuItem {
+                text: qsTr("Open track mixer")
+                onTriggered: trackRow.trackMixerRequested(trackRow.trackIndex)
+            }
             MenuItem {
                 text: qsTr("Reset track mix")
                 onTriggered: {

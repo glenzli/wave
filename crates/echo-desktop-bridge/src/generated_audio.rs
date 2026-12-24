@@ -24,6 +24,34 @@ pub(crate) fn generate_narration(
     .map_err(|e| e.to_string())
 }
 
+pub(crate) fn generate_subscription_narration(
+    text: &str,
+    voice_id: &str,
+    directory: &str,
+    endpoint: &str,
+) -> Result<Box<GeneratedAudioCandidate>, String> {
+    echo_core::generate_subscription_narration(
+        text,
+        voice_id,
+        Path::new(directory),
+        runtime_config(endpoint),
+    )
+    .map(|candidate| Box::new(GeneratedAudioCandidate(candidate)))
+    .map_err(|error| error.to_string())
+}
+
+pub(crate) fn subscription_voices(endpoint: &str) -> Result<String, String> {
+    echo_core::sound_subscription_voices(runtime_config(endpoint))
+        .map_err(|error| error.to_string())
+}
+
+fn runtime_config(endpoint: &str) -> echo_core::InferRuntimeConfig {
+    echo_core::InferRuntimeConfig {
+        base_url: endpoint.into(),
+        credential_path: echo_core::infer_runtime_credential_path().unwrap_or_default(),
+    }
+}
+
 pub(crate) fn accept(
     catalog: &str,
     candidate: &GeneratedAudioCandidate,

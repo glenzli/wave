@@ -238,7 +238,12 @@ fn dispatch_analysis(
 ) -> Result<(), CoreError> {
     match job.kind {
         JobKind::Transcribe => dispatch_transcription(catalog, config, job),
-        JobKind::DetectAudioEvents => crate::sound_event_workflow::dispatch(catalog, config, job),
+        JobKind::DetectAudioEvents => crate::sound_event_workflow::dispatch(
+            catalog,
+            &config.cache_root,
+            job,
+            &crate::InferRuntimeClient::new(config.infer_runtime.clone()),
+        ),
         JobKind::Align => dispatch_alignment(catalog, config, job),
         JobKind::Contextual => dispatch_contextual(catalog, config, job),
         JobKind::EmbedText => semantic_search::dispatch_document(catalog, config, job),

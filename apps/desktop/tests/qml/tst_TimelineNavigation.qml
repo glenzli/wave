@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Layouts
 import QtTest
 import EchoDesktop
 TestCase {
@@ -17,7 +18,52 @@ TestCase {
         playbackPositionMillis: 3000; isPlaying: false
         onPlayPauseRequested: ++test.plays
     }
-    function init() { draft.resetFromAsset();timeline.clearTimeSelection();plays=0;timeline.forceActiveFocus(); }
+    SignalSpy { id: fadeEdits; target: timeline; signalName: "fadeRequested" }
+    RowLayout { id: testTransport; y: 350; width: parent.width; height: Theme.transportHeight }
+    function init() { draft.resetFromAsset();timeline.clearTimeSelection();fadeEdits.clear();plays=0;timeline.forceActiveFocus(); }
+    function test_endpoint_gutters_keep_fade_handles_reachable() {
+        timeline.fitAll();
+        const surface = findChild(timeline, "sourceEditTrackSurface");
+        const left = timeline.timeToX(0);
+        const right = timeline.timeToX(timeline.sourceDurationMillis);
+        compare(left, Theme.timelineEndPadding);
+        compare(surface.width - right, Theme.timelineEndPadding);
+        compare(timeline.xToTime(left), 0);
+        compare(timeline.xToTime(right), timeline.sourceDurationMillis);
+
+        const y = Math.round(timeline.gainToY(0));
+        mousePress(surface, left - 10, y, Qt.LeftButton);
+        mouseMove(surface, left + 20, y, 30);
+        mouseRelease(surface, left + 20, y, Qt.LeftButton);
+        verify(fadeEdits.count > 0);
+        verify(fadeEdits.signalArguments[fadeEdits.count - 1][0] > 0);
+
+        fadeEdits.clear();
+        mousePress(surface, right + 10, y, Qt.LeftButton);
+        mouseMove(surface, right - 20, y, 30);
+        mouseRelease(surface, right - 20, y, Qt.LeftButton);
+        verify(fadeEdits.count > 0);
+        verify(fadeEdits.signalArguments[fadeEdits.count - 1][1] > 0);
+    }
+    function test_zoom_preserves_the_time_under_the_cursor() {
+        timeline.fitAll();
+        const time = timeline.sourceDurationMillis / 3;
+        const x = timeline.timeToX(time);
+        timeline.setZoomAround(x, 3, true);
+        compare(timeline.xToTime(x), time);
+        compare(timeline.xToTime(1), Math.round(timeline.viewStartMillis));
+        timeline.fitAll();
+    }
+    function test_timeline_tools_can_follow_the_transport() {
+        const tools = findChild(timeline, "waveTimelineTools");
+        timeline.toolsHost = testTransport;
+        tryCompare(tools, "parent", testTransport);
+        mouseClick(findChild(testTransport, "exactTimeRangeButton"));
+        tryCompare(timeline.exactTimeDialog, "visible", true);
+        timeline.exactTimeDialog.close();
+        timeline.toolsHost = null;
+        tryVerify(() => tools.parent !== testTransport);
+    }
     function test_trim_clamps_selection_and_clears_empty_loop() {
         timeline.selectionStartMillis=1000;timeline.selectionEndMillis=10000;timeline.hasTimeSelection=true;timeline.loopSelection=true;
         draft.setTrimRange(5000,8000);

@@ -2,7 +2,6 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
-import QtMultimedia
 Popup {
     id: dialog
     required property var controller
@@ -14,6 +13,8 @@ Popup {
     property var heardCandidates: ({})
     readonly property string selectedCandidateId: dialog.controller.selectedCandidateId
     property string playbackError: ""
+    property string previewPath:""
+    property bool previewOwned:false
     property var soundDrafts: ({})
     property string draftModelChoice: ""
     readonly property bool durationValid: !soundMaterial || duration.contentItem.acceptableInput
@@ -23,7 +24,22 @@ Popup {
         {choice:"stable_audio_3_small_music",title:qsTr("Short background music")}
     ]
     readonly property string modelChoice: soundModels[Math.max(0,modelPicker.currentIndex)].choice
-    readonly property bool musicMode: soundMaterial && modelChoice==="stable_audio_3_small_music"
+    readonly property bool musicMode: soundMaterial && (modelChoice === "stable_audio_3_small_music" || modelChoice === "openai_sound_subscription_music")
+    property bool subscriptionSelected: false
+    property string selectedVoiceId: ""
+    property string voiceSearch: ""
+    readonly property bool voiceNeeded: !soundMaterial && subscriptionSelected
+    readonly property var voiceProfiles: voiceNeeded ? (controller.subscriptionVoices || []).filter(voice => voice.description.toLowerCase().includes(voiceSearch.toLowerCase())) : []
+    readonly property string generationModel: soundMaterial && subscriptionSelected ? (musicMode ? "openai_sound_subscription_music" : "openai_sound_subscription") : modelChoice
+    function selectSubscription(selected) {
+        subscriptionSelected = selected;
+        if (voiceNeeded)
+            controller.loadSubscriptionVoices(inferencePrefs.runtimeEndpoint);
+    }
+    function chooseSubscriptionVoice(voiceId) {
+        if ((controller.subscriptionVoices || []).some(voice => voice.voice_id === voiceId))
+            selectedVoiceId = voiceId;
+    }
     // QML string iteration counts UTF-16 units; the backend counts Unicode scalars.
     readonly property int characterCount: input.text.trim().replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]/g,"_").length
     readonly property bool privateProject: backend.independentEditing
@@ -58,51 +74,95 @@ Popup {
         const seconds=Math.max(0,Math.floor(millis/1000));
         return Math.floor(seconds/60)+":"+(seconds%60).toString().padStart(2,"0");
     }
-    function present(choice) {
+    function present(choice, proposalText, proposalSeconds) {
         if (busy) return;
         dialog.controller.discard(); heardCandidates=({}); reviewed=false; playbackError="";
+        subscriptionSelected=false; selectedVoiceId=""; voiceSearch="";
         if (soundMaterial) modelPicker.currentIndex=choice==="stable_audio_3_small_music" ? 1 : 0;
+        if (typeof proposalText === "string") {
+            if(soundMaterial && draftModelChoice!==modelChoice) switchDraft(modelChoice);
+            input.text=proposalText;
+            if(soundMaterial && Number.isInteger(proposalSeconds)) {
+                duration.value=proposalSeconds; duration.contentItem.text=duration.displayText;
+            }
+            ambience.checked=false;
+        }
         targetAssembly=assemblyId; collect.checked=false;
         open(); input.forceActiveFocus();
     }
     function modelName() {
         if (!receipt) return "";
         const job=receipt.runtime.job;
+        if (job.deployment === "openai_sound_subscription") return qsTr("OpenAI Sound · subscription");
         if (job.model_profile==="stable_audio_3_sm_sfx") return "Stable Audio 3 · Small-SFX";
         if (job.model_profile==="stable_audio_3_sm_music") return "Stable Audio 3 · Small-Music";
         if (job.model_profile==="stable_audio_open_small") return "Stable Audio Open Small";
         const hub=/models--[^/]+--([^/]+)/.exec(job.physical_model || "");
         return hub ? hub[1] : (job.model_profile || job.physical_model || "").split("/").pop();
     }
-    function stopPreview() { preview.stop(); preview.source=""; }
+    function stopPreview() {
+        if (previewOwned) candidatePlayer.stop();
+        previewOwned=false;previewPath="";
+    }
+    function generatePreview() {
+        if (controller.running) { controller.stop(); return; }
+        if (busy || !characterCount || characterCount>500 || controller.candidates.length>=3) return;
+        if(soundMaterial && !commitDuration()) return;
+        stopPreview(); playbackError="";
+        if (soundMaterial)
+            controller.requestSoundMaterial(input.text, duration.value, !musicMode && ambience.checked, inferencePrefs.runtimeEndpoint, generationModel);
+        else if (voiceNeeded)
+            controller.requestSubscriptionNarration(input.text, selectedVoiceId, inferencePrefs.runtimeEndpoint);
+        else
+            controller.request(input.text, inferencePrefs.runtimeEndpoint);
+    }
+    function auditionPreview() {
+        if(busy || !receipt) return;
+        if(previewOwned && candidatePlayer.active) { candidatePlayer.togglePause(); return; }
+        if(player.playing) player.togglePause();
+        materialPlayer.stop();
+        previewPath=controller.audioPath;
+        if(!previewPath) return;
+        playbackError="";previewOwned=true;candidatePlayer.play(previewPath);
+    }
+    function keepPreview() {
+        if(busy || !receipt || !reviewed || playbackError) return;
+        stopPreview(); controller.accept(targetAssembly,!privateProject&&(!targetAssembly||collect.checked));
+    }
     onSelectedCandidateIdChanged: {
         stopPreview(); reviewed=heardCandidates[selectedCandidateId]===true; playbackError="";
         const id=selectedCandidateId;
         Qt.callLater(() => {
             if (!id || id!==dialog.selectedCandidateId || !dialog.receipt) return;
+            const fromSubscription = dialog.receipt.runtime.job.deployment === "openai_sound_subscription";
+            dialog.selectSubscription(fromSubscription);
             if (dialog.soundMaterial) {
-                modelPicker.currentIndex=dialog.receipt.request.model_choice==="stable_audio_3_small_music" ? 1 : 0;
+                const choice = dialog.receipt.request.model_choice;
+                modelPicker.currentIndex = choice === "stable_audio_3_small_music" || choice === "openai_sound_subscription_music" ? 1 : 0;
                 duration.value=dialog.receipt.request.duration_seconds;
                 duration.contentItem.text=duration.displayText;
                 ambience.checked=dialog.receipt.material_category==="ambience";
+            } else {
+                dialog.selectedVoiceId = dialog.receipt.request.voice_id || "";
+                dialog.voiceSearch = "";
             }
             input.text=dialog.receipt.input_text || "";
         });
     }
     onClosed: { stopPreview(); dialog.controller.discard(); }
-    MediaPlayer {
-        id: preview; objectName: dialog.controlPrefix+"Player"
-        audioOutput: AudioOutput { volume: 0.75 }
-        onErrorOccurred: dialog.playbackError=qsTr("This candidate could not be played. Generate it again.")
+    Connections {
+        target:candidatePlayer
+        function onStateChanged(){
+            if(dialog.previewOwned&&candidatePlayer.errorText)
+                dialog.playbackError=qsTr("This candidate could not be played. Generate it again.");
+        }
     }
     Timer {
-        interval: 150; repeat: true; running: preview.playbackState===MediaPlayer.PlayingState && !dialog.reviewed
+        interval: 100; repeat: true; running: dialog.previewOwned && candidatePlayer.playing && !dialog.reviewed
         onTriggered: {
-            // Seeking or loading alone must never count as listening.
-            if (preview.position<=0 || !dialog.selectedCandidateId || preview.source.toString()!==dialog.controller.audioUrl.toString()) return;
+            if(candidatePlayer.position<=0||!dialog.selectedCandidateId||dialog.previewPath!==dialog.controller.audioPath)return;
             const heard=Object.assign({},dialog.heardCandidates);
-            heard[dialog.selectedCandidateId]=true;
-            dialog.heardCandidates=heard; dialog.reviewed=true;
+            heard[dialog.selectedCandidateId]=true; dialog.heardCandidates=heard; dialog.reviewed=true;
         }
     }
     Connections {
@@ -127,6 +187,65 @@ Popup {
             ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
             ColumnLayout {
                 width: body.availableWidth; spacing: 12
+                EchoComboBox {
+                    id: generationProvider
+                    objectName: dialog.controlPrefix + "Provider"
+                    Layout.fillWidth: true
+                    textRole: "title"
+                    model: [
+                        { title: dialog.soundMaterial ? qsTr("Stable Audio 3 · local") : qsTr("Qwen3 TTS · local") },
+                        { title: qsTr("OpenAI Sound · subscription") }
+                    ]
+                    selectionIndex: dialog.subscriptionSelected ? 1 : 0
+                    Accessible.name: qsTr("Generation model")
+                    enabled: !dialog.busy
+                    onActivated: dialog.selectSubscription(currentIndex === 1)
+                }
+                Text {
+                    Layout.fillWidth: true
+                    visible: dialog.subscriptionSelected
+                    text: qsTr("OpenAI receives the requested text and uses your Codex subscription allowance.")
+                    color: Theme.textSecondary
+                    font.pixelSize: Theme.fontMeta
+                    wrapMode: Text.WordWrap
+                }
+                RowLayout {
+                    visible: dialog.voiceNeeded
+                    Layout.fillWidth: true
+                    EchoTextField {
+                        Layout.fillWidth: true
+                        placeholderText: qsTr("Search synthetic voices")
+                        text: dialog.voiceSearch
+                        enabled: !dialog.busy
+                        onTextEdited: dialog.voiceSearch = text
+                    }
+                    EchoIconButton {
+                        source: "qrc:/EchoDesktop/icons/refresh.svg"
+                        toolTipText: qsTr("Load OpenAI voices")
+                        enabled: dialog.voiceNeeded && !dialog.controller.loadingSubscriptionVoices && !dialog.busy
+                        onClicked: dialog.controller.loadSubscriptionVoices(inferencePrefs.runtimeEndpoint)
+                    }
+                }
+                EchoComboBox {
+                    id: voicePicker
+                    objectName: "narrationSubscriptionVoice"
+                    visible: dialog.voiceNeeded && dialog.voiceProfiles.length > 0
+                    Layout.fillWidth: true
+                    textRole: "description"
+                    model: [{voice_id: "", description: qsTr("Select a synthetic voice")}].concat(dialog.voiceProfiles)
+                    selectionIndex: Math.max(0, model.findIndex(voice => voice.voice_id === dialog.selectedVoiceId))
+                    enabled: !dialog.busy
+                    Accessible.name: qsTr("Select a synthetic voice")
+                    onActivated: if (currentIndex > 0) dialog.chooseSubscriptionVoice(model[currentIndex].voice_id)
+                }
+                Text {
+                    visible: dialog.voiceNeeded && (dialog.controller.loadingSubscriptionVoices || dialog.controller.subscriptionVoicesError)
+                    Layout.fillWidth: true
+                    text: dialog.controller.loadingSubscriptionVoices ? qsTr("Loading OpenAI voices…") : qsTr("OpenAI voice catalog unavailable")
+                    color: Theme.textSecondary
+                    font.pixelSize: Theme.fontMeta
+                    wrapMode: Text.WordWrap
+                }
                 EchoComboBox {
                     id:modelPicker; objectName:"soundMaterialModel"; visible:dialog.soundMaterial; Layout.fillWidth:true
                     textRole:"title"; model:dialog.soundModels; enabled:!dialog.busy
@@ -173,10 +292,10 @@ Popup {
                 RowLayout {
                     Layout.fillWidth: true
                     Text { Layout.fillWidth: true; text: qsTr("%1 / 500 characters").arg(dialog.characterCount); color: dialog.characterCount>500 ? Theme.warningText : Theme.textMuted; font.pixelSize: Theme.fontMeta }
-                    Text { text: dialog.soundMaterial ? qsTr("Local models · Chinese / English") : qsTr("Local model · Mandarin voice"); color: Theme.textMuted; font.pixelSize: Theme.fontMeta }
+                    Text { text: dialog.subscriptionSelected ? qsTr("OpenAI Sound · subscription") : dialog.soundMaterial ? qsTr("Local models · Chinese / English") : qsTr("Local model · Mandarin voice"); color: Theme.textMuted; font.pixelSize: Theme.fontMeta }
                 }
                 Text {
-                    Layout.fillWidth: true; visible: !!dialog.receipt && (input.text.trim()!==dialog.receipt.input_text || (dialog.soundMaterial && (dialog.modelChoice!==(dialog.receipt.request.model_choice || "stable_audio_3_small_sfx") || duration.value!==dialog.receipt.request.duration_seconds || (!dialog.musicMode && ambience.checked!==(dialog.receipt.material_category==="ambience")))))
+                    Layout.fillWidth: true; visible: !!dialog.receipt && (input.text.trim()!==dialog.receipt.input_text || (dialog.soundMaterial && (dialog.generationModel!==(dialog.receipt.request.model_choice || "stable_audio_3_small_sfx") || duration.value!==dialog.receipt.request.duration_seconds || (!dialog.musicMode && ambience.checked!==(dialog.receipt.material_category==="ambience")))))
                     text: dialog.soundMaterial ? qsTr("Changes apply to the next candidate. Keeping uses the selected audio and its settings.") : qsTr("Text changes apply to the next candidate. Keeping uses the selected audio.")
                     wrapMode: Text.WordWrap; color: Theme.textSecondary; font.pixelSize: Theme.fontMeta
                 }
@@ -209,7 +328,8 @@ Popup {
                                     required property var modelData
                                     required property int index
                                     objectName: dialog.controlPrefix+"Candidate"+index
-                                    Layout.fillWidth: true; ghost: true
+                                    compact: true
+                                    ghost: true
                                     selected: modelData.id===dialog.selectedCandidateId
                                     text: dialog.heardCandidates[modelData.id] ? qsTr("Candidate %1 · Heard").arg(index+1) : qsTr("Candidate %1").arg(index+1)
                                     enabled: !dialog.busy
@@ -217,30 +337,37 @@ Popup {
                                     ToolTip.visible: hovered; ToolTip.text: modelData.text; ToolTip.delay: 500
                                 }
                             }
+                            Item { Layout.fillWidth: true }
                             Text { text: qsTr("%1 / 3").arg(dialog.controller.candidates.length); color: Theme.textMuted; font.pixelSize: Theme.fontMeta }
                         }
                         RowLayout {
                             visible: !!dialog.receipt; Layout.fillWidth: true
                             EchoIconButton {
                                 objectName: dialog.controlPrefix+"Preview"
-                                source: preview.playbackState===MediaPlayer.PlayingState ? "qrc:/EchoDesktop/icons/pause.svg" : "qrc:/EchoDesktop/icons/play.svg"
-                                toolTipText: preview.playbackState===MediaPlayer.PlayingState ? qsTr("Pause preview") : qsTr("Play preview"); enabled: !dialog.busy
-                                onClicked: {
-                                    if (preview.playbackState===MediaPlayer.PlayingState) { preview.pause(); return; }
-                                    if (player.playing) player.togglePause(); materialPlayer.stop();
-                                    if (preview.source.toString()!==dialog.controller.audioUrl.toString()) preview.source=dialog.controller.audioUrl;
-                                    dialog.playbackError=""; preview.play();
-                                }
+                                source: dialog.previewOwned&&candidatePlayer.playing ? "qrc:/EchoDesktop/icons/pause.svg" : "qrc:/EchoDesktop/icons/play.svg"
+                                toolTipText: dialog.previewOwned&&candidatePlayer.playing ? qsTr("Pause preview") : qsTr("Play preview"); enabled: !dialog.busy
+                                onClicked: dialog.auditionPreview()
                             }
                             EchoParameterSlider {
                                 objectName: dialog.controlPrefix+"Progress"; Layout.fillWidth: true
-                                from: 0; to: Math.max(1,preview.duration); value: preview.position
+                                from: 0; to: Math.max(1,dialog.previewOwned?candidatePlayer.duration:0); value: dialog.previewOwned?candidatePlayer.position:0
                                 maximumTrackWidth: 600; valueWidth: 86; fillFromMinimum: true
-                                valueText: dialog.timeLabel(preview.position)+" / "+dialog.timeLabel(dialog.receipt ? dialog.receipt.duration_millis : 0)
-                                accessibleName: qsTr("Preview position"); enabled: !dialog.busy && preview.seekable
-                                onEdited: value => preview.setPosition(value)
+                                valueText: dialog.timeLabel(dialog.previewOwned?candidatePlayer.position:0)+" / "+dialog.timeLabel(dialog.receipt ? dialog.receipt.duration_millis : 0)
+                                accessibleName: qsTr("Preview position"); enabled: !dialog.busy && dialog.previewOwned && candidatePlayer.active
+                                onEdited: value => candidatePlayer.seek(Math.round(value))
                             }
-                            EchoButton { objectName: dialog.controlPrefix+"Remove"; text: qsTr("Remove candidate"); ghost: true; enabled: !dialog.busy; onClicked: { dialog.stopPreview(); dialog.controller.removeSelected(); input.forceActiveFocus(); } }
+                            EchoIconButton {
+                                objectName: dialog.controlPrefix + "Remove"
+                                source: "qrc:/EchoDesktop/icons/clear-selection.svg"
+                                toolTipText: qsTr("Remove candidate")
+                                focusPolicy: Qt.TabFocus
+                                enabled: !dialog.busy
+                                onClicked: {
+                                    dialog.stopPreview();
+                                    dialog.controller.removeSelected();
+                                    input.forceActiveFocus();
+                                }
+                            }
                         }
                         Text {
                             Layout.fillWidth: true; visible: !!dialog.receipt
@@ -277,22 +404,22 @@ Popup {
                 text: dialog.hasCandidates || dialog.controller.running ? qsTr("Discard and close") : qsTr("Close")
                 ghost: true; enabled: !dialog.controller.accepting; onClicked: dialog.close()
                 ToolTip.visible: hovered && dialog.controller.running; ToolTip.delay: 500
-                ToolTip.text: qsTr("The current local task may finish, but its result will be discarded.")
+                ToolTip.text: qsTr("The current generation may finish. Its result will be discarded.")
             }
             Item { Layout.fillWidth: true }
             EchoButton {
                 objectName: dialog.controlPrefix+"Generate"
                 Layout.minimumWidth: 150
                 text: dialog.controller.running ? qsTr("Stop") : dialog.controller.candidates.length ? qsTr("Generate another") : qsTr("Generate preview")
-                enabled: dialog.controller.running ? !dialog.controller.stopping : !dialog.busy && dialog.durationValid && dialog.characterCount>0 && dialog.characterCount<=500 && dialog.controller.candidates.length<3
+                enabled: dialog.controller.running ? !dialog.controller.stopping : !dialog.busy && dialog.durationValid && (!dialog.voiceNeeded || !!dialog.selectedVoiceId && !dialog.controller.loadingSubscriptionVoices) && dialog.characterCount>0 && dialog.characterCount<=500 && dialog.controller.candidates.length<3
                 ghost: !!dialog.receipt
-                onClicked: { if (dialog.controller.running) { dialog.controller.stop(); return; } if (dialog.soundMaterial && !dialog.commitDuration()) return; dialog.stopPreview(); dialog.playbackError=""; if (dialog.soundMaterial) dialog.controller.requestSoundMaterial(input.text,duration.value,!dialog.musicMode && ambience.checked,inferencePrefs.runtimeEndpoint,dialog.modelChoice); else dialog.controller.request(input.text,inferencePrefs.runtimeEndpoint); }
+                onClicked: dialog.generatePreview()
             }
             EchoButton {
                 objectName: dialog.controlPrefix+"Accept"
                 visible: !!dialog.receipt; text: dialog.privateProject || dialog.targetAssembly ? qsTr("Keep in project") : qsTr("Keep in Materials")
                 enabled: !dialog.busy && dialog.reviewed && !dialog.playbackError
-                onClicked: { dialog.stopPreview(); dialog.controller.accept(dialog.targetAssembly,!dialog.privateProject && (!dialog.targetAssembly || collect.checked)); }
+                onClicked: dialog.keepPreview()
             }
         }
     }

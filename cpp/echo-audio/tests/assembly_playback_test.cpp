@@ -122,6 +122,53 @@ void parity(const AssemblyMixPlan& plan) {
             );
     assert(stream.position_millis() == stream.duration_millis());
 }
+void bus_routing(const AssemblyClipSource& input) {
+    AssemblyMixPlan plan;
+    plan.limiter_enabled = false;
+    plan.tracks = {
+        AssemblyTrackMix{
+            .gain_centibels = -600,
+            .clips = {input},
+            .sends = {{0, -600}},
+        },
+        AssemblyTrackMix{
+            .gain_centibels = -1200,
+            .clips = {input},
+            .output_bus_index = 0,
+        }
+    };
+    plan.buses = {AssemblyBusMix{.gain_centibels = -600}};
+    const float half = std::pow(10.0F, -6.0F / 20.0F);
+    const float direct = 0.3F * half;
+    const float expected = direct + 0.3F * (half * half + half * half) * half;
+    AssemblyMixer mixer(plan);
+    assert(std::abs(mixer.next()[0] - expected) < 0.001F);
+    auto controls = assembly_mix_controls(plan);
+    controls.tracks[0].send_gain_centibels[0] = -1200;
+    const float lower_send = direct + 0.3F * (half * half * half + half * half) * half;
+    assert(mixer.update_mix(controls));
+    assert(std::abs(mixer.next().back() - lower_send) < 0.001F);
+    controls.buses[0].muted = true;
+    assert(mixer.update_mix(controls));
+    assert(std::abs(mixer.next().back() - direct) < 0.001F);
+    controls.bus_count = 0;
+    assert(!mixer.update_mix(controls));
+    parity(plan);
+
+    // A high-pass rejects the DC fixture even after input from both routes.
+    CompressorAdjustment compressor{.enabled = true, .threshold_centibels = -3000};
+    plan.tracks[1].inserts = {{true, compressor}};
+    plan.buses[0].inserts = {{true, AssemblyHighPass{120}}};
+    AssemblyMixer filtered(plan);
+    assert(std::abs(filtered.next().back() - direct) < 0.001F);
+    filtered.seek(300);
+    assert(std::abs(filtered.next().front() - direct) < 0.001F);
+    parity(plan);
+
+    plan.buses[0].inserts = {{true, ReverbAdjustment{.enabled = true, .mix_percent = 100}}};
+    parity(plan);
+}
+
 void live_mixing(const AssemblyClipSource& clip, const std::filesystem::path& root) {
     AssemblyMixPlan plan;
     plan.limiter_enabled = false;
@@ -270,6 +317,7 @@ int main() {
     }
     AssemblyClipSource clip{.path = source.string(), .source_end_millis = 1000};
     live_mixing(clip, root);
+    bus_routing(clip);
     repeated_boundary_recovery(clip);
     AssemblyMixPlan plan;
     plan.tracks = {
@@ -430,10 +478,10 @@ int main() {
     dense.limiter_enabled = false;
     clip.gain_centibels = -2400;
     dense.tracks.assign(
-        8,
+        kMaximumAssemblyTracks,
         AssemblyTrackMix{
             .gain_centibels = -2400,
-            .clips = std::vector<AssemblyClipSource>(32, clip)
+            .clips = std::vector<AssemblyClipSource>(256 / kMaximumAssemblyTracks, clip)
         }
     );
     started = Clock::now();
@@ -455,6 +503,7 @@ int main() {
     assert(Clock::now() - started < 500ms);
     std::filesystem::remove_all(root);
     std::cout << "Offline/stream parity, 4-hour bounded playback (first buffer " << firstReady
-              << " ms), 256 overlapping clips (first buffer " << denseReady
+              << " ms), " << kMaximumAssemblyTracks
+              << " tracks / 256 overlapping clips (first buffer " << denseReady
               << " ms), seek, pause, stop and decode failure passed\n";
 }

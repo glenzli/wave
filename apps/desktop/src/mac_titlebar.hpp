@@ -4,6 +4,7 @@
 
 #pragma once
 
-#include <QWindow>
+class QQuickItem;
+class QQuickWindow;
 
-void installMacTitleBarAlignment(QWindow* window, int title_bar_height);
+void installMacTitleBarAlignment(QQuickWindow* window, QQuickItem* toolbar);

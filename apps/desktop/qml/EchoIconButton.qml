@@ -13,7 +13,7 @@ Button {
     property bool selected: checkable && checked
     property color selectedSurfaceColor: Theme.accentSurfaceQuiet
     property color selectedIconColor: Theme.accentSelectionText
-    property int iconSize: 18
+    property int iconSize: 16
     property int buttonSize: Theme.compactControlHeight
     property int cornerRadius: Theme.compactControlRadius
 
@@ -21,6 +21,12 @@ Button {
     implicitHeight: buttonSize
     padding: 0
     focusPolicy: Qt.NoFocus
+    display: AbstractButton.IconOnly
+    icon.source: control.source
+    icon.width: control.iconSize
+    icon.height: control.iconSize
+    icon.color: !control.enabled ? Theme.textDisabled
+        : control.selected ? control.selectedIconColor : Theme.textSecondary
 
     ToolTip.visible: hovered && toolTipText.length > 0
     ToolTip.text: toolTipText
@@ -41,16 +47,7 @@ Button {
             if (control.hovered) {
                 return control.selected ? Theme.accentSurface : Theme.buttonGhostHover
             }
-            return control.selected ? Theme.accentSurfaceQuiet : Theme.transparent
+            return control.selected ? control.selectedSurfaceColor : Theme.transparent
         }
-    }
-
-    contentItem: EchoIcon {
-        anchors.centerIn: parent
-        size: iconSize
-        source: control.source
-        color: !control.enabled ? Theme.textDisabled
-                                : control.selected ? control.selectedIconColor
-                                                   : Theme.textSecondary
     }
 }

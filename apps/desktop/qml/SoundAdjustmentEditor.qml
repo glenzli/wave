@@ -1,6 +1,4 @@
-//! Borderless adjustment workbench. Global draft history and publication live
-//! in the window toolbar; this owner composes the resizable signal chain and
-//! the selected node's parameter surface.
+//! Inspector for source adjustments and the insert-effect chain.
 
 pragma ComponentBehavior: Bound
 
@@ -19,7 +17,7 @@ Item {
     property int selectionStartMillis: 0
     property int selectionEndMillis: 0
 
-    implicitHeight: 340
+    implicitWidth: Theme.editorInspectorWidth
 
     function analyzeOutput(): void {
         effectsRack.runAnalysis();
@@ -28,10 +26,6 @@ Item {
     AdvancedEffectsRack {
         id: effectsRack
         anchors.fill: parent
-        anchors.leftMargin: 10
-        anchors.rightMargin: 10
-        anchors.topMargin: 8
-        anchors.bottomMargin: 8
         draft: inspector.draft
         meterSource: inspector.meterSource
         analyzer: inspector.analyzer

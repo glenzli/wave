@@ -1,11 +1,10 @@
-//! Unified adjustment console with a resizable signal-flow navigator and a
-//! focused parameter surface. The draft owns order, bypass, history, and
-//! persistence; this owner controls only selection and presentation.
+//! Docked clip controls and signal chain, with room for detailed effect editors.
 
 pragma ComponentBehavior: Bound
 
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Layouts
 import EchoDesktop
 
 Item {
@@ -22,13 +21,22 @@ Item {
 
     property string selectedNodeId: "clip"
     readonly property int currentKind: effectKind(selectedNodeId)
-    readonly property int preferredParameterWidth: selectedNodeId === "clip" ? Theme.editorSectionColumnWidth * 2 + Theme.editorPanelGap * 3 : currentKind === 0 ? Theme.editorControlTrackWidth * 3 - Theme.editorPanelGap * 2 : currentKind === 1 ? 800 : currentKind === 2 ? 740 : currentKind === 3 ? Theme.editorSectionColumnWidth * 2 + Theme.editorPanelGap * 4 : currentKind === 4 ? Theme.editorSectionColumnWidth * 2 + Theme.editorPanelGap * 2 : currentKind >= 8 ? 780 : Theme.editorControlTrackWidth * 2 + Theme.editorPanelGap * 2
+    readonly property int preferredParameterWidth: currentKind === 0 ? Theme.editorControlTrackWidth * 3 - Theme.editorPanelGap * 2 : currentKind === 1 ? 800 : currentKind === 2 ? 740 : currentKind === 3 ? Theme.editorSectionColumnWidth * 2 + Theme.editorPanelGap * 4 : currentKind === 4 ? Theme.editorSectionColumnWidth * 2 + Theme.editorPanelGap * 2 : currentKind >= 8 ? 780 : Theme.editorControlTrackWidth * 2 + Theme.editorPanelGap * 2
     readonly property int preferredParameterHeight: currentKind >= 8 ? 342 : currentKind === 1 ? 320 : currentKind === 4 ? 340 : 310
 
     implicitHeight: 320
 
     function runAnalysis(): void {
+        selectedNodeId = "master";
+        inspectorTabs.currentIndex = 1;
         masterPanel.runAnalysis();
+    }
+
+    onVisibleChanged: {
+        if (!visible) {
+            effectDetails.close();
+            catalogPopup.close();
+        }
     }
 
     function nodeTitle(kind: int): string {
@@ -363,11 +371,13 @@ Item {
     }
 
     function ensureCurrentNode(): void {
-        if (selectedNodeId === "clip")
+        if (selectedNodeId === "clip" || selectedNodeId === "master")
             return;
         const kind = effectKind(selectedNodeId);
-        if (kind < 0 || draft.effectChain.indexOf(kind) < 0)
+        if (kind < 0 || draft.effectChain.indexOf(kind) < 0) {
+            effectDetails.close();
             selectedNodeId = "clip";
+        }
     }
 
     readonly property var chainModel: buildChainModel(draft.effectChain)
@@ -395,7 +405,9 @@ Item {
 
         function presentFrom(item: var): void {
             const point = item.mapToItem(Overlay.overlay, 0, 0);
-            x = Math.max(12, Math.min(parent.width - width - 12, point.x + item.width + 8));
+            const beside = point.x + item.width + 8;
+            const target = beside + width <= parent.width - 12 ? beside : point.x - width - 8;
+            x = Math.max(12, Math.min(parent.width - width - 12, target));
             y = Math.max(12, Math.min(parent.height - height - 12, point.y));
             open();
         }
@@ -412,76 +424,121 @@ Item {
         }
     }
 
-    SplitView {
-        anchors.fill: parent
-        orientation: Qt.Horizontal
-
-        handle: Rectangle {
-            implicitWidth: 9
-            color: SplitHandle.pressed ? Theme.surfaceSelected : SplitHandle.hovered ? Theme.surfaceSubtle : Theme.window
-
+    component InspectorTab: TabButton {
+        id: tab
+        implicitHeight: Theme.workbenchBarHeight
+        padding: Theme.spaceSm
+        background: Rectangle {
+            color: tab.hovered ? Theme.surfaceSubtle : Theme.transparent
             Rectangle {
-                anchors.centerIn: parent
-                width: SplitHandle.hovered || SplitHandle.pressed ? 2 : 1
-                height: SplitHandle.hovered || SplitHandle.pressed ? 64 : 44
-                radius: 1
-                color: SplitHandle.pressed ? Theme.accent : Theme.borderStrong
+                anchors.horizontalCenter: parent.horizontalCenter
+                anchors.bottom: parent.bottom
+                width: Math.min(64, tab.implicitContentWidth + 12)
+                height: 2
+                visible: tab.checked
+                color: Theme.accent
+            }
+        }
+        contentItem: Text {
+            text: tab.text
+            color: tab.checked ? Theme.textPrimary : Theme.textMuted
+            font.pixelSize: Theme.fontBody
+            font.weight: tab.checked ? Font.DemiBold : Font.Medium
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+        }
+    }
 
-                Behavior on height {
-                    NumberAnimation {
-                        duration: 90
-                    }
+    ColumnLayout {
+        anchors.fill: parent
+        spacing: 0
+
+        TabBar {
+            id: inspectorTabs
+            objectName: "waveInspectorTabs"
+            Layout.fillWidth: true
+            Layout.preferredHeight: Theme.workbenchBarHeight
+            padding: 0
+            spacing: 0
+            background: Rectangle {
+                color: Theme.parameterPanel
+                Rectangle {
+                    width: parent.width
+                    height: 1
+                    anchors.bottom: parent.bottom
+                    color: Theme.border
                 }
             }
-
-            HoverHandler {
-                cursorShape: Qt.SplitHCursor
-            }
+            InspectorTab { objectName: "waveClipInspectorTab"; text: qsTr("Clip") }
+            InspectorTab { objectName: "waveEffectsInspectorTab"; text: qsTr("Effects") }
         }
 
-        SoundSignalChain {
-            id: signalChain
+        StackLayout {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            currentIndex: inspectorTabs.currentIndex
 
-            SplitView.preferredWidth: Theme.editorRailWidth
-            SplitView.minimumWidth: 184
-            SplitView.maximumWidth: 260
-            SplitView.fillHeight: true
-            effectModel: rack.chainModel
-            selectedEffectId: rack.selectedNodeId
-            masterEnabled: rack.draft.limiterEnabled
-            onEffectSelected: effectId => rack.selectedNodeId = effectId
-            onEffectBypassRequested: (effectId, bypassed) => rack.draft.setEffectNodeEnabled(rack.effectKind(effectId), !bypassed)
-            onEffectDeleteRequested: effectId => rack.draft.removeEffectNode(rack.effectKind(effectId))
-            onEffectMoveRequested: (effectId, direction) => rack.draft.moveEffectNode(rack.effectKind(effectId), direction)
-            onAddEffectRequested: catalogPopup.presentFrom(signalChain)
-        }
-
-        Rectangle {
-            id: parameterSurface
-
-            SplitView.fillWidth: true
-            SplitView.fillHeight: true
-            SplitView.minimumWidth: 440
-            color: Theme.window
-            clip: true
-
-            Item {
-                id: parameterCanvas
-
-                x: Theme.editorPanelGap
-                y: 0
-                width: Math.min(rack.preferredParameterWidth, Math.max(416, parameterSurface.width - Theme.editorPanelGap * 2))
-                height: Math.min(rack.preferredParameterHeight, parameterSurface.height)
+            ScrollView {
+                contentWidth: availableWidth
+                clip: true
+                ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
 
                 BasicAdjustmentPanel {
-                    anchors.fill: parent
-                    visible: rack.selectedNodeId === "clip"
+                    width: parent.width
                     draft: rack.draft
                     hasTimeSelection: rack.hasTimeSelection
                     selectionStartMillis: rack.selectionStartMillis
                     selectionEndMillis: rack.selectionEndMillis
                 }
+            }
 
+            SoundSignalChain {
+                id: signalChain
+                effectModel: rack.chainModel
+                selectedEffectId: rack.selectedNodeId
+                masterEnabled: rack.draft.limiterEnabled
+                onEffectSelected: effectId => {
+                    rack.selectedNodeId = effectId;
+                    if (effectId === "clip")
+                        inspectorTabs.currentIndex = 0;
+                }
+                onEffectEditRequested: effectId => {
+                    rack.selectedNodeId = effectId;
+                    effectDetails.open();
+                }
+                onEffectBypassRequested: (effectId, bypassed) => rack.draft.setEffectNodeEnabled(rack.effectKind(effectId), !bypassed)
+                onEffectDeleteRequested: effectId => rack.draft.removeEffectNode(rack.effectKind(effectId))
+                onEffectMoveRequested: (effectId, direction) => rack.draft.moveEffectNode(rack.effectKind(effectId), direction)
+                onAddEffectRequested: catalogPopup.presentFrom(signalChain)
+            }
+        }
+    }
+
+    Popup {
+        id: effectDetails
+        objectName: "waveEffectParameters"
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: Math.min(parent.width - 40, rack.preferredParameterWidth + 2 * Theme.spaceMd)
+        height: Math.min(parent.height - 40, rack.preferredParameterHeight + Theme.controlHeight + 3 * Theme.spaceSm)
+        padding: Theme.spaceMd
+        modal: true
+        focus: true
+        closePolicy: Popup.CloseOnEscape
+
+        background: Rectangle {
+            radius: Theme.dialogRadius
+            color: Theme.parameterPanel
+            border.color: Theme.borderStrong
+        }
+        Overlay.modal: Rectangle { color: Theme.dialogScrim }
+
+        contentItem: ColumnLayout {
+            spacing: 0
+
+            Item {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
                 ToneEqualizerPanel {
                     anchors.fill: parent
                     visible: rack.currentKind === 1
@@ -547,6 +604,13 @@ Item {
                     selectionEndMillis: rack.selectionEndMillis
                     onFamilySelected: kind => rack.selectedNodeId = rack.effectId(kind)
                 }
+
+            }
+            EchoButton {
+                Layout.alignment: Qt.AlignRight
+                text: qsTr("Done")
+                ghost: true
+                onClicked: effectDetails.close()
             }
         }
     }

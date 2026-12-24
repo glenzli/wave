@@ -23,6 +23,7 @@ struct GeneratedAudioRequest {
     bool ambience = false;
     QString model = QStringLiteral("stable_audio_3_small_sfx");
     QString preparation = {};
+    QString voiceId = {};
 };
 
 class GeneratedAudioController : public QObject {
@@ -33,7 +34,11 @@ class GeneratedAudioController : public QObject {
     Q_PROPERTY(bool stopping READ stopping NOTIFY stateChanged)
     Q_PROPERTY(QString detailsJson READ detailsJson NOTIFY stateChanged)
     Q_PROPERTY(QUrl audioUrl READ audioUrl NOTIFY stateChanged)
+    Q_PROPERTY(QString audioPath READ audioPath NOTIFY stateChanged)
     Q_PROPERTY(QString errorText READ errorText NOTIFY stateChanged)
+    Q_PROPERTY(QVariantList subscriptionVoices READ subscriptionVoices NOTIFY stateChanged)
+    Q_PROPERTY(bool loadingSubscriptionVoices READ loadingSubscriptionVoices NOTIFY stateChanged)
+    Q_PROPERTY(bool subscriptionVoicesError READ subscriptionVoicesError NOTIFY stateChanged)
     Q_PROPERTY(QVariantList candidates READ candidates NOTIFY stateChanged)
     Q_PROPERTY(QString selectedCandidateId READ selectedCandidateId NOTIFY stateChanged)
   public:
@@ -49,6 +54,21 @@ class GeneratedAudioController : public QObject {
         Prepare prepare = {}
     );
     Q_INVOKABLE void request(const QString& text, const QString& endpoint);
+    Q_INVOKABLE void requestSubscriptionNarration(
+        const QString& text,
+        const QString& voiceId,
+        const QString& endpoint
+    );
+    Q_INVOKABLE void loadSubscriptionVoices(const QString& endpoint);
+    QVariantList subscriptionVoices() const {
+        return subscription_voices_;
+    }
+    bool loadingSubscriptionVoices() const {
+        return loading_subscription_voices_;
+    }
+    bool subscriptionVoicesError() const {
+        return subscription_voices_error_;
+    }
     Q_INVOKABLE void requestSoundMaterial(
         const QString& prompt,
         int durationSeconds,
@@ -79,6 +99,9 @@ class GeneratedAudioController : public QObject {
     }
     QString detailsJson() const;
     QUrl audioUrl() const;
+    QString audioPath() const {
+        return audioUrl().toLocalFile();
+    }
     QString errorText() const {
         return error_;
     }
@@ -106,4 +129,8 @@ class GeneratedAudioController : public QObject {
     std::vector<Candidate> candidates_;
     quint64 generation_ = 0;
     bool running_ = false, accepting_ = false, preparing_ = false, stopping_ = false;
+    QVariantList subscription_voices_;
+    QString subscription_voice_endpoint_;
+    bool loading_subscription_voices_ = false;
+    bool subscription_voices_error_ = false;
 };

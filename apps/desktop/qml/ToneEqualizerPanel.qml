@@ -16,10 +16,7 @@ Rectangle {
 
     implicitWidth: 780
     implicitHeight: 320
-    radius: Theme.panelRadius
     color: Theme.parameterPanel
-    border.width: 1
-    border.color: Theme.border
 
     function formatGain(centibels: int): string {
         const decibels = centibels / 100;

@@ -72,12 +72,13 @@ pub use analysis::{
     ALL_ANALYSIS_LEVELS, AnalysisKind, AnalysisLevel, AnalysisRecord, ModelIdentity,
 };
 pub use assembly::{
-    AssemblyClip, AssemblyMarker, AssemblyMaster, AssemblySourceRole, AssemblyTrack,
-    DubbedAssembly, DubbingMode, DubbingPlacement, GainEnvelope, GainEnvelopePoint,
-    MAX_ASSEMBLY_CLIPS, MAX_ASSEMBLY_DURATION_MILLIS, MAX_ASSEMBLY_MARKERS,
-    MAX_ASSEMBLY_NAME_CHARACTERS, MAX_ASSEMBLY_PAN_PERCENT, MAX_ASSEMBLY_TRACK_NAME_CHARACTERS,
-    MAX_ASSEMBLY_TRACKS, MAX_GAIN_ENVELOPE_POINTS, MIN_ASSEMBLY_PAN_PERCENT, SoundAssembly,
-    SoundAssemblyError, dub_assembly,
+    AssemblyBus, AssemblyClip, AssemblyInsert, AssemblyMarker, AssemblyMaster, AssemblySend,
+    AssemblySourceRole, AssemblyTrack, DubbedAssembly, DubbingMode, DubbingPlacement, GainEnvelope,
+    GainEnvelopePoint, MAX_ASSEMBLY_BUSES, MAX_ASSEMBLY_CLIPS, MAX_ASSEMBLY_DURATION_MILLIS,
+    MAX_ASSEMBLY_MARKERS, MAX_ASSEMBLY_NAME_CHARACTERS, MAX_ASSEMBLY_PAN_PERCENT,
+    MAX_ASSEMBLY_TRACK_NAME_CHARACTERS, MAX_ASSEMBLY_TRACKS, MAX_GAIN_ENVELOPE_POINTS,
+    MIN_ASSEMBLY_PAN_PERCENT, ProcessedAssembly, SoundAssembly, SoundAssemblyError,
+    apply_audio_edit, dub_assembly,
 };
 pub use audio_asset::AudioAsset;
 pub use creative_vfx::{

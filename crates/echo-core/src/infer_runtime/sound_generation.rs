@@ -41,6 +41,9 @@ pub(crate) fn request(
             SoundMaterialModel::SmallSfx => SoundModelChoice::SmallSfx,
             SoundMaterialModel::SmallMusic => SoundModelChoice::SmallMusic,
             SoundMaterialModel::OpenSmall => SoundModelChoice::OpenSmall,
+            SoundMaterialModel::OpenAiSound | SoundMaterialModel::OpenAiMusic => {
+                return Err(super::rejected("invalid_local_sound_model"));
+            }
         }),
         prompt: spec.normalized_prompt(),
         duration_seconds: u8::try_from(spec.duration_seconds)

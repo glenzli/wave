@@ -278,9 +278,9 @@ Item {
             required property int featherMillis
             required property var effectNodes
 
-            x: sourceEdit.timeline.timeToX(startMillis)
+            x: sourceEdit.timeline.timeToX(startMillis) - sourceEdit.x
             y: 48 + index % 3 * 22
-            width: Math.max(8, sourceEdit.timeline.timeToX(endMillis) - x)
+            width: Math.max(8, sourceEdit.timeline.timeToX(endMillis) - sourceEdit.timeline.timeToX(startMillis))
             height: 18
             radius: 5
             color: Theme.accentSurface
@@ -336,9 +336,9 @@ Item {
             readonly property int fadeOutCurve: Number(modelData.fadeOutCurve)
             readonly property int gapAfterMillis: Number(modelData.gapAfterMillis)
 
-            x: sourceEdit.timeline.timeToX(sourceStartMillis)
+            x: sourceEdit.timeline.timeToX(sourceStartMillis) - sourceEdit.x
             y: sourceEdit.height - 36
-            width: Math.max(3, sourceEdit.timeline.timeToX(sourceEndMillis) - x)
+            width: Math.max(3, sourceEdit.timeline.timeToX(sourceEndMillis) - sourceEdit.timeline.timeToX(sourceStartMillis))
             height: 28
             radius: 4
             color: segmentState === 1 ? Theme.warningSurface : segmentState === 2 ? Theme.surfaceSelected : Theme.accentSurfaceQuiet
@@ -487,11 +487,11 @@ Item {
         anchors.horizontalCenter: parent.horizontalCenter
         y: 10
         width: actionRow.implicitWidth + 12
-        height: 34
-        radius: 9
+        height: Theme.compactControlHeight + Theme.spaceXs
+        radius: Theme.controlRadius + 2
         color: Theme.chrome
         border.width: 1
-        border.color: Theme.borderStrong
+        border.color: Theme.border
         visible: sourceEdit.hasSelection
         z: 12
 
@@ -500,25 +500,23 @@ Item {
             anchors.centerIn: parent
             spacing: 1
 
-            EchoButton {
+            EchoIconButton {
                 objectName: "splitSourceButton"
-                text: qsTr("Split")
-                ghost: true
-                implicitHeight: 26
-                ToolTip.visible: hovered
-                ToolTip.text: qsTr("Create region boundaries at the selection edges · S")
+                source: "qrc:/EchoDesktop/icons/scissors.svg"
+                accessibleName: qsTr("Split")
+                toolTipText: qsTr("Create region boundaries at the selection edges · S")
+                focusPolicy: Qt.TabFocus
                 onClicked: sourceEdit.perform("split")
             }
 
-            EchoButton {
+            EchoIconButton {
                 id: regionButton
                 objectName: "editSourceRegionButton"
-                text: qsTr("Region")
-                ghost: true
-                implicitHeight: 26
+                source: "qrc:/EchoDesktop/icons/tune.svg"
+                accessibleName: qsTr("Region")
                 enabled: sourceEdit.selectedSegmentIndex >= 0
-                ToolTip.visible: hovered
-                ToolTip.text: enabled ? qsTr("Edit region gain and fades") : qsTr("Split the selection first to edit it as one region.")
+                toolTipText: enabled ? qsTr("Edit region gain and fades") : qsTr("Split the selection first to edit it as one region.")
+                focusPolicy: Qt.TabFocus
                 onClicked: regionInspector.present(regionButton, sourceEdit.selectedSegmentIndex)
             }
 
@@ -526,7 +524,7 @@ Item {
                 objectName: "hideSourceButton"
                 text: qsTr("Ripple remove")
                 ghost: true
-                implicitHeight: 26
+                compact: true
                 ToolTip.visible: hovered
                 ToolTip.text: qsTr("Close the selected time without changing the Original · Delete")
                 onClicked: sourceEdit.perform("hide")
@@ -536,7 +534,7 @@ Item {
                 objectName: "muteSourceButton"
                 text: qsTr("Mute")
                 ghost: true
-                implicitHeight: 26
+                compact: true
                 ToolTip.visible: hovered
                 ToolTip.text: qsTr("Keep the selected duration but silence its audio · M")
                 onClicked: sourceEdit.perform("mute")
@@ -546,7 +544,7 @@ Item {
                 objectName: "restoreSourceButton"
                 text: qsTr("Restore")
                 ghost: true
-                implicitHeight: 26
+                compact: true
                 enabled: sourceEdit.selectionTouchesState(1) || sourceEdit.selectionTouchesState(2)
                 ToolTip.visible: hovered
                 ToolTip.text: qsTr("Restore muted or ripple-removed source time · R")
@@ -564,7 +562,7 @@ Item {
                 objectName: "insertGapButton"
                 text: qsTr("Insert gap")
                 ghost: true
-                implicitHeight: 26
+                compact: true
                 onClicked: gapEditor.present(gapButton, -1)
             }
 
@@ -573,7 +571,7 @@ Item {
                 objectName: "addEffectMaskButton"
                 text: qsTr("Effect mask")
                 ghost: true
-                implicitHeight: 26
+                compact: true
                 onClicked: maskEditor.present(addMaskButton, sourceEdit.timeline.selectionStartMillis, sourceEdit.timeline.selectionEndMillis, -1)
             }
         }

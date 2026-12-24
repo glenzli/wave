@@ -38,10 +38,10 @@ TestCase {
     }
     function test_lane_tap_navigates_and_reveals_editor() {
         workspace.markersVisible = false;
-        mouseClick(lane,88,12);
+        mouseClick(lane,88 + Theme.timelineEndPadding,12);
         compare(workspace.selectedMarkerId,"point"); verify(workspace.markersVisible);
         compare(actions[0],["seek","point"]);
-        mouseClick(lane,150,12);
+        mouseClick(lane,150 + Theme.timelineEndPadding,12);
         compare(workspace.selectedMarkerId,"range");compare(actions[1],["seek","range"]);
     }
     function test_range_bounds_and_audition() {

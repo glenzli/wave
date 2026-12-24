@@ -49,7 +49,7 @@ fn previous_disclosure_catalog_upgrades_without_losing_its_ledger() {
                 [],
                 |r| r.get(0),
             )?;
-            assert_eq!(version, "20260922.4");
+            assert_eq!(version, crate::schema::SCHEMA_VERSION.to_string());
             Ok(())
         })
         .unwrap();

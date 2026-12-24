@@ -23,6 +23,7 @@ TestCase {
     }
     EchoIcon { id: tintedIcon; x: 800; y: 100; width: 48; height: 48; size: 48; source: Qt.resolvedUrl("../../icons/folder.svg"); color: "#81b5e6" }
     EchoComboBox { id: translatedChoice; x: 800; y: 30; model: ["Linear", "Smooth", "Equal power"]; selectionIndex: 2 }
+    EchoComboBox { id: compactPicker; x: 800; y: 67; height: 27; indicatorOnly: true; popupMinimumWidth: 224; model: ["First project", "Second project"] }
     SignalSpy { id: patches; target: clip; signalName: "patchRequested" }
     SignalSpy { id: selections; target: clip; signalName: "selectedRequested" }
     SignalSpy { id: previews; target: clip; signalName: "movePreviewRequested" }
@@ -98,6 +99,15 @@ TestCase {
         translatedChoice.model = ["Linear", "Smooth", "Equal power"];
         wait(30);
         compare(translatedChoice.currentIndex, 2);
+    }
+    function test_dropdown_chevrons_share_control_centers() {
+        for (const picker of [translatedChoice, compactPicker]) {
+            const arrow = picker.indicator;
+            compare(arrow.y + arrow.height / 2, picker.height / 2);
+            verify(arrow.source.toString().endsWith("chevron-down.svg"));
+        }
+        compare(compactPicker.indicator.x + compactPicker.indicator.width / 2, compactPicker.width / 2);
+        compare(compactPicker.popup.width, 224);
     }
     function test_icon_uses_requested_color() {
         if (tintedIcon.GraphicsInfo.api === GraphicsInfo.Software) { skip("Run with --native to verify GPU icon coloring"); return; }

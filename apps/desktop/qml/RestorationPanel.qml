@@ -10,10 +10,7 @@ Rectangle {
     id: panel
     required property var draft
 
-    radius: Theme.panelRadius
     color: Theme.parameterPanel
-    border.width: 1
-    border.color: Theme.border
 
     function toggle(enabled: bool, callback: var): void {
         panel.draft.beginGesture();

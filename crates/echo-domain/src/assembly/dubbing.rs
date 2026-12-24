@@ -206,7 +206,12 @@ fn shifted(time: u64, delta: u64) -> Result<u64, String> {
 
 // The left and right portions keep their outer fades and source-time envelope.
 // The newly cut edges have no added fade, matching the editor's split policy.
-fn cut(clip: &AssemblyClip, start: u64, end: u64, shift: u64) -> Result<Vec<AssemblyClip>, String> {
+pub(super) fn cut(
+    clip: &AssemblyClip,
+    start: u64,
+    end: u64,
+    shift: u64,
+) -> Result<Vec<AssemblyClip>, String> {
     let first = clip.timeline_start_millis;
     let last = clip.timeline_end_millis();
     if last <= start {

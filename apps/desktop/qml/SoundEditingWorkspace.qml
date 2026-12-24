@@ -13,8 +13,20 @@ Rectangle {
     required property var asset
     property var projectDocument: ({})
     property string projectClipId: ""
+    property var projectSources: []
+    property bool sourcePickerEnabled: true
+    property bool waveWorkflowsAvailable: false
+    property bool sourceRailVisible: true
+    property bool inspectorVisible: true
+    property bool inspectorSpaceAvailable: true
+    readonly property bool hasSecondaryTool: spectralFocus || transcriptFocus || clickRepairFocus
     readonly property bool editingProjectClip: projectClipId.length > 0
     signal returnToProjectRequested()
+    signal projectSourceRequested(string sourceId)
+    signal importSourceRequested
+    signal recordSourceRequested
+    signal audioRepairRequested
+    signal inspectorSpaceRequested
     signal projectClipSaved(var revision)
     signal projectRevisionReloaded(var revision)
     signal sourceRevisionReloaded(var source)
@@ -59,7 +71,7 @@ Rectangle {
     readonly property alias timeline: editorTimeline
     readonly property alias adjustment: adjustmentDraft
 
-    color: Theme.window
+    color: Theme.panelRaised
 
     property alias memoryInfoDialog: memoryInfo
     MemoryInfoDialog { id: memoryInfo; catalogBackend: backend }
@@ -847,428 +859,569 @@ Rectangle {
         }
     }
 
-    ColumnLayout {
+    RowLayout {
         anchors.fill: parent
-        anchors.margins: 16
-        anchors.topMargin: 12
-        spacing: 10
+        spacing: 0
         visible: workspace.hasAsset
 
-        RowLayout {
-            Layout.fillWidth: true
-            visible: workspace.editingProjectClip
-            EchoButton {
-                text: qsTr("Back to project")
-                ghost: true
-                onClicked: workspace.returnToProjectRequested()
-            }
-            Text {
-                Layout.fillWidth: true
-                text: backend.independentEditing === true ? qsTr("Editing this clip. The project source stays unchanged.") : qsTr("Editing this project clip. Its source memory stays unchanged.")
-                color: Theme.textSecondary
-                font.pixelSize: Theme.fontMeta
-                wrapMode: Text.WordWrap
-            }
+        WaveSourceRail {
+            id: sourceRail
+            visible: workspace.waveWorkflowsAvailable && workspace.sourceRailVisible && !workspace.editingProjectClip
+            Layout.preferredWidth: Theme.editorRailWidth
+            Layout.fillHeight: true
+            enabled: workspace.sourcePickerEnabled
+            sources: workspace.projectSources
+            selectedSourceId: workspace.hasAsset ? workspace.asset.id : ""
+            onSourceRequested: sourceId => workspace.projectSourceRequested(sourceId)
+            onImportRequested: workspace.importSourceRequested()
+            onRecordRequested: workspace.recordSourceRequested()
+            onGenerateRequested: anchor => generationMenu.popup(anchor, 0, anchor.height)
         }
-        RowLayout {
-            Layout.fillWidth: true
-            visible: !!workspace.acceptedNarrationId
-            Text {
-                Layout.fillWidth: true
-                text: qsTr("Narration kept as a separate source. Your current edit is unchanged.")
-                color: Theme.textSecondary; font.pixelSize: Theme.fontMeta; wrapMode: Text.WordWrap
-            }
-            EchoButton {
-                text: qsTr("Show material"); ghost: true
-                onClicked: workspace.showMaterialRequested(workspace.acceptedNarrationId)
-            }
-            EchoButton {
-                text: "×"; Accessible.name: qsTr("Dismiss"); ghost: true; implicitWidth: 28
-                onClicked: workspace.acceptedNarrationId=""
-            }
-        }
-        RowLayout {
-            Layout.fillWidth: true
-            Layout.preferredHeight: 36
-            spacing: 10
-            EchoSegmentedControl {
-                model: [qsTr("Effects"),qsTr("Spectral repair"),qsTr("Transcript"),qsTr("Click repair")]
-                currentIndex: workspace.clickRepairFocus ? 3 : workspace.transcriptFocus ? 2 : workspace.spectralFocus ? 1 : 0
-                onActivated: index => { workspace.spectralFocus=index===1; workspace.transcriptFocus=index===2; workspace.clickRepairFocus=index===3; }
-            }
-
-            Text {
-                Layout.maximumWidth: Math.min(260, implicitWidth)
-                text: SoundSemantics.sourceTitle(workspace.asset)
-                color: Theme.textPrimary
-                font.pixelSize: 16
-                font.weight: Font.DemiBold
-                elide: Text.ElideRight
-
-                HoverHandler {
-                    id: sourceHover
-                }
-                ToolTip.visible: sourceHover.hovered
-                ToolTip.text: workspace.hasAsset ? workspace.asset.path : ""
-            }
-
-            Rectangle {
-                Layout.preferredWidth: 1
-                Layout.preferredHeight: 16
-                color: Theme.border
-            }
-
-            Text {
-                text: workspace.diagnosticMode.length>0 && player.active ? (workspace.listeningToSourceBand ? qsTr("Listening to original frequency band") : qsTr("Listening to removed noise")) : workspace.technicalDetails()
-                color: Theme.textSecondary
-                font.pixelSize: Theme.fontMeta
-                elide: Text.ElideRight
-            }
-
-            Item {
-                Layout.fillWidth: true
-            }
-
-            EchoIconButton {
-                source: "qrc:/EchoDesktop/icons/sparkles.svg"
-                id: generationButton
-                objectName: "generateMaterialButton"
-                toolTipText: qsTr("Generate a sound")
-                onClicked: generationMenu.popup(generationButton, 0, generationButton.height)
-            }
-            EchoIconButton {
-                visible: backend.independentEditing !== true
-                objectName: "editorMemoryInfo"
-                source: "qrc:/EchoDesktop/icons/memory-info.svg"
-                toolTipText: qsTr("Memory information")
-                accessibleName: toolTipText
-                enabled: workspace.hasAsset
-                onClicked: memoryInfo.present(workspace.asset.id, false,
-                    editorTimeline.hasTimeSelection ? editorTimeline.selectionStartMillis : Math.min(Math.max(0, workspace.ownsActivePlayback() ? player.position : adjustmentDraft.trimStartMillis), Math.max(0, workspace.asset.durationMillis - 1)),
-                    editorTimeline.hasTimeSelection ? editorTimeline.selectionEndMillis : -1)
-            }
-            SourceDisclosureBadge {
-                objectName: "editorSourceDisclosure"
-                asset: workspace.asset
-                editable: workspace.hasAsset
-                onActivated: workspace.presentSourceDisclosure()
-            }
-
-            EchoIconButton {
-                source: "qrc:/EchoDesktop/icons/recipe-save.svg"
-                visible: !workspace.editingProjectClip
-                toolTipText: qsTr("Save as recipe")
-                accessibleName: toolTipText
-                enabled: workspace.hasAsset && !workspace.dirty && Number(workspace.asset.adjustmentRevision || 0) > 0
-                onClicked: workspace.presentSaveProcessingRecipe()
-            }
-
-            EchoIconButton {
-                source: "qrc:/EchoDesktop/icons/recipe-apply.svg"
-                visible: !workspace.editingProjectClip
-                toolTipText: qsTr("Apply recipe")
-                accessibleName: toolTipText
-                enabled: workspace.hasAsset && !workspace.dirty
-                onClicked: workspace.presentApplyProcessingRecipe()
-            }
-
-            EchoIconButton {
-                source: "qrc:/EchoDesktop/icons/equalizer.svg"
-                visible: !workspace.editingProjectClip
-                toolTipText: qsTr("Manage processing recipes")
-                accessibleName: toolTipText
-                enabled: workspace.processingRecipes.length > 0
-                buttonSize: 30
-                iconSize: 16
-                onClicked: workspace.presentProcessingRecipeManager()
-            }
-
-            EchoIconButton {
-                source: "qrc:/EchoDesktop/icons/history.svg"
-                visible: !workspace.editingProjectClip
-                toolTipText: qsTr("Processing history")
-                accessibleName: toolTipText
-                buttonSize: 30
-                iconSize: 16
-                onClicked: workspace.presentProcessingHistory()
-            }
-
-            EchoIconButton {
-                source: "qrc:/EchoDesktop/icons/export.svg"
-                visible: !workspace.editingProjectClip
-                toolTipText: qsTr("Export")
-                accessibleName: toolTipText
-                enabled: workspace.hasAsset && workspace.asset.pathStatus !== "missing" && !renderExporter.running
-                onClicked: workspace.openExport()
-            }
+        Rectangle {
+            visible: sourceRail.visible
+            Layout.fillHeight: true
+            implicitWidth: 1
+            color: Theme.border
         }
 
-        SplitView {
+        ColumnLayout {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            orientation: Qt.Vertical
+            spacing: 0
 
-            handle: Rectangle {
-                implicitHeight: 9
-                color: SplitHandle.pressed ? Theme.surfaceSelected : SplitHandle.hovered ? Theme.surfaceSubtle : Theme.window
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.preferredHeight: Theme.workbenchBarHeight
+                color: Theme.chrome
 
-                Rectangle {
-                    anchors.centerIn: parent
-                    width: SplitHandle.hovered || SplitHandle.pressed ? 64 : 44
-                    height: SplitHandle.hovered || SplitHandle.pressed ? 2 : 1
-                    radius: 1
-                    color: SplitHandle.pressed ? Theme.accent : Theme.borderStrong
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: Theme.spaceMd
+                    anchors.rightMargin: Theme.spaceMd
+                    spacing: 6
 
-                    Behavior on width {
-                        NumberAnimation {
-                            duration: 90
+                    EchoIconButton {
+                        objectName: "toggleWaveSources"
+                        visible: workspace.waveWorkflowsAvailable && !workspace.editingProjectClip
+                        source: "qrc:/EchoDesktop/icons/panel-left.svg"
+                        toolTipText: workspace.sourceRailVisible ? qsTr("Hide sources") : qsTr("Show sources")
+                        focusPolicy: Qt.TabFocus
+                        selected: workspace.sourceRailVisible
+                        onClicked: workspace.sourceRailVisible = !workspace.sourceRailVisible
+                    }
+                    EchoButton {
+                        visible: workspace.editingProjectClip
+                        text: qsTr("Back to project")
+                        ghost: true
+                        implicitHeight: Theme.compactControlHeight
+                        ToolTip.visible: hovered
+                        ToolTip.text: backend.independentEditing === true
+                            ? qsTr("Editing this clip. The project source stays unchanged.")
+                            : qsTr("Editing this project clip. Its source memory stays unchanged.")
+                        onClicked: workspace.returnToProjectRequested()
+                    }
+                    EchoComboBox {
+                        id: projectSourcesBox
+                        objectName: "editorProjectSources"
+                        visible: workspace.waveWorkflowsAvailable && !workspace.sourceRailVisible
+                            && !workspace.editingProjectClip && workspace.projectSources.length > 1
+                        Layout.preferredWidth: 142
+                        Layout.preferredHeight: Theme.compactControlHeight
+                        popupMinimumWidth: 210
+                        Accessible.name: qsTr("Project sources")
+                        model: workspace.projectSources.map(source => SoundSemantics.sourceTitle(source))
+                        selectionIndex: workspace.projectSources.findIndex(source => !!workspace.asset && source.id === workspace.asset.id)
+                        enabled: workspace.sourcePickerEnabled
+                        onActivated: index => workspace.projectSourceRequested(workspace.projectSources[index].id)
+                    }
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 1
+
+                        Text {
+                            Layout.fillWidth: true
+                            visible: !projectSourcesBox.visible
+                            text: SoundSemantics.sourceTitle(workspace.asset)
+                            textFormat: Text.PlainText
+                            color: Theme.textPrimary
+                            font.pixelSize: 13
+                            font.weight: Font.DemiBold
+                            elide: Text.ElideMiddle
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            text: workspace.diagnosticMode.length > 0 && player.active
+                                ? (workspace.listeningToSourceBand ? qsTr("Listening to original frequency band") : qsTr("Listening to removed noise"))
+                                : workspace.technicalDetails()
+                            color: Theme.textMuted
+                            font.pixelSize: Theme.fontMeta
+                            elide: Text.ElideRight
+                        }
+                    }
+
+                    EchoSegmentedControl {
+                        model: [qsTr("Waveform"), qsTr("Spectral repair"), qsTr("Transcript"), qsTr("Click repair")]
+                        currentIndex: workspace.clickRepairFocus ? 3 : workspace.transcriptFocus ? 2 : workspace.spectralFocus ? 1 : 0
+                        onActivated: index => {
+                            workspace.spectralFocus = index === 1;
+                            workspace.transcriptFocus = index === 2;
+                            workspace.clickRepairFocus = index === 3;
+                        }
+                    }
+
+                    EchoIconButton {
+                        visible: backend.independentEditing !== true
+                        objectName: "editorMemoryInfo"
+                        source: "qrc:/EchoDesktop/icons/memory-info.svg"
+                        toolTipText: qsTr("Memory information")
+                        enabled: workspace.hasAsset
+                        onClicked: memoryInfo.present(workspace.asset.id, false,
+                            editorTimeline.hasTimeSelection ? editorTimeline.selectionStartMillis : Math.min(Math.max(0, workspace.ownsActivePlayback() ? player.position : adjustmentDraft.trimStartMillis), Math.max(0, workspace.asset.durationMillis - 1)),
+                            editorTimeline.hasTimeSelection ? editorTimeline.selectionEndMillis : -1)
+                    }
+                    SourceDisclosureBadge {
+                        objectName: "editorSourceDisclosure"
+                        asset: workspace.asset
+                        editable: workspace.hasAsset
+                        onActivated: workspace.presentSourceDisclosure()
+                    }
+                    EchoIconButton {
+                        objectName: "audioRepairButton"
+                        visible: workspace.waveWorkflowsAvailable
+                        source: "qrc:/EchoDesktop/icons/dynamics.svg"
+                        toolTipText: qsTr("AI audio repair")
+                        enabled: workspace.sourcePickerEnabled && workspace.hasAsset
+                        onClicked: workspace.audioRepairRequested()
+                    }
+                    EchoIconButton {
+                        id: sourceActionsButton
+                        objectName: "waveSourceActions"
+                        source: "qrc:/EchoDesktop/icons/more-horizontal.svg"
+                        toolTipText: qsTr("Source actions")
+                        onClicked: sourceActions.popup(sourceActionsButton, 0, sourceActionsButton.height)
+                    }
+                    EchoIconButton {
+                        objectName: "expandWaveformHeight"
+                        visible: !workspace.hasSecondaryTool
+                        enabled: waveformSplit.expandedHeight > waveformSplit.defaultWaveformHeight
+                        source: "qrc:/EchoDesktop/icons/waveform-height.svg"
+                        selected: waveformSplit.waveformExpanded
+                        toolTipText: selected ? qsTr("Reset waveform height") : qsTr("Expand waveform vertically")
+                        focusPolicy: Qt.TabFocus
+                        onClicked: waveformSplit.toggleWaveformHeight()
+                    }
+                    EchoIconButton {
+                        objectName: "waveInspectorButton"
+                        visible: !workspace.hasSecondaryTool
+                        source: "qrc:/EchoDesktop/icons/tune.svg"
+                        toolTipText: qsTr("Show inspector")
+                        selected: workspace.inspectorSpaceAvailable && workspace.inspectorVisible
+                        onClicked: {
+                            if (workspace.inspectorSpaceAvailable) {
+                                workspace.inspectorVisible = !workspace.inspectorVisible;
+                            } else {
+                                workspace.inspectorVisible = true;
+                                workspace.inspectorSpaceRequested();
+                            }
                         }
                     }
                 }
 
-                HoverHandler {
-                    cursorShape: Qt.SplitVCursor
+                Menu {
+                    id: sourceActions
+                    MenuItem {
+                        visible: !sourceRail.visible
+                        text: qsTr("Generate a sound")
+                        onTriggered: generationMenu.popup(sourceActionsButton, 0, sourceActionsButton.height)
+                    }
+                    MenuItem {
+                        visible: !workspace.editingProjectClip
+                        text: qsTr("Save as recipe")
+                        enabled: workspace.hasAsset && !workspace.dirty && Number(workspace.asset.adjustmentRevision || 0) > 0
+                        onTriggered: workspace.presentSaveProcessingRecipe()
+                    }
+                    MenuItem {
+                        visible: !workspace.editingProjectClip
+                        text: qsTr("Apply recipe")
+                        enabled: workspace.hasAsset && !workspace.dirty
+                        onTriggered: workspace.presentApplyProcessingRecipe()
+                    }
+                    MenuItem {
+                        visible: !workspace.editingProjectClip
+                        text: qsTr("Manage processing recipes")
+                        enabled: workspace.processingRecipes.length > 0
+                        onTriggered: workspace.presentProcessingRecipeManager()
+                    }
+                    MenuItem {
+                        visible: !workspace.editingProjectClip
+                        text: qsTr("Processing history")
+                        onTriggered: workspace.presentProcessingHistory()
+                    }
+                    MenuItem {
+                        visible: !workspace.editingProjectClip
+                        text: qsTr("Export")
+                        enabled: workspace.hasAsset && workspace.asset.pathStatus !== "missing" && !renderExporter.running
+                        onTriggered: workspace.openExport()
+                    }
                 }
             }
 
-            SoundEditorTimeline {
-                id: editorTimeline
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.leftMargin: Theme.spaceMd
+                Layout.rightMargin: Theme.spaceMd
+                visible: !!workspace.acceptedNarrationId
 
-                SplitView.fillWidth: true
-                SplitView.preferredHeight: workspace.spectralFocus ? 180 : 286
-                SplitView.minimumHeight: 176
-                SplitView.maximumHeight: 420
-                waveformLevels: workspace.waveformLevels
-                sourceDurationMillis: adjustmentDraft.sourceDurationMillis
-                trimStartMillis: adjustmentDraft.trimStartMillis
-                trimEndMillis: adjustmentDraft.trimEndMillis
-                fadeInMillis: adjustmentDraft.fadeInMillis
-                fadeOutMillis: adjustmentDraft.fadeOutMillis
-                fadeInCurve: adjustmentDraft.fadeInCurve
-                fadeOutCurve: adjustmentDraft.fadeOutCurve
-                gainCentibels: adjustmentDraft.gainCentibels
-                playbackPositionMillis: workspace.hasAsset && workspace.ownsActivePlayback() ? player.position : adjustmentDraft.trimStartMillis
-                isPlaying: workspace.ownsActivePlayback() && player.playing
-                draft: adjustmentDraft
-                enabled: workspace.hasAsset && workspace.asset.pathStatus !== "missing"
-
-                onTrimRequested: function (startMillis, endMillis) {
-                    adjustmentDraft.setTrimRange(startMillis, endMillis);
+                Text {
+                    Layout.fillWidth: true
+                    text: qsTr("Narration kept as a separate source. Your current edit is unchanged.")
+                    color: Theme.textSecondary
+                    font.pixelSize: Theme.fontMeta
+                    wrapMode: Text.WordWrap
                 }
-                onFadeRequested: function (fadeIn, fadeOut) {
-                    adjustmentDraft.setFades(fadeIn, fadeOut);
+                EchoButton {
+                    text: qsTr("Show material")
+                    ghost: true
+                    onClicked: workspace.showMaterialRequested(workspace.acceptedNarrationId)
                 }
-                onGainRequested: gain => adjustmentDraft.setGain(gain)
-                onSeekRequested: millis => workspace.seekOrLoad(millis)
-                onPlayPauseRequested: workspace.togglePlayback()
-                onEditGestureStarted: adjustmentDraft.beginGesture()
-                onEditGestureFinished: adjustmentDraft.endGesture()
-                onUndoRequested: adjustmentDraft.undo()
-                onRedoRequested: adjustmentDraft.redo()
-            }
-
-            SpectrogramView {
-                id: spectralView
-                visible: workspace.spectralFocus
-                SplitView.fillWidth: true
-                SplitView.fillHeight: true
-                SplitView.minimumHeight: 360
-                scaleImageUrl: spectrogramPreview.scaleImageUrl
-                imageUrl: spectrogramPreview.imageUrl
-                loading: spectrogramPreview.running
-                sourceDurationMillis: adjustmentDraft.sourceDurationMillis
-                viewStartRatio: editorTimeline.viewStartRatio
-                viewEndRatio: editorTimeline.viewEndRatio
-                progress: adjustmentDraft.sourceDurationMillis > 0
-                    ? (workspace.hasAsset && workspace.ownsActivePlayback() ? player.position : adjustmentDraft.trimStartMillis) / adjustmentDraft.sourceDurationMillis
-                    : 0
-                hasTimeSelection: editorTimeline.hasTimeSelection
-                selectionStartRatio: adjustmentDraft.sourceDurationMillis > 0 ? editorTimeline.selectionStartMillis / adjustmentDraft.sourceDurationMillis : 0
-                selectionEndRatio: adjustmentDraft.sourceDurationMillis > 0 ? editorTimeline.selectionEndMillis / adjustmentDraft.sourceDurationMillis : 0
-                layerEnabled: adjustmentDraft.spectralRepair.enabled
-                regions: adjustmentDraft.spectralRepair.regions
-                canCreateRenderedWorkingCopy: !workspace.editingProjectClip && workspace.hasAsset && workspace.asset.pathStatus !== "missing" && !workspace.dirty
-                hasRenderedWorkingCopy: workspace.renderedSpectralWorkingCopies.length > 0
-                renderedWorkingCopyRunning: renderedSpectralWorkingCopy.running
-                renderedWorkingCopyReady: workspace.renderedSpectralWorkingCopies.some(function(copy) {
-                    return copy.enabled && copy.upstreamCurrent && copy.cachePath.length > 0;
-                })
-                renderedWorkingCopyError: renderedSpectralWorkingCopy.errorText
-                renderedEraseMode: workspace.renderedSpectralEraseMode
-                renderedWorkingCopyOperationCount: {
-                    const copy = workspace.activeRenderedSpectralWorkingCopy();
-                    return copy ? Number(copy.operationCount) : 0;
-                }
-                onLayerEnabledRequested: enabled => adjustmentDraft.setSpectralRepairEnabled(enabled)
-                noiseSettings: adjustmentDraft.spectralRepair.noiseProfile || null
-                noiseLearning: noiseProfile.running
-                noiseLearningError: workspace.noiseCaptureObsolete ? 3 : noiseProfile.error
-                noiseAvailable: workspace.hasAsset && workspace.asset.pathStatus!=="missing"
-                onNoiseCaptureRequested: (start,end) => workspace.captureNoise(start,end)
-                onNoiseCancelRequested: { noiseProfile.cancel(); workspace.noiseCaptureIdentity=""; }
-                onNoiseEdited: (key,value) => adjustmentDraft.editNoiseProfile(key,value)
-                onNoiseClearRequested: { noiseProfile.cancel(); workspace.noiseCaptureIdentity=""; adjustmentDraft.setNoiseProfile(null); }
-                onNoiseAuditionRequested: residue => workspace.auditionNoise(residue)
-                onViewportChanged: workspace.refreshSpectrogramPreview()
-                onRegionUpdated: (index,value) => adjustmentDraft.updateSpectralRepairRegion(index,value)
-                onRegionsAppended: values => adjustmentDraft.appendSpectralRepairRegions(values)
-                onRegionRemoved: index => adjustmentDraft.removeSpectralRepairRegion(index)
-                onGestureStarted: adjustmentDraft.beginGesture()
-                onGestureFinished: adjustmentDraft.endGesture()
-                onAuditionRequested: (selection,bandOnly) => workspace.auditionSpectralSelection(selection,bandOnly)
-                onClearRequested: adjustmentDraft.clearSpectralRepairRegions()
-                onRenderedWorkingCopyRequested: { if (!workspace.editingProjectClip) renderedSpectralWorkingCopy.createFromSavedAsset(workspace.asset); }
-                onRenderedEraseModeRequested: function(enabled) {
-                    workspace.renderedSpectralEraseMode = enabled;
-                    workspace.refreshSpectrogramPreview();
-                }
-                onRenderedEraseRequested: function(startMillis, endMillis, lowHertz, highHertz) {
-                    const copy = workspace.activeRenderedSpectralWorkingCopy();
-                    if (!copy || !workspace.hasAsset)
-                        return;
-                    renderedSpectralWorkingCopy.eraseRegion(
-                        workspace.asset.id,
-                        Number(copy.id),
-                        copy.cachePath,
-                        startMillis,
-                        endMillis,
-                        lowHertz,
-                        highHertz
-                    );
-                }
-                onRenderedWorkingCopyAuditionRequested: {
-                    const copy = workspace.activeRenderedSpectralWorkingCopy();
-                    if (copy)
-                        player.play(copy.cachePath);
+                EchoButton {
+                    text: "×"
+                    Accessible.name: qsTr("Dismiss")
+                    ghost: true
+                    implicitWidth: 28
+                    onClicked: workspace.acceptedNarrationId = ""
                 }
             }
 
-            SoundTranscriptPanel {
-                id: transcriptPanel
-                visible: workspace.transcriptFocus
-                SplitView.fillWidth: true; SplitView.fillHeight: true; SplitView.minimumHeight: 330
-                asset: workspace.asset
-                revisionKey: JSON.stringify(adjustmentDraft.snapshot())
-                rangeStart: editorTimeline.hasTimeSelection ? editorTimeline.selectionStartMillis : adjustmentDraft.trimStartMillis
-                rangeEnd: editorTimeline.hasTimeSelection ? editorTimeline.selectionEndMillis : adjustmentDraft.trimEndMillis
-                trimStart: adjustmentDraft.trimStartMillis; trimEnd: adjustmentDraft.trimEndMillis
-                onRangeRequested: (start,end,play) => {
-                    editorTimeline.selectionStartMillis=start; editorTimeline.selectionEndMillis=end; editorTimeline.hasTimeSelection=true;
-                    editorTimeline.fitSelection();
-                    if (play) { workspace.auditionOriginal=true; editorTimeline.loopSelection=true; workspace.playFrom(start); }
-                }
-                onEditsRequested: (kind,ranges) => {
-                    const result = adjustmentDraft.editSourceRanges(ranges,kind);
-                    if (result.ok && result.changed) player.stop();
-                    transcriptPanel.finishEdit(result);
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                color: Theme.canvasSurround
+
+                Rectangle {
+                    anchors.fill: parent
+                    color: workspace.hasSecondaryTool ? Theme.panelRaised : Theme.transparent
+                    clip: true
+                    SplitView {
+                        id: waveformSplit
+
+                        readonly property int defaultWaveformHeight: 310
+                        readonly property int standaloneGripHeight: 12
+                        readonly property real expandedHeight: height - standaloneGripHeight - Theme.transportHeight
+                        readonly property bool waveformExpanded: editorTimeline.height >= expandedHeight - 1
+                        property real waveformHeight: defaultWaveformHeight
+                        property real waveformHeightWithTool: 210
+
+                        anchors.fill: parent
+                        orientation: Qt.Vertical
+
+                        function toggleWaveformHeight(): void {
+                            waveformHeight = waveformExpanded ? defaultWaveformHeight : expandedHeight;
+                            editorTimeline.SplitView.preferredHeight = waveformHeight;
+                        }
+
+                        // Keep the standalone height separate from the shared space in analysis modes.
+                        Connections {
+                            target: workspace
+                            function onHasSecondaryToolChanged(): void {
+                                editorTimeline.SplitView.preferredHeight = workspace.hasSecondaryTool
+                                    ? waveformSplit.waveformHeightWithTool : waveformSplit.waveformHeight;
+                            }
+                        }
+                        onResizingChanged: {
+                            if (resizing)
+                                return;
+                            if (workspace.hasSecondaryTool)
+                                waveformHeightWithTool = editorTimeline.SplitView.preferredHeight;
+                            else
+                                waveformHeight = editorTimeline.SplitView.preferredHeight;
+                        }
+
+                        handle: Rectangle {
+                            id: grip
+                            objectName: "waveformHeightGrip"
+                            implicitHeight: workspace.hasSecondaryTool ? 7 : waveformSplit.standaloneGripHeight
+                            color: SplitHandle.pressed ? Theme.surfaceSelected : SplitHandle.hovered ? Theme.surfaceSubtle : Theme.panelRaised
+                            ToolTip.visible: !workspace.hasSecondaryTool && SplitHandle.hovered && !SplitHandle.pressed
+                            ToolTip.delay: 700
+                            ToolTip.text: qsTr("Drag to resize the waveform vertically")
+
+                            Rectangle {
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: parent.width
+                                height: 1
+                                color: Theme.border
+                            }
+
+                            Rectangle {
+                                anchors.centerIn: parent
+                                width: grip.SplitHandle.hovered || grip.SplitHandle.pressed ? 52 : 32
+                                height: 2
+                                radius: 1
+                                color: grip.SplitHandle.pressed ? Theme.accent : Theme.textDisabled
+
+                                Behavior on width {
+                                    NumberAnimation {
+                                        duration: 90
+                                    }
+                                }
+                            }
+
+                            HoverHandler {
+                                cursorShape: Qt.SplitVCursor
+                            }
+                        }
+
+                        SoundEditorTimeline {
+                            id: editorTimeline
+
+                            SplitView.fillWidth: true
+                            SplitView.preferredHeight: waveformSplit.defaultWaveformHeight
+                            SplitView.minimumHeight: workspace.hasSecondaryTool ? 148 : 172
+                            SplitView.maximumHeight: workspace.hasSecondaryTool ? 420 : Infinity
+                            toolsHost: timelineToolsHost
+                            waveformLevels: workspace.waveformLevels
+                            sourceDurationMillis: adjustmentDraft.sourceDurationMillis
+                            trimStartMillis: adjustmentDraft.trimStartMillis
+                            trimEndMillis: adjustmentDraft.trimEndMillis
+                            fadeInMillis: adjustmentDraft.fadeInMillis
+                            fadeOutMillis: adjustmentDraft.fadeOutMillis
+                            fadeInCurve: adjustmentDraft.fadeInCurve
+                            fadeOutCurve: adjustmentDraft.fadeOutCurve
+                            gainCentibels: adjustmentDraft.gainCentibels
+                            playbackPositionMillis: workspace.hasAsset && workspace.ownsActivePlayback() ? player.position : adjustmentDraft.trimStartMillis
+                            isPlaying: workspace.ownsActivePlayback() && player.playing
+                            draft: adjustmentDraft
+                            enabled: workspace.hasAsset && workspace.asset.pathStatus !== "missing"
+
+                            onTrimRequested: function (startMillis, endMillis) {
+                                adjustmentDraft.setTrimRange(startMillis, endMillis);
+                            }
+                            onFadeRequested: function (fadeIn, fadeOut) {
+                                adjustmentDraft.setFades(fadeIn, fadeOut);
+                            }
+                            onGainRequested: gain => adjustmentDraft.setGain(gain)
+                            onSeekRequested: millis => workspace.seekOrLoad(millis)
+                            onPlayPauseRequested: workspace.togglePlayback()
+                            onEditGestureStarted: adjustmentDraft.beginGesture()
+                            onEditGestureFinished: adjustmentDraft.endGesture()
+                            onUndoRequested: adjustmentDraft.undo()
+                            onRedoRequested: adjustmentDraft.redo()
+                        }
+
+                        SpectrogramView {
+                            id: spectralView
+                            visible: workspace.spectralFocus
+                            SplitView.fillWidth: true
+                            SplitView.fillHeight: true
+                            SplitView.minimumHeight: 360
+                            scaleImageUrl: spectrogramPreview.scaleImageUrl
+                            imageUrl: spectrogramPreview.imageUrl
+                            loading: spectrogramPreview.running
+                            sourceDurationMillis: adjustmentDraft.sourceDurationMillis
+                            viewStartRatio: editorTimeline.viewStartRatio
+                            viewEndRatio: editorTimeline.viewEndRatio
+                            progress: adjustmentDraft.sourceDurationMillis > 0
+                                ? (workspace.hasAsset && workspace.ownsActivePlayback() ? player.position : adjustmentDraft.trimStartMillis) / adjustmentDraft.sourceDurationMillis
+                                : 0
+                            hasTimeSelection: editorTimeline.hasTimeSelection
+                            selectionStartRatio: adjustmentDraft.sourceDurationMillis > 0 ? editorTimeline.selectionStartMillis / adjustmentDraft.sourceDurationMillis : 0
+                            selectionEndRatio: adjustmentDraft.sourceDurationMillis > 0 ? editorTimeline.selectionEndMillis / adjustmentDraft.sourceDurationMillis : 0
+                            layerEnabled: adjustmentDraft.spectralRepair.enabled
+                            regions: adjustmentDraft.spectralRepair.regions
+                            canCreateRenderedWorkingCopy: !workspace.editingProjectClip && workspace.hasAsset && workspace.asset.pathStatus !== "missing" && !workspace.dirty
+                            hasRenderedWorkingCopy: workspace.renderedSpectralWorkingCopies.length > 0
+                            renderedWorkingCopyRunning: renderedSpectralWorkingCopy.running
+                            renderedWorkingCopyReady: workspace.renderedSpectralWorkingCopies.some(function(copy) {
+                                return copy.enabled && copy.upstreamCurrent && copy.cachePath.length > 0;
+                            })
+                            renderedWorkingCopyError: renderedSpectralWorkingCopy.errorText
+                            renderedEraseMode: workspace.renderedSpectralEraseMode
+                            renderedWorkingCopyOperationCount: {
+                                const copy = workspace.activeRenderedSpectralWorkingCopy();
+                                return copy ? Number(copy.operationCount) : 0;
+                            }
+                            onLayerEnabledRequested: enabled => adjustmentDraft.setSpectralRepairEnabled(enabled)
+                            noiseSettings: adjustmentDraft.spectralRepair.noiseProfile || null
+                            noiseLearning: noiseProfile.running
+                            noiseLearningError: workspace.noiseCaptureObsolete ? 3 : noiseProfile.error
+                            noiseAvailable: workspace.hasAsset && workspace.asset.pathStatus!=="missing"
+                            onNoiseCaptureRequested: (start,end) => workspace.captureNoise(start,end)
+                            onNoiseCancelRequested: { noiseProfile.cancel(); workspace.noiseCaptureIdentity=""; }
+                            onNoiseEdited: (key,value) => adjustmentDraft.editNoiseProfile(key,value)
+                            onNoiseClearRequested: { noiseProfile.cancel(); workspace.noiseCaptureIdentity=""; adjustmentDraft.setNoiseProfile(null); }
+                            onNoiseAuditionRequested: residue => workspace.auditionNoise(residue)
+                            onViewportChanged: workspace.refreshSpectrogramPreview()
+                            onRegionUpdated: (index,value) => adjustmentDraft.updateSpectralRepairRegion(index,value)
+                            onRegionsAppended: values => adjustmentDraft.appendSpectralRepairRegions(values)
+                            onRegionRemoved: index => adjustmentDraft.removeSpectralRepairRegion(index)
+                            onGestureStarted: adjustmentDraft.beginGesture()
+                            onGestureFinished: adjustmentDraft.endGesture()
+                            onAuditionRequested: (selection,bandOnly) => workspace.auditionSpectralSelection(selection,bandOnly)
+                            onClearRequested: adjustmentDraft.clearSpectralRepairRegions()
+                            onRenderedWorkingCopyRequested: { if (!workspace.editingProjectClip) renderedSpectralWorkingCopy.createFromSavedAsset(workspace.asset); }
+                            onRenderedEraseModeRequested: function(enabled) {
+                                workspace.renderedSpectralEraseMode = enabled;
+                                workspace.refreshSpectrogramPreview();
+                            }
+                            onRenderedEraseRequested: function(startMillis, endMillis, lowHertz, highHertz) {
+                                const copy = workspace.activeRenderedSpectralWorkingCopy();
+                                if (!copy || !workspace.hasAsset)
+                                    return;
+                                renderedSpectralWorkingCopy.eraseRegion(
+                                    workspace.asset.id,
+                                    Number(copy.id),
+                                    copy.cachePath,
+                                    startMillis,
+                                    endMillis,
+                                    lowHertz,
+                                    highHertz
+                                );
+                            }
+                            onRenderedWorkingCopyAuditionRequested: {
+                                const copy = workspace.activeRenderedSpectralWorkingCopy();
+                                if (copy)
+                                    player.play(copy.cachePath);
+                            }
+                        }
+
+                        SoundTranscriptPanel {
+                            id: transcriptPanel
+                            visible: workspace.transcriptFocus
+                            SplitView.fillWidth: true; SplitView.fillHeight: true; SplitView.minimumHeight: 330
+                            asset: workspace.asset
+                            revisionKey: JSON.stringify(adjustmentDraft.snapshot())
+                            rangeStart: editorTimeline.hasTimeSelection ? editorTimeline.selectionStartMillis : adjustmentDraft.trimStartMillis
+                            rangeEnd: editorTimeline.hasTimeSelection ? editorTimeline.selectionEndMillis : adjustmentDraft.trimEndMillis
+                            trimStart: adjustmentDraft.trimStartMillis; trimEnd: adjustmentDraft.trimEndMillis
+                            onRangeRequested: (start,end,play) => {
+                                editorTimeline.selectionStartMillis=start; editorTimeline.selectionEndMillis=end; editorTimeline.hasTimeSelection=true;
+                                editorTimeline.fitSelection();
+                                if (play) { workspace.auditionOriginal=true; editorTimeline.loopSelection=true; workspace.playFrom(start); }
+                            }
+                            onEditsRequested: (kind,ranges) => {
+                                const result = adjustmentDraft.editSourceRanges(ranges,kind);
+                                if (result.ok && result.changed) player.stop();
+                                transcriptPanel.finishEdit(result);
+                            }
+                        }
+                        SoundClickRepairPanel {
+                            id: clickRepairPanel
+                            visible: workspace.clickRepairFocus
+                            SplitView.fillWidth: true; SplitView.fillHeight: true; SplitView.minimumHeight: 330
+                            asset: workspace.asset; draft: adjustmentDraft; controller: clickAnalysis
+                            rangeStart: editorTimeline.hasTimeSelection ? editorTimeline.selectionStartMillis : adjustmentDraft.trimStartMillis
+                            rangeEnd: editorTimeline.hasTimeSelection ? editorTimeline.selectionEndMillis : adjustmentDraft.trimEndMillis
+                            onRangeRequested: (start,end,play,original) => {
+                                editorTimeline.selectionStartMillis=start; editorTimeline.selectionEndMillis=end; editorTimeline.hasTimeSelection=true;
+                                editorTimeline.fitSelection();
+                                if (play) { workspace.auditionOriginal=original; editorTimeline.loopSelection=true; workspace.playFrom(start); }
+                            }
+                            onRepairRequested: candidates => {
+                                const result = adjustmentDraft.applyClickRepairs(candidates);
+                                if (result.ok && result.changed) player.stop();
+                                clickRepairPanel.finishEdit(result);
+                            }
+                        }
+
+                        Item {
+                            id: waveformTransportHost
+                            visible: !workspace.hasSecondaryTool
+                            SplitView.fillWidth: true
+                            SplitView.fillHeight: true
+                            SplitView.minimumHeight: Theme.transportHeight
+                        }
+                    }
                 }
             }
-            SoundClickRepairPanel {
-                id: clickRepairPanel
-                visible: workspace.clickRepairFocus
-                SplitView.fillWidth: true; SplitView.fillHeight: true; SplitView.minimumHeight: 330
-                asset: workspace.asset; draft: adjustmentDraft; controller: clickAnalysis
-                rangeStart: editorTimeline.hasTimeSelection ? editorTimeline.selectionStartMillis : adjustmentDraft.trimStartMillis
-                rangeEnd: editorTimeline.hasTimeSelection ? editorTimeline.selectionEndMillis : adjustmentDraft.trimEndMillis
-                onRangeRequested: (start,end,play,original) => {
-                    editorTimeline.selectionStartMillis=start; editorTimeline.selectionEndMillis=end; editorTimeline.hasTimeSelection=true;
-                    editorTimeline.fitSelection();
-                    if (play) { workspace.auditionOriginal=original; editorTimeline.loopSelection=true; workspace.playFrom(start); }
-                }
-                onRepairRequested: candidates => {
-                    const result = adjustmentDraft.applyClickRepairs(candidates);
-                    if (result.ok && result.changed) player.stop();
-                    clickRepairPanel.finishEdit(result);
-                }
+
+            Item {
+                id: analysisTransportHost
+                visible: workspace.hasSecondaryTool
+                Layout.fillWidth: true
+                Layout.preferredHeight: Theme.transportHeight
             }
-            SoundAdjustmentEditor {
-                id: adjustmentEditor
-                visible: !workspace.spectralFocus && !workspace.transcriptFocus && !workspace.clickRepairFocus
-                SplitView.fillWidth: true
-                SplitView.fillHeight: true
-                SplitView.minimumHeight: 330
-                draft: adjustmentDraft
-                meterSource: player
-                analyzer: loudnessAnalyzer
-                sourcePath: workspace.hasAsset ? workspace.asset.path : ""
-                analysisKey: workspace.adjustmentKey()
-                hasTimeSelection: editorTimeline.hasTimeSelection
-                selectionStartMillis: editorTimeline.selectionStartMillis
-                selectionEndMillis: editorTimeline.selectionEndMillis
+
+            Rectangle {
+                parent: workspace.hasSecondaryTool ? analysisTransportHost : waveformTransportHost
+                width: parent.width
+                height: Theme.transportHeight
+                color: Theme.chrome
+
+                Rectangle {
+                    width: parent.width
+                    height: 1
+                    color: Theme.border
+                }
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: Theme.spaceSm
+                    anchors.rightMargin: Theme.spaceSm
+                    spacing: 4
+
+                    EchoIconButton {
+                        source: workspace.ownsActivePlayback() && player.playing ? "qrc:/EchoDesktop/icons/pause.svg" : "qrc:/EchoDesktop/icons/play.svg"
+                        toolTipText: workspace.ownsActivePlayback() && player.playing ? qsTr("Pause") : qsTr("Play")
+                        enabled: workspace.hasAsset && workspace.asset.pathStatus !== "missing"
+                        buttonSize: 32
+                        iconSize: 18
+                        selected: true
+                        selectedSurfaceColor: Theme.accentSurface
+                        onClicked: workspace.togglePlayback()
+                    }
+                    EchoIconButton {
+                        source: "qrc:/EchoDesktop/icons/stop.svg"
+                        toolTipText: qsTr("Stop")
+                        enabled: workspace.ownsActivePlayback()
+                        onClicked: player.stop()
+                    }
+                    Text {
+                        text: workspace.formatDuration(editorTimeline.playbackPositionMillis) + " / " + workspace.formatDuration(adjustmentDraft.sourceDurationMillis)
+                        color: Theme.textPrimary
+                        font.family: "Menlo"
+                        font.pixelSize: Theme.fontSection
+                        font.weight: Font.Medium
+                    }
+
+                    RowLayout {
+                        id: timelineToolsHost
+                        Layout.fillWidth: true
+                    }
+                    Rectangle {
+                        Layout.preferredWidth: 1
+                        Layout.preferredHeight: 14
+                        color: Theme.border
+                    }
+                    EchoSegmentedControl {
+                        Layout.preferredWidth: 118
+                        Accessible.name: qsTr("Audition")
+                        model: [qsTr("Adjusted"), qsTr("Original")]
+                        currentIndex: workspace.auditionOriginal ? 1 : 0
+                        onActivated: index => workspace.setOriginalAudition(index === 1)
+                    }
+                }
             }
         }
 
         Rectangle {
-            Layout.fillWidth: true
-            Layout.preferredHeight: 46
-            radius: Theme.compactControlRadius
-            color: Theme.panelRaised
-            border.width: 1
-            border.color: Theme.border
-
-            RowLayout {
-                anchors.fill: parent
-                anchors.leftMargin: 6
-                anchors.rightMargin: 8
-                spacing: 8
-
-                EchoIconButton {
-                    source: workspace.hasAsset && player.playing && workspace.ownsActivePlayback() ? "qrc:/EchoDesktop/icons/pause.svg" : "qrc:/EchoDesktop/icons/play.svg"
-                    toolTipText: player.playing ? qsTr("Pause") : qsTr("Play")
-                    enabled: workspace.hasAsset && workspace.asset.pathStatus !== "missing"
-                    buttonSize: 36
-                    iconSize: 18
-                    onClicked: workspace.togglePlayback()
-                }
-
-                EchoIconButton {
-                    source: "qrc:/EchoDesktop/icons/stop.svg"
-                    toolTipText: qsTr("Stop")
-                    enabled: workspace.ownsActivePlayback()
-                    buttonSize: 32
-                    iconSize: 15
-                    onClicked: player.stop()
-                }
-
-                Rectangle {
-                    Layout.preferredWidth: 1
-                    Layout.preferredHeight: 20
-                    color: Theme.border
-                }
-
-                Text {
-                    text: workspace.formatDuration(player.position) + " / " + workspace.formatDuration(player.duration)
-                    color: Theme.textPrimary
-                    font.family: "Menlo"
-                    font.pixelSize: Theme.fontBody
-                    font.weight: Font.DemiBold
-                    Layout.preferredWidth: 124
-                }
-
-                Item {
-                    Layout.fillWidth: true
-                }
-
-                Text {
-                    text: qsTr("Audition")
-                    color: Theme.textSecondary
-                    font.pixelSize: Theme.fontMeta
-                }
-
-                EchoButton {
-                    text: qsTr("Adjusted")
-                    ghost: true
-                    selected: !workspace.auditionOriginal
-                    onClicked: workspace.setOriginalAudition(false)
-                }
-
-                EchoButton {
-                    text: qsTr("Original")
-                    ghost: true
-                    selected: workspace.auditionOriginal
-                    onClicked: workspace.setOriginalAudition(true)
-                }
-            }
+            visible: adjustmentEditor.visible
+            Layout.fillHeight: true
+            implicitWidth: 1
+            color: Theme.border
+        }
+        SoundAdjustmentEditor {
+            id: adjustmentEditor
+            visible: workspace.inspectorVisible && workspace.inspectorSpaceAvailable && !workspace.hasSecondaryTool
+            Layout.preferredWidth: Theme.editorInspectorWidth
+            Layout.fillHeight: true
+            draft: adjustmentDraft
+            meterSource: player
+            analyzer: loudnessAnalyzer
+            sourcePath: workspace.hasAsset ? workspace.asset.path : ""
+            analysisKey: workspace.adjustmentKey()
+            hasTimeSelection: editorTimeline.hasTimeSelection
+            selectionStartMillis: editorTimeline.selectionStartMillis
+            selectionEndMillis: editorTimeline.selectionEndMillis
         }
     }
 

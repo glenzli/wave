@@ -8,23 +8,26 @@ Button {
     id: root
 
     property color backgroundColor: Theme.accent
-    property color textColor: Theme.accentText
+    property color textColor: ghost ? Theme.textPrimary : Theme.accentText
     property bool ghost: false
+    property bool compact: false
     /// Selected state for toggle groups (accent-tinted ghost).
     property bool selected: false
 
-    implicitHeight: Theme.controlHeight
-    implicitWidth: Math.max(72, implicitContentWidth + 24)
+    implicitHeight: compact ? Theme.compactControlHeight : Theme.controlHeight
+    implicitWidth: compact ? implicitContentWidth + leftPadding + rightPadding
+                           : Math.max(72, implicitContentWidth + 24)
     padding: 8
-    font.pixelSize: Theme.fontBody
+    verticalPadding: compact ? Theme.spaceXs : padding
+    font.pixelSize: compact ? Theme.fontSection : Theme.fontBody
 
     background: Rectangle {
-        radius: Theme.controlRadius
-        border.width: root.ghost || root.selected ? 1 : 0
-        border.color: root.selected ? Theme.accent : Theme.buttonBorder
+        radius: root.compact ? Theme.compactControlRadius : Theme.controlRadius
+        border.width: root.visualFocus || (!root.compact && (root.ghost || root.selected)) ? 1 : 0
+        border.color: root.visualFocus ? Theme.focusRing : root.selected ? Theme.accent : Theme.buttonBorder
         color: {
             if (!root.enabled) {
-                return Theme.controlQuiet
+                return root.compact && root.ghost ? Theme.transparent : Theme.controlQuiet
             }
             if (root.selected) {
                 return root.down ? Theme.accentSurface
@@ -45,9 +48,9 @@ Button {
     contentItem: Text {
         text: root.text
         color: !root.enabled ? Theme.textDisabled
-                             : root.selected ? Theme.accentSelectionText
-                             : root.ghost ? Theme.textPrimary : root.textColor
+                             : root.selected ? Theme.accentSelectionText : root.textColor
         font: root.font
+        elide: root.compact ? Text.ElideRight : Text.ElideNone
         horizontalAlignment: Text.AlignHCenter
         verticalAlignment: Text.AlignVCenter
     }

@@ -162,6 +162,13 @@ std::uint64_t SourceEditPlan::output_duration_millis() const {
     return output_frame_count_ * 1000U / sample_rate_;
 }
 
+bool SourceEditPlan::unchanged_inside_trim() const {
+    const auto& segment = segments_.front();
+    return segments_.size() == 1 && segment.state == EditSegmentState::Audible
+           && segment.gain == 1.0F && segment.fade_in_frames == 0 && segment.fade_out_frames == 0
+           && segment.gap_after_frames == 0;
+}
+
 std::uint64_t SourceEditPlan::clamp_source_seek_millis(std::uint64_t millis) const {
     const std::uint64_t frame =
         std::clamp(to_frames(millis, sample_rate_), start_frame_, end_frame_ - 1);

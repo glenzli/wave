@@ -68,11 +68,12 @@ Rectangle {
     property var savedRevisionBase: ({})
     property bool revisionConflict: false
     property alias reloadDialog: reloadConfirmation
+    property alias deliveryDialog: exportDialog
     property string errorText: ""
     property bool memorySavedNotice: false
     readonly property string noticeText: memorySavedNotice ? qsTr("This version is now in your memory library.")
         : soundAssemblyController.hasResult && soundAssemblyController.stemCount > 0
-            ? qsTr("Exported %1 stems to %2").arg(soundAssemblyController.stemCount).arg(soundAssemblyController.outputPath) : ""
+            ? qsTr("Exported %1 audio files to %2").arg(soundAssemblyController.stemCount).arg(soundAssemblyController.outputPath) : ""
     property bool sourcesVisible: false
     property bool inspectorVisible: true
     property bool inspectorSpaceAvailable: true
@@ -124,6 +125,7 @@ Rectangle {
     readonly property bool canRedo: redoStack.length > 0
     readonly property bool hasDocument: document && document.id !== undefined
     readonly property var tracks: hasDocument ? document.tracks : []
+    readonly property string timelineTrackOrder: tracks.map(track => track.id).join(",")
     readonly property var buses: hasDocument ? document.buses || [] : []
     readonly property int trackLimit: soundAssemblyController.trackLimit
     readonly property int clipLimit: soundAssemblyController.clipLimit
@@ -502,14 +504,16 @@ Rectangle {
         commitFocusedInput();
         materialPlayer.stop();
         const revision = dirty ? saveRevision() : document;
-        if (revision) {
-            pendingPreviewJson = previewKey;
-            previewStartMillis = playheadMillis < previewRangeStart || playheadMillis >= previewRangeEnd ? previewRangeStart : playheadMillis;
-            playbackOwned = true;
-            const fullTimeline = previewRangeStart === 0 && previewRangeEnd === durationMillis;
-            soundAssemblyController.prepareRangePreview(revision, previewRangeStart, previewRangeEnd,
-                fullTimeline ? previewStartMillis : -1);
-        }
+        if (revision) preparePlayback(revision);
+    }
+
+    function preparePlayback(revision: var): void {
+        pendingPreviewJson = previewKey;
+        previewStartMillis = playheadMillis < previewRangeStart || playheadMillis >= previewRangeEnd ? previewRangeStart : playheadMillis;
+        playbackOwned = true;
+        const fullTimeline = previewRangeStart === 0 && previewRangeEnd === durationMillis;
+        soundAssemblyController.prepareRangePreview(revision, previewRangeStart, previewRangeEnd,
+            fullTimeline ? previewStartMillis : -1);
     }
 
     function exportMix(range: var): bool {
@@ -921,7 +925,15 @@ Rectangle {
         const location = clipLocation(clipId);
         if (!location) return;
         if (kind === "move") {
+            const resume = previewCurrent && playbackOwned && player.playing;
+            const position = previewRangeStart + player.position;
             moveClip(location.trackIndex, clipId, patch.timelineStartMillis);
+            if (resume && !player.active) {
+                seekTo(position);
+                // A move retains the already-resolved source pins. The recovery
+                // checkpoint can persist the draft after playback has restarted.
+                preparePlayback(document);
+            }
             return;
         }
         mutate(next => next.tracks[location.trackIndex].clips[location.clipIndex] = clone(patch));
@@ -1526,9 +1538,11 @@ Rectangle {
                         spacing: 1
                         enabled: !soundAssemblyController.running
                         Repeater {
-                            model: workspace.tracks
+                            objectName: "assemblyTimelineTracks"
+                            // A new document snapshot with the same tracks keeps its lane controls.
+                            model: workspace.timelineTrackOrder ? workspace.timelineTrackOrder.split(",") : []
                             delegate: SoundAssemblyTrack {
-                                required property var modelData
+                                required property string modelData
                                 required property int index
                                 width: trackColumn.width
                                 automationEditing: workspace.automationEditing
@@ -1539,7 +1553,7 @@ Rectangle {
                                 horizontalOffset: timelineFlick.contentX
                                 viewportWidth: timelineFlick.width
                                 anySolo: workspace.tracks.some(track => track.solo)
-                                track: modelData
+                                track: workspace.tracks[index]?.id === modelData ? workspace.tracks[index] : ({clips: []})
                                 trackIndex: index
                                 pixelsPerSecond: workspace.pixelsPerSecond
                                 playheadMillis: workspace.playheadMillis
@@ -1548,7 +1562,7 @@ Rectangle {
                                 groupMoveId: workspace.groupMoveId
                                 groupMoveDelta: workspace.groupMoveDelta
                                 onMovePreviewRequested: (clipId, delta) => { workspace.groupMoveId = clipId; workspace.groupMoveDelta = delta; }
-                                canDeleteTrack: workspace.tracks.length > 1 && workspace.totalClipCount() > modelData.clips.length
+                                canDeleteTrack: workspace.tracks.length > 1 && workspace.totalClipCount() > track.clips.length
                                 headerWidth: workspace.trackHeaderWidth
                                 timelineWidth: workspace.timelineWidth
                                 onSourceDropped: (asset, targetTrack, positionMillis) => {
@@ -1569,7 +1583,7 @@ Rectangle {
                                     })
                                 onTrackDeleteRequested: workspace.deleteTrack(trackIndex)
                                 onTrackMixerRequested: workspace.openTrackMixer(trackIndex)
-                                onVolumeAutomationRequested: workspace.openVolumeAutomation(modelData.id, false)
+                                onVolumeAutomationRequested: workspace.openVolumeAutomation(modelData, false)
                                 onClipSelected: (trackIndex, clipId, modifiers, preserve) => workspace.selectClip(trackIndex, clipId, modifiers, preserve)
                                 onClipPatchRequested: (clipId, patch, kind) => workspace.patchClip(clipId, patch, kind)
                                 onContextRequested: clipMenu.popup()

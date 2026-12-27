@@ -5,6 +5,7 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import EchoDesktop
 import "Timecode.js" as Timecode
+import "WaveAssistantEdits.js" as AssistantEdits
 
 Popup {
     id: review
@@ -20,23 +21,31 @@ Popup {
     property real auditionStartMillis: 0
     property string targetLabel: ""
     property var savedMix: null
-    property var volumeReview: null
+    property var mixReview: null
+    property var clipRows: []
+    property bool dialogueBatch: false
+    property bool batchAudition: false
+    property real batchCueMillis: 0
+    property int focusedClip: -1
+    readonly property var includedClips: clipRows.filter(row => row.included)
     property bool compareMix: true
     property bool heardOriginal: false
     property bool heardEdit: false
     property bool heardSound: false
     property string notice: ""
-    readonly property var details: volumeReview || waveExternalAudioEdit.details || ({})
+    readonly property var details: mixReview || waveExternalAudioEdit.details || ({})
     readonly property bool ready: status === "review_required"
     readonly property bool running: waveExternalAudioEdit.running
     readonly property bool accepting: waveExternalAudioEdit.accepting
-    readonly property bool auditioned: volumeReview ? heardOriginal && heardEdit
+    readonly property bool auditioned: clipRows.length
+        ? includedClips.length > 0 && includedClips.every(row => row.heardOriginal && row.heardEdit)
+        : mixReview ? heardOriginal && heardEdit
         : (!details.edited_path || heardEdit) && (!details.sound_path || heardSound)
     readonly property bool mixAvailable: !!savedMix && !!details.proposed_mix
     readonly property bool listeningToMix: mixAvailable && compareMix
     readonly property bool preparingMix: pendingMixRole.length > 0
-    readonly property real mixStartMillis: details.denoise ? Math.max(0, details.start_ms - 500) : details.start_ms || 0
-    readonly property real mixEndMillis: details.denoise
+    readonly property real mixStartMillis: (details.denoise || batchAudition) ? Math.max(0, details.start_ms - 500) : details.start_ms || 0
+    readonly property real mixEndMillis: (details.denoise || batchAudition)
         ? Math.min(workspace.durationMillis, details.start_ms + details.audition_duration_ms + 500)
         : (details.start_ms || 0) + (details.audition_duration_ms || 0)
     readonly property real auditionDurationMillis: listeningToMix ? mixEndMillis - mixStartMillis : details.audition_duration_ms || 0
@@ -54,6 +63,28 @@ Popup {
         border.color: Theme.border
     }
 
+    function pinnedTimelineJob(clipId: string, plan: var, jobId: string): var {
+        const location = workspace.clipLocation(clipId);
+        if (!location)
+            return null;
+        const track = workspace.tracks[location.trackIndex];
+        const clip = track.clips[location.clipIndex];
+        const pinned = (workspace.document.clipSources || []).find(source => source.clipId === clip.id);
+        const asset = workspace.sourceAsset(clip);
+        if (!pinned || !asset)
+            return null;
+        const offset = clip.sourceStartMillis - clip.timelineStartMillis;
+        const request = {
+            kind: "denoise", asset_id: clip.assetId, adjustment_revision: Number(clip.adjustmentRevisionId),
+            start_ms: plan.start_ms + offset, end_ms: plan.end_ms + offset,
+            target: { project_id: workspace.document.id, revision_id: Number(workspace.document.revisionId),
+                track_id: track.id, clip_id: clip.id, start_ms: plan.start_ms, end_ms: plan.end_ms }
+        };
+        return {request: request, plan: plan, jobId: jobId,
+            source: Object.assign({}, asset, pinned, {id: clip.assetId, adjustmentRevision: clip.adjustmentRevisionId}),
+            title: track.name + " / " + SoundSemantics.sourceTitle(asset)};
+    }
+
     function present(job: var): bool {
         if (visible || shell.processing || !job.plan || !shell.flushDrafts())
             return false;
@@ -63,32 +94,18 @@ Popup {
             || context.selection.clip_id !== job.clip_id || context.selection.start_ms > job.plan.start_ms
             || context.selection.end_ms < job.plan.end_ms)
             return false;
-        const clip = workspace.clipById(context.selection.clip_id);
-        if (!clip)
+        const pinned = pinnedTimelineJob(job.clip_id, job.plan, job.job_id);
+        if (!pinned)
             return false;
-        const pinned = (workspace.document.clipSources || []).find(source => source.clipId === clip.id);
-        const asset = workspace.sourceAsset(clip);
-        if (!pinned || !asset)
-            return false;
-        const savedSource = Object.assign({}, asset, pinned, { id: clip.assetId, adjustmentRevision: clip.adjustmentRevisionId });
-        const offset = clip.sourceStartMillis - clip.timelineStartMillis;
-        const request = {
-            kind: "denoise", asset_id: clip.assetId, adjustment_revision: Number(clip.adjustmentRevisionId),
-            start_ms: job.plan.start_ms + offset, end_ms: job.plan.end_ms + offset,
-            target: { project_id: job.project_id, revision_id: job.revision_id,
-                track_id: context.selection.track_id, clip_id: clip.id,
-                start_ms: job.plan.start_ms, end_ms: job.plan.end_ms }
-        };
         player.stop();
         workspace.stopPlayback();
         materialPlayer.stop();
         proposal = job;
-        volumeReview = null;
+        mixReview = null;
         savedMix = workspace.clone(workspace.document);
         compareMix = true;
         preparedMixRole = "";
-        const track = workspace.tracks.find(value => value.id === context.selection.track_id);
-        targetLabel = (track ? track.name + " / " : "") + SoundSemantics.sourceTitle(asset);
+        targetLabel = pinned.title;
         status = "running";
         notice = "";
         heardEdit = false;
@@ -96,7 +113,31 @@ Popup {
         playingRole = "";
         shell.requestActivate();
         open();
-        waveExternalAudioEdit.requestPlan(request, savedSource, job.plan, savedMix, job.job_id, inferencePrefs.runtimeEndpoint);
+        waveExternalAudioEdit.requestPlan(pinned.request, pinned.source, pinned.plan, savedMix, pinned.jobId, inferencePrefs.runtimeEndpoint);
+        return true;
+    }
+
+    function presentDialogue(id: string, draft: var): bool {
+        if (visible || !workspace.hasDocument)
+            return false;
+        const jobs = [];
+        for (const edit of draft.edits) {
+            const job = pinnedTimelineJob(edit.clip_id, edit.plan, backend.newAssemblyObjectId());
+            if (!job)
+                return false;
+            jobs.push(job);
+        }
+        startMixReview(id, draft, qsTr("Dialogue repairs"));
+        dialogueBatch = true;
+        if (!waveExternalAudioEdit.requestDialogue(jobs, savedMix, inferencePrefs.runtimeEndpoint)) {
+            proposal = null;
+            savedMix = null;
+            status = "";
+            dialogueBatch = false;
+            return false;
+        }
+        status = "running";
+        open();
         return true;
     }
 
@@ -108,14 +149,51 @@ Popup {
         const end = Math.min(workspace.durationMillis, Math.max(...times) + 750, start + 60000);
         if (!(end > start))
             return false;
+        const targets = new Set(edits.edits.map(point => point.track_id));
+        startMixReview(id, edits, workspace.tracks.filter(track => targets.has(track.id)).map(track => track.name).join(" · "));
+        mixReview = {proposed_mix: candidate, start_ms: start, end_ms: end, audition_duration_ms: end - start};
+        open();
+        return true;
+    }
+
+    function presentClipGains(id: string, draft: var, gains: var): bool {
+        if (visible || !workspace.hasDocument)
+            return false;
+        const rows = [];
+        for (const gain of gains) {
+            const location = workspace.clipLocation(gain.clip_id);
+            if (!location)
+                return false;
+            const track = workspace.tracks[location.trackIndex];
+            const clip = track.clips[location.clipIndex];
+            rows.push({
+                gain: gain, title: track.name + " / " + workspace.sourceName(clip),
+                start: clip.timelineStartMillis,
+                end: clip.timelineStartMillis + clip.sourceEndMillis - clip.sourceStartMillis,
+                included: true, heardOriginal: false, heardEdit: false
+            });
+        }
+        rows.sort((left, right) => left.start - right.start);
+        startMixReview(id, draft, qsTr("Dialogue clip gain"));
+        clipRows = rows;
+        if (!focusClip(0)) {
+            clipRows = [];
+            proposal = null;
+            savedMix = null;
+            status = "";
+            return false;
+        }
+        open();
+        return true;
+    }
+
+    function startMixReview(id: string, draft: var, label: string): void {
         player.stop();
         workspace.stopPlayback();
         stopAudition();
-        proposal = {assistant_id: id, volumeEdits: edits};
+        proposal = {assistant_id: id, draft: draft};
         savedMix = workspace.copyAssembly(workspace.document);
-        volumeReview = {proposed_mix: candidate, start_ms: start, end_ms: end, audition_duration_ms: end - start};
-        const targets = new Set(edits.edits.map(point => point.track_id));
-        targetLabel = workspace.tracks.filter(track => targets.has(track.id)).map(track => track.name).join(" · ");
+        targetLabel = label;
         compareMix = true;
         preparedMixRole = "";
         heardOriginal = false;
@@ -123,8 +201,87 @@ Popup {
         heardSound = false;
         notice = "";
         status = "review_required";
-        open();
+    }
+
+    function focusClip(index: int): bool {
+        const row = clipRows[index];
+        if (!row || (index === focusedClip && !batchAudition))
+            return false;
+        if (row.error) {
+            notice = row.error;
+            return false;
+        }
+        let preview = row.preview;
+        if (dialogueBatch) {
+            const result = waveExternalAudioEdit.dialoguePreview([row.preview.batch_index], savedMix);
+            if (!result.proposed_mix) {
+                notice = result.error;
+                return false;
+            }
+            preview = Object.assign({}, row.preview, result);
+        } else {
+            const candidate = AssistantEdits.projectAssembly(workspace, [row.gain]);
+            if (!candidate)
+                return false;
+            const end = Math.min(row.end, row.start + 10000);
+            preview = {proposed_mix: candidate, start_ms: row.start, end_ms: end, audition_duration_ms: end - row.start};
+        }
+        stopAudition();
+        batchAudition = false;
+        focusedClip = index;
+        preparedMixRole = "";
+        notice = "";
+        mixReview = preview;
+        heardOriginal = row.heardOriginal;
+        heardEdit = row.heardEdit;
         return true;
+    }
+
+    function previewIncludedDialogue(): bool {
+        if (!dialogueBatch || !ready || !includedClips.length)
+            return false;
+        const result = waveExternalAudioEdit.dialoguePreview(includedClips.map(row => row.preview.batch_index), savedMix);
+        if (!result.proposed_mix) {
+            stopAudition();
+            notice = result.error;
+            return false;
+        }
+        const start = Math.min(...includedClips.map(row => row.start));
+        const end = Math.max(...includedClips.map(row => row.end));
+        stopAudition();
+        preparedMixRole = "";
+        batchCueMillis = 0;
+        notice = "";
+        mixReview = {proposed_mix: result.proposed_mix, start_ms: start, end_ms: end, audition_duration_ms: end - start};
+        batchAudition = true;
+        return true;
+    }
+
+    function jumpToBatchRepair(index: int): void {
+        const row = includedClips[index];
+        if (!batchAudition || !row || preparingMix)
+            return;
+        batchCueMillis = Math.max(0, row.start - 500 - mixStartMillis);
+        if (materialPlayer.active && playingRole)
+            materialPlayer.seek(batchCueMillis);
+    }
+
+    function setIncluded(index: int, included: bool): void {
+        updateClipRow(index, {included: included});
+        if (!batchAudition)
+            return;
+        if (!previewIncludedDialogue()) {
+            const first = clipRows.findIndex(row => !row.error);
+            if (first >= 0) focusClip(first);
+        }
+    }
+
+    function updateClipRow(index: int, changes: var): void {
+        if (!clipRows[index])
+            return;
+        const rows = clipRows.slice();
+        rows[index] = Object.assign({}, rows[index], changes);
+        clipRows = rows;
     }
 
     function report(state: string, result: var): void {
@@ -132,18 +289,19 @@ Popup {
             return;
         if (proposal.assistant_id) {
             if (state === "applied" || state === "dismissed")
-                waveAssistant.resolve(proposal.assistant_id, state);
+                waveAssistant.resolve(proposal.assistant_id, state, result && result.applied_clip_ids || [],
+                    result && result.applied_dialogue_ranges || []);
         } else {
             waveExternalMcp.report(proposal.job_id, state, result || ({}));
         }
     }
 
     function audition(role: string, path: string): void {
-        if (!ready || (!path && !volumeReview) || preparingMix)
+        if (!ready || (!path && !mixReview) || preparingMix)
             return;
         const stop = materialPlayer.active && playingRole === role;
         const compare = materialPlayer.active && playingRole && playingRole !== "sound" && role !== "sound";
-        const position = compare ? materialPlayer.position : 0;
+        const position = compare ? materialPlayer.position : batchAudition ? batchCueMillis : 0;
         auditionStartMillis = position < auditionDurationMillis ? position : 0;
         stopAudition();
         if (stop)
@@ -155,7 +313,7 @@ Popup {
                 playMix(role);
                 return;
             }
-            if (volumeReview && preparedMixRole && waveProposalMix.updatePreviewMix(revision, false)) {
+            if (mixReview && preparedMixRole && waveProposalMix.updatePreviewMix(revision, false)) {
                 preparedMixRole = role;
                 playMix(role);
                 return;
@@ -179,6 +337,8 @@ Popup {
 
     function playMix(role: string): void {
         playingRole = role;
+        if (shell.dialogueValidation)
+            materialPlayer.armFirstDeviceReadTiming();
         if (!waveProposalMix.playPreview(auditionStartMillis)) {
             notice = waveProposalMix.errorText;
             playingRole = "";
@@ -189,13 +349,26 @@ Popup {
         if (!ready || !auditioned || preparingMix || !shell.flushDrafts())
             return;
         stopAudition();
-        if (volumeReview) {
-            if (!shell.adoptAssistantVolume(proposal.assistant_id, proposal.volumeEdits)) {
-                notice = qsTr("The project changed. Ask again before applying the automation.");
+        if (dialogueBatch) {
+            if (!shell.assistantProposalIsCurrent(proposal.assistant_id, proposal.draft)) {
+                notice = qsTr("The project changed. Ask again before applying the edit.");
+                return;
+            }
+            status = "applying";
+            if (!waveExternalAudioEdit.acceptDialogue(includedClips.map(row => row.preview.batch_index)))
+                status = "review_required";
+            return;
+        }
+        if (mixReview) {
+            const applied = clipRows.length
+                ? shell.adoptAssistantClipGains(proposal.assistant_id, proposal.draft, includedClips.map(row => row.gain.clip_id))
+                : shell.adoptAssistantVolume(proposal.assistant_id, proposal.draft);
+            if (!applied) {
+                notice = qsTr("The project changed. Ask again before applying the edit.");
                 return;
             }
             proposal = null;
-            volumeReview = null;
+            mixReview = null;
             status = "";
             close();
             return;
@@ -213,8 +386,8 @@ Popup {
         proposal = null;
         status = "";
         stopAudition();
-        if (!volumeReview) waveExternalAudioEdit.discard();
-        volumeReview = null;
+        if (!mixReview || dialogueBatch) waveExternalAudioEdit.discard();
+        mixReview = null;
         close();
     }
 
@@ -223,7 +396,12 @@ Popup {
     }
 
     function operationSummary(): string {
-        if (volumeReview)
+        if (batchAudition)
+            return qsTr("Selected repairs");
+        const row = clipRows[focusedClip];
+        if (row && row.gain)
+            return qsTr("Clip gain %1 dB").arg(row.gain.value / 100);
+        if (mixReview && !dialogueBatch)
             return qsTr("Volume automation");
         const labels = [];
         if (details.trim) labels.push(qsTr("Keep the displayed range"));
@@ -238,14 +416,20 @@ Popup {
     Connections {
         target: materialPlayer
         function onPositionChanged(): void {
-            if (!review.ready || materialPlayer.position <= review.auditionStartMillis || materialPlayer.errorText)
+            if (!review.ready || review.batchAudition || materialPlayer.position <= review.auditionStartMillis || materialPlayer.errorText)
                 return;
             if (review.playingRole === "edit") {
                 const editStart = review.listeningToMix ? review.details.start_ms - review.mixStartMillis : 0;
-                if (materialPlayer.position > editStart && review.auditionStartMillis < editStart + review.details.audition_duration_ms)
+                if (!review.heardEdit && materialPlayer.position > editStart && review.auditionStartMillis < editStart + review.details.audition_duration_ms) {
                     review.heardEdit = true;
+                    review.updateClipRow(review.focusedClip, {heardEdit: true});
+                }
             }
-            if (review.playingRole === "original") review.heardOriginal = true;
+            if (review.playingRole === "original" && !review.heardOriginal
+                && (!review.dialogueBatch || materialPlayer.position > review.details.start_ms - review.mixStartMillis)) {
+                review.heardOriginal = true;
+                review.updateClipRow(review.focusedClip, {heardOriginal: true});
+            }
             if (review.playingRole === "sound") review.heardSound = true;
         }
     }
@@ -269,7 +453,32 @@ Popup {
     Connections {
         target: waveExternalAudioEdit
         function onStateChanged(): void {
-            if (!review.proposal || review.volumeReview || waveExternalAudioEdit.running || waveExternalAudioEdit.accepting)
+            if (!review.proposal || waveExternalAudioEdit.running || waveExternalAudioEdit.accepting)
+                return;
+            if (review.dialogueBatch) {
+                if (waveExternalAudioEdit.error) {
+                    review.notice = waveExternalAudioEdit.error;
+                    review.status = review.mixReview ? "review_required" : "failed";
+                } else if (review.status === "running") {
+                    const previews = waveExternalAudioEdit.details.dialogue_rows;
+                    if (!previews || !previews.length)
+                        return;
+                    review.clipRows = previews.map(item => {
+                        const location = workspace.clipLocation(item.clip_id);
+                        const track = workspace.tracks[location.trackIndex];
+                        return {preview: item, title: track.name + " / " + workspace.sourceName(track.clips[location.clipIndex]),
+                            start: item.start_ms, end: item.end_ms, error: item.error || "",
+                            included: !item.error, heardOriginal: false, heardEdit: false};
+                    }).sort((a, b) => a.start - b.start);
+                    const first = review.clipRows.findIndex(row => !row.error);
+                    if (first >= 0 && review.focusClip(first))
+                        review.status = "review_required";
+                    else
+                        review.status = "failed";
+                }
+                return;
+            }
+            if (review.mixReview)
                 return;
             if (waveExternalAudioEdit.error) {
                 if (review.status === "running" || review.status === "applying")
@@ -310,7 +519,12 @@ Popup {
     onClosed: {
         stopAudition();
         savedMix = null;
+        mixReview = null;
         preparedMixRole = "";
+        focusedClip = -1;
+        clipRows = [];
+        dialogueBatch = false;
+        batchAudition = false;
     }
 
     contentItem: ColumnLayout {
@@ -340,13 +554,78 @@ Popup {
             text: review.running ? qsTr("Preparing the requested edits…")
                 : review.accepting ? qsTr("Applying the proposal…")
                 : review.preparingMix ? qsTr("Preparing the mix audition…")
+                : review.dialogueBatch ? qsTr("Listen to each repair in context. Audition the checked repairs together before applying.")
+                : review.clipRows.length ? qsTr("Choose the clips to apply. Listen to both mixes for each included clip.")
                 : review.listeningToMix ? qsTr("Compare the edit with the other tracks and bus effects in place.")
                 : qsTr("Audition the candidates, then apply the proposal together.")
             color: Theme.textSecondary
             wrapMode: Text.WordWrap
         }
+        ListView {
+            id: reviewClips
+            visible: review.clipRows.length > 0
+            Layout.fillWidth: true
+            Layout.preferredHeight: Math.min(contentHeight, 144)
+            model: review.clipRows
+            clip: true
+            ScrollBar.vertical: ScrollBar { }
+            delegate: RowLayout {
+                required property int index
+                required property var modelData
+                width: reviewClips.width - Theme.spaceSm
+                EchoCheckBox {
+                    checked: modelData.included
+                    enabled: !modelData.error && !review.accepting
+                    Accessible.name: review.dialogueBatch ? qsTr("Include repair at %1").arg(Timecode.format(modelData.start))
+                        : qsTr("Include %1").arg(modelData.title)
+                    onToggled: review.setIncluded(index, checked)
+                }
+                EchoButton {
+                    Layout.fillWidth: true
+                    text: modelData.title
+                    compact: true
+                    ghost: true
+                    selected: !review.batchAudition && review.focusedClip === index
+                    enabled: !review.accepting
+                    onClicked: review.focusClip(index)
+                }
+                Label {
+                    text: Timecode.format(modelData.start)
+                    color: Theme.textMuted
+                }
+                Label {
+                    text: modelData.error ? qsTr("Unavailable") : qsTr("Auditioned")
+                    visible: !!modelData.error || (modelData.heardOriginal && modelData.heardEdit)
+                    color: modelData.error ? Theme.warningText : Theme.textSecondary
+                }
+            }
+        }
+        RowLayout {
+            visible: review.dialogueBatch && review.ready && review.includedClips.length > 0
+            Layout.fillWidth: true
+            EchoButton {
+                objectName: "auditionSelectedDialogue"
+                text: qsTr("Audition selected repairs")
+                compact: true
+                selected: review.batchAudition
+                enabled: !review.preparingMix && !review.accepting
+                onClicked: review.previewIncludedDialogue()
+            }
+            EchoComboBox {
+                id: batchJump
+                Layout.fillWidth: true
+                visible: review.batchAudition
+                enabled: !review.preparingMix
+                Accessible.name: qsTr("Jump to a repair")
+                model: [qsTr("Jump to a repair"), ...review.includedClips.map(row => Timecode.format(row.start))]
+                onActivated: index => {
+                    if (index > 0) review.jumpToBatchRepair(index - 1);
+                    currentIndex = 0;
+                }
+            }
+        }
         EchoSegmentedControl {
-            visible: review.mixAvailable && review.ready && !review.volumeReview
+            visible: review.mixAvailable && review.ready && !review.mixReview
             model: [qsTr("Project mix"), qsTr("Isolated clip")]
             currentIndex: review.compareMix ? 0 : 1
             onActivated: index => {
@@ -359,7 +638,7 @@ Popup {
         }
         Label {
             Layout.fillWidth: true
-            visible: review.ready && review.listeningToMix && (!!review.details.denoise || !!review.volumeReview)
+            visible: review.ready && review.listeningToMix && (!!review.details.denoise || !!review.mixReview)
             text: qsTr("Listening window %1").arg(review.range(review.mixStartMillis, review.mixEndMillis))
             color: Theme.textMuted
         }
@@ -377,7 +656,7 @@ Popup {
             delegate: RowLayout {
                 required property var modelData
                 Layout.fillWidth: true
-                visible: !!modelData.path || (!!review.volumeReview && modelData.roleName !== "sound")
+                visible: !!modelData.path || (!!review.mixReview && modelData.roleName !== "sound")
                 Label {
                     Layout.fillWidth: true
                     text: modelData.label
@@ -395,7 +674,7 @@ Popup {
                     readonly property bool playing: materialPlayer.active && review.playingRole === modelData.roleName
                     source: playing ? "qrc:/EchoDesktop/icons/stop.svg" : "qrc:/EchoDesktop/icons/play.svg"
                     toolTipText: playing ? qsTr("Stop %1").arg(modelData.label) : qsTr("Audition %1").arg(modelData.label)
-                    enabled: review.ready && !review.preparingMix && (!!modelData.path || !!review.volumeReview)
+                    enabled: review.ready && !review.preparingMix && (!!modelData.path || !!review.mixReview)
                     onClicked: review.audition(modelData.roleName, modelData.path)
                 }
             }
@@ -409,7 +688,7 @@ Popup {
         }
         Label {
             Layout.fillWidth: true
-            visible: review.ready && (!!review.details.edited_path || !!review.volumeReview)
+            visible: review.ready && (!!review.details.edited_path || !!review.mixReview)
             text: qsTr("Switch takes during playback to compare at the same time.")
             color: Theme.textMuted
             wrapMode: Text.Wrap

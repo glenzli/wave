@@ -5,6 +5,9 @@ use super::{
     GainEnvelopePoint, SoundAssembly, dubbing,
 };
 use crate::{AssemblyClipId, AssemblyTrackId, AssetId, FadeCurve};
+use std::collections::BTreeSet;
+
+const DIALOGUE_GAIN_EDGE_MILLIS: u64 = 40;
 
 /// Returns the replacement clip ids in candidate role order. Separation
 /// places vocals in the target track and the accompaniment in a new track.
@@ -40,6 +43,85 @@ fn sliced_envelope(original: &GainEnvelope, start: u64, end: u64) -> GainEnvelop
         enabled: original.enabled,
         points,
     }
+}
+
+fn smooth_dialogue_gain(
+    clip: &mut AssemblyClip,
+    delta: i16,
+    joins_left: bool,
+    joins_right: bool,
+) -> Result<(), String> {
+    let start = clip.source_start_millis;
+    let end = clip.source_end_millis;
+    let duration = end - start;
+    let edge = DIALOGUE_GAIN_EDGE_MILLIS.min(if joins_left && joins_right {
+        duration / 2
+    } else {
+        duration
+    });
+    if edge == 0 {
+        return Err("the selected gain repair is too short for a transition".into());
+    }
+    let existing = &clip.gain_envelope;
+    let mut times = BTreeSet::from([start, end]);
+    if existing.enabled {
+        times.extend(
+            existing
+                .points
+                .iter()
+                .map(|point| point.source_millis)
+                .filter(|&time| start < time && time < end),
+        );
+    }
+    for step in 0..=8 {
+        let distance = edge * step / 8;
+        if joins_left {
+            times.insert(start + distance);
+        }
+        if joins_right {
+            times.insert(end - distance);
+        }
+    }
+    let levels: Vec<_> = times
+        .into_iter()
+        .map(|time| {
+            let left = if joins_left { time - start } else { edge };
+            let right = if joins_right { end - time } else { edge };
+            let progress = left.min(right).min(edge) as f64 / edge as f64;
+            let amount = progress * progress * (3.0 - 2.0 * progress);
+            let prior = if existing.enabled && !existing.points.is_empty() {
+                existing.gain_at(time)
+            } else {
+                0
+            };
+            (
+                time,
+                i32::from(clip.gain_centibels)
+                    + i32::from(prior)
+                    + (f64::from(delta) * amount).round() as i32,
+            )
+        })
+        .collect();
+    // Preserve the authored fader where possible. Rebase only when the
+    // combined curve needs a different fader to fit the envelope's bounds.
+    let lower = (levels.iter().map(|(_, level)| *level).max().unwrap() - 1200).max(-2400);
+    let upper = (levels.iter().map(|(_, level)| *level).min().unwrap() + 9600).min(1200);
+    if lower > upper {
+        return Err("the dialogue repair exceeds the clip gain envelope range".into());
+    }
+    let base = i32::from(clip.gain_centibels).clamp(lower, upper);
+    clip.gain_centibels = base as i16;
+    clip.gain_envelope = GainEnvelope {
+        enabled: true,
+        points: levels
+            .into_iter()
+            .map(|(source_millis, level)| GainEnvelopePoint {
+                source_millis,
+                gain_centibels: (level - base) as i16,
+            })
+            .collect(),
+    };
+    Ok(())
 }
 
 /// Performs one exact replacement or separates a selected interval into two
@@ -164,6 +246,38 @@ impl SoundAssembly {
         replacement_asset: Option<AssetId>,
         gain_delta: Option<i16>,
     ) -> Result<ProcessedAssembly, String> {
+        self.edit_selection(placement, trim, replacement_asset, gain_delta, None)
+    }
+
+    /// Edit a dialogue interval, easing local gain back to the original at
+    /// an internal cut. Use the pinned end even when a later repair has
+    /// already split this clip. Original pieces keep their authored envelopes.
+    /// # Errors
+    /// Rejects incompatible ranges, fades and gain curves.
+    pub fn edit_dialogue_selection(
+        &self,
+        placement: DubbingPlacement,
+        replacement_asset: Option<AssetId>,
+        gain_delta: Option<i16>,
+        original_end_millis: u64,
+    ) -> Result<ProcessedAssembly, String> {
+        self.edit_selection(
+            placement,
+            false,
+            replacement_asset,
+            gain_delta,
+            Some(original_end_millis),
+        )
+    }
+
+    fn edit_selection(
+        &self,
+        placement: DubbingPlacement,
+        trim: bool,
+        replacement_asset: Option<AssetId>,
+        gain_delta: Option<i16>,
+        dialogue_end_millis: Option<u64>,
+    ) -> Result<ProcessedAssembly, String> {
         placement.validate(self, DubbingMode::Replace)?;
         let target = placement.clip_id.ok_or("select one clip")?;
         let mut document = self.clone();
@@ -206,7 +320,7 @@ impl SoundAssembly {
             0
         };
         edited.fade_out_millis = if end == last { clip.fade_out_millis } else { 0 };
-        edited.gain_centibels = edited
+        let static_gain = edited
             .gain_centibels
             .checked_add(gain_delta.unwrap_or(0))
             .ok_or("clip gain out of range")?;
@@ -221,6 +335,17 @@ impl SoundAssembly {
             );
             edited.source_start_millis = 0;
             edited.source_end_millis = end - start;
+        }
+        let joins_right = dialogue_end_millis.is_some_and(|original_end| end < original_end);
+        if let Some(delta) =
+            gain_delta.filter(|_| dialogue_end_millis.is_some() && (start > first || joins_right))
+        {
+            if !(-2400..=1200).contains(&static_gain) {
+                return Err("clip gain out of range".into());
+            }
+            smooth_dialogue_gain(&mut edited, delta, start > first, joins_right)?;
+        } else {
+            edited.gain_centibels = static_gain;
         }
         let id = edited.id;
         let index_in_pieces = usize::from(

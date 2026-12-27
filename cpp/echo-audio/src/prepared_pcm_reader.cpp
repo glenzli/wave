@@ -33,6 +33,9 @@ void PreparedPcmSource::publish_bytes(std::uint64_t size) {
         if (size <= available_bytes_)
             return;
         available_bytes_ = size;
+        if (next_notification_byte_ == 0 || size < next_notification_byte_)
+            return;
+        next_notification_byte_ = 0;
     }
     changed_.notify_all();
 }
@@ -69,8 +72,13 @@ void PreparedPcmSource::wait_for_bytes(
 ) const {
     std::unique_lock lock(mutex_);
     const auto cancelled = [&] { return callbacks.cancelled && callbacks.cancelled(); };
-    while (available_bytes_ < size && !finished_ && !cancelled())
+    while (available_bytes_ < size && !finished_ && !cancelled()) {
+        // A far seek may wait through thousands of writes. Wake readers when
+        // the earliest requested byte arrives, while still checking cancellation.
+        if (next_notification_byte_ == 0 || size < next_notification_byte_)
+            next_notification_byte_ = size;
         changed_.wait_for(lock, std::chrono::milliseconds(10));
+    }
     if (cancelled())
         throw OfflineRenderCancelled();
     if (failed_ || (available_bytes_ < size && cached_path_.empty()))

@@ -193,7 +193,8 @@ Item {
     function step() {
         const render = soundAssemblyController;
         require(!independentEditor.errorText, independentEditor.errorText);
-        require(!render.errorText, render.errorText);
+        if (stage !== 114 && stage !== 115)
+            require(!render.errorText, render.errorText);
         switch (stage) {
         case 100:
             if (!shell.ready || independentEditor.busy || shell.assets.length < 12)
@@ -235,6 +236,13 @@ Item {
                 started = Date.now();
                 render.exportAssembly(assembly.document, url("Interview reopened master.flac"));
                 stage = 110;
+                return;
+            }
+            if (phase === "interview-storage") {
+                render.exportOptions = {format: "wav_pcm24", sampleRate: 48000, channels: 2};
+                started = Date.now();
+                render.exportAssembly(assembly.document, url("limited/Interview master.wav"));
+                stage = 114;
                 return;
             }
             require(transportOnly || phase === "interview-deliver", "unknown interview check phase");
@@ -386,6 +394,37 @@ Item {
                 playbackMetrics[sampleIndex].sourcesReused = render.reusedSourceCount;
                 continueAfterSample();
             }
+            break;
+        case 114:
+            if (render.running)
+                return;
+            require(!render.hasResult && /Not enough disk space|磁盘空间不足/.test(render.errorText),
+                render.errorText || "master was admitted to a volume with insufficient space");
+            facts.masterAdmissionMillis = Date.now() - started;
+            started = Date.now();
+            render.exportStems(assembly.document, url("limited"), false);
+            stage = 115;
+            break;
+        case 115:
+            if (render.running)
+                return;
+            require(!render.hasResult && /Not enough disk space|磁盘空间不足/.test(render.errorText),
+                render.errorText || "stems were admitted to a volume with insufficient space");
+            facts.stemsAdmissionMillis = Date.now() - started;
+            render.exportAssembly(assembly.document, url("Interrupted master.wav"));
+            stage = 116;
+            break;
+        case 116:
+            require(render.running, "render completed before the cancellation check");
+            if (render.progress < 0.62)
+                return;
+            render.cancel();
+            require(!render.running && !render.hasResult, "interrupted delivery returned a result");
+            facts.cancelledDelivery = true;
+            render.exportOptions = {format: "flac24", sampleRate: 48000, channels: 2};
+            started = Date.now();
+            render.exportAssembly(assembly.document, url("Interview reopened master.flac"));
+            stage = 110;
             break;
         }
     }

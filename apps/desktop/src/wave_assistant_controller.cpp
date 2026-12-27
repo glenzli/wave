@@ -63,6 +63,7 @@ WaveAssistantController::WaveAssistantController(const QString& catalog, QObject
                 emit projectChanged();
             }
         }
+        busy_ = false;
         emit stateChanged();
     });
 }
@@ -157,13 +158,26 @@ bool WaveAssistantController::validate(const QString& id, const QVariantMap& con
         return false;
     }
 }
-bool WaveAssistantController::resolve(const QString& id, const QString& status) {
+bool WaveAssistantController::resolve(
+    const QString& id,
+    const QString& status,
+    const QVariantList& clipIds,
+    const QVariantList& dialogueRanges
+) {
     if (busy() || !assistant_)
         return false;
     try {
-        readHistory(
-            fromRust((*assistant_)->wave_assistant_resolve(id.toStdString(), status.toStdString()))
-        );
+        readHistory(fromRust((*assistant_)
+                                 ->wave_assistant_resolve(
+                                     id.toStdString(),
+                                     status.toStdString(),
+                                     QJsonDocument::fromVariant(clipIds)
+                                         .toJson(QJsonDocument::Compact)
+                                         .toStdString(),
+                                     QJsonDocument::fromVariant(dialogueRanges)
+                                         .toJson(QJsonDocument::Compact)
+                                         .toStdString()
+                                 )));
         emit projectChanged();
         return true;
     } catch (const rust::Error& error) {
@@ -192,6 +206,7 @@ void WaveAssistantController::begin(
     else
         error_.clear();
     const auto* owner = &**assistant_;
+    busy_ = true;
     watcher_.setFuture(QtConcurrent::run([owner, kind, provider, value] {
         Result result{kind, provider, {}, {}};
         try {

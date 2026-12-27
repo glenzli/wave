@@ -27,25 +27,10 @@ Rectangle {
     property bool anySolo: false
     property bool automationEditing: false
     property var meterPeaks: ({})
+    readonly property string clipOrder: track.clips.map(clip => clip.id).join(",")
     readonly property color trackColor: Theme.assemblyTrackColors[trackIndex % 8]
-    readonly property var crossfades: {
-        const pairs = [];
-        for (let a = 0; a < track.clips.length; ++a)
-            for (let b = a + 1; b < track.clips.length; ++b) {
-                const pair = Editing.crossfade(track.clips[a], track.clips[b]);
-                if (!pair)
-                    continue;
-                const first = track.clips.find(clip => clip.id === pair.first), second = track.clips.find(clip => clip.id === pair.second);
-                if (first.fadeOutMillis === pair.duration && second.fadeInMillis === pair.duration)
-                    pairs.push({
-                        start: second.timelineStartMillis,
-                        duration: pair.duration,
-                        outgoing: first.fadeOutCurve,
-                        incoming: second.fadeInCurve
-                    });
-            }
-        return pairs;
-    }
+    readonly property var crossfades: Editing.crossfadeOverlays(track.clips)
+    readonly property real laneViewportWidth: Math.max(0, viewportWidth - headerWidth)
     signal sourceDropped(var asset, int trackIndex, real positionMillis)
     signal clipEditRequested(int trackIndex, string clipId)
     signal trackValueRequested(int trackIndex, string key, var value)
@@ -100,64 +85,95 @@ Rectangle {
             }
         }
         Repeater {
-            model: trackRow.track.clips
-            delegate: SoundAssemblyClip {
-                required property var modelData
-                clipData: modelData
-                sourceAsset: trackRow.assetFor(modelData)
-                automationEditing: trackRow.automationEditing
-                title: {
-                    const source = trackRow.assetFor(modelData);
-                    return SoundSemantics.sourceTitle(source) || qsTr("Unavailable source");
+            model: trackRow.clipOrder ? trackRow.clipOrder.split(",") : []
+            delegate: Loader {
+                id: clipLoader
+                required property string modelData
+                required property int index
+                readonly property var clip: trackRow.track.clips[index]?.id === modelData ? trackRow.track.clips[index] : null
+                readonly property bool selected: trackRow.selectedClipIds.includes(modelData)
+                readonly property real moveOffset: selected && trackRow.groupMoveId && trackRow.groupMoveId !== modelData
+                    ? trackRow.groupMoveDelta : 0
+                readonly property real start: clip ? Theme.timelineEndPadding
+                    + (clip.timelineStartMillis + moveOffset) * trackRow.pixelsPerSecond / 1000 : 0
+                readonly property real end: clip ? start + Editing.duration(clip) * trackRow.pixelsPerSecond / 1000 : 0
+                property bool activeGesture: false
+                // Keep the active drag alive if it leaves the window. Nearby clips load
+                // before they are needed as the viewport scrolls.
+                active: !!clip && (activeGesture || (end >= trackRow.horizontalOffset - 160
+                    && start <= trackRow.horizontalOffset + trackRow.laneViewportWidth + 160))
+                z: activeGesture ? 5 : selected ? 3 : 1
+                anchors.fill: lane
+                sourceComponent: Item {
+                    SoundAssemblyClip {
+                        clipData: clipLoader.clip || ({id: clipLoader.modelData, sourceStartMillis: 0, sourceEndMillis: 0, timelineStartMillis: 0})
+                        sourceAsset: trackRow.assetFor(clipData)
+                        automationEditing: trackRow.automationEditing
+                        title: SoundSemantics.sourceTitle(sourceAsset) || qsTr("Unavailable source")
+                        sourceSpans: trackRow.spansFor(clipData)
+                        sourceDuration: sourceSpans.length ? sourceSpans[sourceSpans.length - 1].end : clipData.sourceEndMillis
+                        originalDuration: Number(sourceAsset.durationMillis || sourceDuration)
+                        waveformLevels: trackRow.waveforms[clipData.assetId] || []
+                        pixelsPerSecond: trackRow.pixelsPerSecond
+                        timelineInset: Theme.timelineEndPadding
+                        selected: clipLoader.selected
+                        groupMoveOffset: clipLoader.moveOffset
+                        onGestureActiveChanged: clipLoader.activeGesture = gestureActive
+                        onMovePreviewRequested: delta => trackRow.movePreviewRequested(delta === 0 ? "" : clipData.id, delta)
+                        trackColor: trackRow.trackColor
+                        snapPosition: trackRow.snapPosition
+                        viewportStart: trackRow.horizontalOffset
+                        viewportWidth: trackRow.laneViewportWidth
+                        opacity: clipData.muted || trackRow.track.muted || (trackRow.anySolo && !trackRow.track.solo) ? 0.38 : 1
+                        onSelectedRequested: (modifiers, preserve) => trackRow.clipSelected(trackRow.trackIndex, clipData.id, modifiers, preserve)
+                        onEditRequested: trackRow.clipEditRequested(trackRow.trackIndex, clipData.id)
+                        onPatchRequested: (patch, kind) => {
+                            if (clipLoader.clip) trackRow.clipPatchRequested(clipLoader.modelData, patch, kind);
+                        }
+                        onContextRequested: trackRow.contextRequested()
+                        onGuideChanged: position => trackRow.guideChanged(position)
+                    }
                 }
-                sourceSpans: trackRow.spansFor(modelData)
-                sourceDuration: sourceSpans.length ? sourceSpans[sourceSpans.length - 1].end : modelData.sourceEndMillis
-                originalDuration: Number(trackRow.assetFor(modelData).durationMillis || sourceDuration)
-                waveformLevels: trackRow.waveforms[modelData.assetId] || []
-                pixelsPerSecond: trackRow.pixelsPerSecond
-                timelineInset: Theme.timelineEndPadding
-                selected: trackRow.selectedClipIds.includes(modelData.id)
-                groupMoveOffset: selected && trackRow.groupMoveId && trackRow.groupMoveId !== modelData.id ? trackRow.groupMoveDelta : 0
-                onMovePreviewRequested: delta => trackRow.movePreviewRequested(delta === 0 ? "" : modelData.id, delta)
-                trackColor: trackRow.trackColor
-                snapPosition: trackRow.snapPosition
-                viewportStart: trackRow.horizontalOffset
-                viewportWidth: trackRow.viewportWidth - trackRow.headerWidth
-                opacity: modelData.muted || trackRow.track.muted || (trackRow.anySolo && !trackRow.track.solo) ? 0.38 : 1
-                onSelectedRequested: (modifiers, preserve) => trackRow.clipSelected(trackRow.trackIndex, modelData.id, modifiers, preserve)
-                onEditRequested: trackRow.clipEditRequested(trackRow.trackIndex, modelData.id)
-                onPatchRequested: (patch, kind) => trackRow.clipPatchRequested(modelData.id, patch, kind)
-                onContextRequested: trackRow.contextRequested()
-                onGuideChanged: position => trackRow.guideChanged(position)
             }
         }
-        Repeater {
-            model: trackRow.crossfades
-            delegate: Canvas {
-                required property var modelData
-                readonly property real start: Theme.timelineEndPadding + modelData.start * trackRow.pixelsPerSecond / 1000
-                readonly property real span: modelData.duration * trackRow.pixelsPerSecond / 1000
-                x: Math.max(start, trackRow.horizontalOffset)
-                y: 43
-                width: Math.max(0, Math.min(start + span, trackRow.horizontalOffset + trackRow.viewportWidth - trackRow.headerWidth) - x)
-                height: 48
-                z: 6
-                onWidthChanged: requestPaint()
-                onXChanged: requestPaint()
-                onModelDataChanged: requestPaint()
-                onPaint: {
-                    const ctx = getContext("2d");
-                    ctx.reset();
-                    ctx.fillStyle = Qt.alpha(trackRow.trackColor, 0.09);
-                    ctx.fillRect(0, 0, width, height);
-                    ctx.strokeStyle = trackRow.trackColor;
-                    ctx.lineWidth = 1.4;
+        Canvas {
+            id: fadeOverlay
+            x: trackRow.horizontalOffset
+            y: 43
+            width: trackRow.laneViewportWidth
+            height: 48
+            z: 6
+            visible: width > 0 && trackRow.crossfades.length > 0
+            onWidthChanged: requestPaint()
+            onXChanged: requestPaint()
+            onVisibleChanged: if (visible) requestPaint()
+            Connections {
+                target: trackRow
+                function onCrossfadesChanged(): void { fadeOverlay.requestPaint(); }
+                function onPixelsPerSecondChanged(): void { fadeOverlay.requestPaint(); }
+                function onTrackColorChanged(): void { fadeOverlay.requestPaint(); }
+            }
+            onPaint: {
+                const ctx = getContext("2d");
+                ctx.reset();
+                ctx.clearRect(0, 0, width, height);
+                ctx.fillStyle = Qt.alpha(trackRow.trackColor, 0.09);
+                ctx.strokeStyle = trackRow.trackColor;
+                ctx.lineWidth = 1.4;
+                const scale = trackRow.pixelsPerSecond / 1000;
+                for (const curves of trackRow.crossfades) {
+                    const start = Theme.timelineEndPadding + curves.start * scale - x;
+                    const span = curves.duration * scale;
+                    const left = Math.max(0, start);
+                    const right = Math.min(width, start + span);
+                    if (right <= left) continue;
+                    ctx.fillRect(left, 0, right - left, height);
                     for (const incoming of [false, true]) {
                         ctx.beginPath();
-                        for (let pixel = 0; pixel <= width; pixel += 2) {
-                            const t = (x + pixel - start) / span;
-                            const value = Editing.fadeValue(incoming ? t : 1 - t, incoming ? modelData.incoming : modelData.outgoing);
-                            if (pixel === 0)
+                        for (let pixel = left; pixel <= right; pixel += 2) {
+                            const t = (pixel - start) / span;
+                            const value = Editing.fadeValue(incoming ? t : 1 - t, incoming ? curves.incoming : curves.outgoing);
+                            if (pixel === left)
                                 ctx.moveTo(pixel, (1 - value) * height);
                             else
                                 ctx.lineTo(pixel, (1 - value) * height);

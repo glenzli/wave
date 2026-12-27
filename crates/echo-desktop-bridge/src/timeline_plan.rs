@@ -37,6 +37,14 @@ pub(crate) struct Plan {
     pub operations: Vec<Operation>,
 }
 
+#[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DialogueRange {
+    pub clip_id: String,
+    pub start_ms: u64,
+    pub end_ms: u64,
+}
+
 #[derive(Clone, Copy, Debug, Serialize)]
 pub(crate) struct Placement {
     pub start_ms: u64,
@@ -67,6 +75,10 @@ impl Compiled<'_> {
 }
 
 impl Plan {
+    pub(crate) fn overlaps(&self, other: &Self) -> bool {
+        self.start_ms < other.end_ms && other.start_ms < self.end_ms
+    }
+
     pub(crate) fn compile(&self) -> Result<Compiled<'_>, &'static str> {
         if self.start_ms >= self.end_ms
             || self.end_ms > MAX_ASSEMBLY_DURATION_MILLIS

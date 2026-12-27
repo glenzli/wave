@@ -11,8 +11,9 @@ Wave is a non-destructive audio editor for macOS. Edit a sound in the waveform o
 ## Editing and mixing
 
 - **Waveform and spectrogram** support time selections, trims, mute, clip gain, fades, spectral repair and click removal.
-- **Multitrack arrangement** supports up to 32 tracks, 8 buses and 1024 clips. Split and crossfade clips, add markers and edit gain envelopes. Shift-drag the ruler or enter exact times to select a passage for looped audition, a named range or mixdown.
+- **Multitrack arrangement** supports up to 32 tracks, 8 buses and 1,024 clips. Split and crossfade clips, add markers and edit gain envelopes. Audition and apply pitch-preserving clip speed changes from 50% to 200%. When you drop a clip during playback, the mix resumes from the current playback position. Shift-drag the ruler or enter exact times to select a range for looped audition, a marker or export.
 - **Mixing** supports ordered high-pass, EQ, compressor and reverb inserts on tracks and buses, plus post-fader sends. Preview and export share the mixer. Delivery formats include WAV, FLAC, MP3 and AAC.
+- **Delivery** includes presets for a WAV master, FLAC archive and AAC review copy. A complete package exports a master, bus and direct outputs, per-track WAVs and a manifest from one revision and time range. The audio files share a start and frame count.
 - **Recording** offers input selection, metering and pause. Audition a take, then keep it as a source or place it on the selected track.
 
 ![Wave's single-source waveform editor with a source rail and trim, fade and gain controls](docs/screenshots/waveform.png)
@@ -21,11 +22,15 @@ Wave is a non-destructive audio editor for macOS. Edit a sound in the waveform o
 
 The conversation panel uses a signed-in local Codex or Gemini CLI. Ask for edits based on the current media, selection and arrangement, review the proposal in Wave, and undo an accepted group in one step. External Codex can also propose timeline edits through MCP. The conversation receives bounded editing context and waveform values, with transcript text added on request.
 
+Dialogue repair uses locally measured short-term levels and quiet passages to propose gain changes and denoising for multiple ranges in one take. A/B each range in the full mix, then audition the checked proposals together. Apply them in one action and save the adopted ranges with the project.
+
 A compatible local Infer Runtime with a Wave grant enables transcription, speech restoration, denoising, vocal separation, narration and sound effects. Audition processed selections, keep them as new sources, or place them back at the original time. OpenAI Sound is an optional generation source that uses a separately authorized Codex subscription and receives the prompt and settings for that request. Vox dubbing can be reviewed before overlay, replacement or insertion on the timeline.
 
 ## Try Wave or build from source
 
-The first preview targets Apple Silicon on macOS 26 or later. See the [release notes](https://github.com/glenzli/wave/releases) for downloads and signing status. Editing, mixing and export run locally in Wave. The optional AI features use the tools and permissions you configure.
+The preview targets Apple Silicon on macOS 26 or later. See [GitHub Releases](https://github.com/glenzli/wave/releases) for downloads and signing details. Building from source produces a Debug version for local use.
+
+To get started, import audio, switch to the multitrack workspace and save a `.wave` project. In the export dialog, choose a master or complete delivery. Editing, mixing and export run locally in Wave. Optional AI features use the local tools and permissions you configure.
 
 Source builds require the macOS command-line developer tools, Rust 1.96 or later, Qt 6.11, FFmpeg, CMake, Ninja and `pkg-config`.
 
@@ -34,7 +39,7 @@ Source builds require the macOS command-line developer tools, Rust 1.96 or later
 ./scripts/run_debug.sh
 ```
 
-The source tree includes a pinned [Infer Runtime Rust client snapshot](vendor/infer-runtime/README.md). At runtime, Wave connects to the user's local service.
+Wave uses Qt Quick for the interface, Rust and SQLite for project data, a C++ engine for real-time mixing and offline rendering, and FFmpeg for audio formats. The source tree includes a pinned [Infer Runtime Rust client](vendor/infer-runtime/README.md) for connecting to the local service.
 
 ## License
 

@@ -82,7 +82,12 @@ Item {
             next[index] = {sourceMillis: Math.max(min, Math.min(max, surface.timeAt(mouse.x))), gainCentibels: surface.gainAt(mouse.y)};
             surface.draft = {enabled: true, points: next};
         }
-        onReleased: { const value = surface.draft; surface.draft = null; surface.activePoint = -1; if (value) surface.edited(value); }
+        onReleased: {
+            const value = surface.draft;
+            surface.draft = null;
+            if (value) surface.edited(value);
+            surface.activePoint = -1;
+        }
         onCanceled: { surface.draft = null; surface.activePoint = -1; }
         ToolTip.visible: containsMouse && !pressed
         ToolTip.text: qsTr("Click to add a point; drag to adjust; right-click to remove.")

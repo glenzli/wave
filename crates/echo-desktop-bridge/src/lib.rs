@@ -10,8 +10,9 @@ use wave_external_mcp::{WaveExternalMcp, wave_external_mcp_start};
 mod assistant;
 mod audio_edit;
 use audio_edit::timeline::{
-    WaveTimelineEditCandidate, audio_edit_timeline_accept, audio_edit_timeline_preflight,
-    audio_edit_timeline_prepare,
+    WaveDialogueCandidates, WaveTimelineEditCandidate, audio_edit_dialogue_accept,
+    audio_edit_dialogue_preview, audio_edit_timeline_accept, audio_edit_timeline_preflight,
+    audio_edit_timeline_prepare, wave_dialogue_candidates,
 };
 use audio_edit::{
     WaveAudioEditCandidate, audio_edit_accept, audio_edit_generate, audio_edit_preflight,
@@ -595,10 +596,32 @@ mod ffi {
         type WaveAudioEditCandidate;
         fn audio_edit_preflight(catalog_path: &str, request: &str) -> Result<String>;
         type WaveTimelineEditCandidate;
+        type WaveDialogueCandidates;
+        fn wave_dialogue_candidates() -> Box<WaveDialogueCandidates>;
+        fn wave_dialogue_push(
+            self: &mut WaveDialogueCandidates,
+            candidate: Box<WaveTimelineEditCandidate>,
+        ) -> Result<()>;
+        fn audio_edit_dialogue_preview(
+            catalog_path: &str,
+            candidates: &WaveDialogueCandidates,
+            indices: &[u32],
+        ) -> Result<String>;
+        fn wave_dialogue_mix_source(
+            self: &WaveDialogueCandidates,
+            index: u32,
+            clip_id: &str,
+        ) -> Result<SoundAssemblyClipSourceWire>;
+        fn audio_edit_dialogue_accept(
+            catalog_path: &str,
+            candidates: &WaveDialogueCandidates,
+            indices: &[u32],
+        ) -> Result<String>;
         fn audio_edit_timeline_preflight(
             catalog_path: &str,
             request: &str,
             plan: &str,
+            dialogue: bool,
         ) -> Result<String>;
         fn audio_edit_timeline_prepare(
             catalog_path: &str,
@@ -609,6 +632,7 @@ mod ffi {
             source_hash: &str,
             endpoint: &str,
             job_id: &str,
+            dialogue: bool,
         ) -> Result<Box<WaveTimelineEditCandidate>>;
         fn wave_timeline_edit_details(self: &WaveTimelineEditCandidate) -> Result<String>;
         fn wave_timeline_edit_mix_source(
@@ -656,7 +680,13 @@ mod ffi {
         fn wave_assistant_new(self: &WaveAssistant) -> Result<String>;
         fn wave_assistant_send(self: &WaveAssistant, request: &str) -> Result<String>;
         fn wave_assistant_validate(self: &WaveAssistant, id: &str, context: &str) -> Result<()>;
-        fn wave_assistant_resolve(self: &WaveAssistant, id: &str, status: &str) -> Result<String>;
+        fn wave_assistant_resolve(
+            self: &WaveAssistant,
+            id: &str,
+            status: &str,
+            clip_ids: &str,
+            dialogue_ranges: &str,
+        ) -> Result<String>;
         fn wave_assistant_cancel(self: &WaveAssistant);
 
         type LibrarySession;

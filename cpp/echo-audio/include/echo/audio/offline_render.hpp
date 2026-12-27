@@ -20,6 +20,8 @@ class RenderByteSink {
 struct OfflineRenderCallbacks {
     std::function<bool()> cancelled;
     std::function<void(double)> progress;
+    // Called before writing a prepared PCM file whose size is known.
+    std::function<void(std::uint64_t)> reserve_output = {};
 };
 
 struct OfflineRenderResult {

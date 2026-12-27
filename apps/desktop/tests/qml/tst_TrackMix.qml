@@ -71,5 +71,10 @@ TestCase {
         compare(seeks.count, 2);
         compare(seeks.signalArguments[0][0], 0);
         compare(seeks.signalArguments[1][0], 200);
+
+        const moved = Object.assign({}, clip, {timelineStartMillis: 1500});
+        track.track = Object.assign({}, track.track, {clips: [moved]});
+        compare(findChild(track, "assemblyClip_padded"), clipItem);
+        compare(clipItem.mapToItem(track, 0, 0).x, timeZero + 135);
     }
 }

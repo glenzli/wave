@@ -1,5 +1,6 @@
 #include "sound_assembly_controller.hpp"
 #include "assembly_mix_projection.hpp"
+#include "assembly_render_space.hpp"
 #include "audio_export_options.hpp"
 
 #include "desktop_backend.hpp"
@@ -91,6 +92,7 @@ void discard_source_preparation(const AssemblyJob& job, const QString& preparati
 int prepare_assembly_sources(
     AssemblyJob& job,
     const PreparedAssemblySourceCache& cache,
+    AssemblyRenderSpace& space,
     std::stop_token stop,
     const std::function<void(double)>& progress
 ) {
@@ -105,7 +107,6 @@ int prepare_assembly_sources(
     std::stop_source preparation_stop;
     const std::stop_callback propagate_stop(stop, [&] { preparation_stop.request_stop(); });
     const auto cancelled = [&] { return preparation_stop.stop_requested(); };
-
     std::mutex status_mutex;
     std::exception_ptr failure;
     double progress_sum = 0;
@@ -136,6 +137,13 @@ int prepare_assembly_sources(
                         .cancelled = cancelled,
                         .progress = [&,
                                      index](double value) { report_source_progress(index, value); },
+                        .reserve_output =
+                            [&space, &source](std::uint64_t bytes) {
+                                space.reserve(
+                                    QFileInfo(source.prepared_path).absolutePath(),
+                                    bytes
+                                );
+                            },
                     },
                     source.required_end_millis * 48,
                     source.preparing_source.get()
@@ -186,14 +194,24 @@ int prepare_assembly_sources(
     return reused_sources;
 }
 
-// Strip faders and automation can change without preparing the sources again.
-QVariantMap mix_topology(const QVariantMap& revision) {
+// A stopped audition can change a clip gain while retaining its prepared PCM.
+QVariantMap mix_topology(const QVariantMap& revision, bool update_playback) {
     QVariantList tracks;
     for (const auto& item : revision.value(QStringLiteral("tracks")).toList()) {
         auto track = item.toMap();
         for (const auto* key :
              {"gainCentibels", "panPercent", "muted", "solo", "name", "volumeAutomation"})
             track.remove(QLatin1String(key));
+        if (!update_playback) {
+            const auto key = QStringLiteral("clips");
+            auto clips = track.value(key).toList();
+            for (auto& item : clips) {
+                auto clip = item.toMap();
+                clip.remove(QStringLiteral("gainCentibels"));
+                item = std::move(clip);
+            }
+            track.insert(key, std::move(clips));
+        }
         QVariantList send_targets;
         for (const auto& send : track.take(QStringLiteral("sends")).toList())
             send_targets.push_back(send.toMap().value(QStringLiteral("busId")));
@@ -480,9 +498,34 @@ void SoundAssemblyController::exportStems(
     qint64 startMillis,
     qint64 endMillis
 ) {
+    exportFolder(
+        revision,
+        directory,
+        mixOutputs ? AssemblyStemMode::MixOutputs : AssemblyStemMode::Tracks,
+        startMillis,
+        endMillis
+    );
+}
+
+void SoundAssemblyController::exportDeliveryPackage(
+    const QVariantMap& revision,
+    const QUrl& directory,
+    qint64 startMillis,
+    qint64 endMillis
+) {
+    exportFolder(revision, directory, AssemblyStemMode::DeliveryPackage, startMillis, endMillis);
+}
+
+void SoundAssemblyController::exportFolder(
+    const QVariantMap& revision,
+    const QUrl& directory,
+    AssemblyStemMode mode,
+    qint64 startMillis,
+    qint64 endMillis
+) {
     const QFileInfo folder(directory.toLocalFile());
     if (!directory.isLocalFile() || !folder.isDir()) {
-        reject(tr("Choose a local folder for stems."));
+        reject(tr("Choose a local output folder."));
         return;
     }
     if (startMillis < 0 || endMillis < 0
@@ -490,15 +533,7 @@ void SoundAssemblyController::exportStems(
         reject(tr("The mixdown range is invalid."));
         return;
     }
-    start(
-        revision,
-        folder.canonicalFilePath(),
-        false,
-        false,
-        startMillis,
-        endMillis,
-        mixOutputs ? AssemblyStemMode::MixOutputs : AssemblyStemMode::Tracks
-    );
+    start(revision, folder.canonicalFilePath(), false, false, startMillis, endMillis, mode);
 }
 
 void SoundAssemblyController::start(
@@ -629,20 +664,25 @@ void SoundAssemblyController::start(
                             preparing_playback = early_plan.has_value(),
                             pinned_sources,
                             job = std::move(*projected)](std::stop_token stop_token) mutable {
+        PreparedAssemblySourceCache source_cache(
+            QDir(preview_directory_.path()).filePath(QStringLiteral("sources"))
+        );
+        bool preparing_sources = false;
         try {
+            AssemblyRenderSpace space;
             if (!preview && !stems) {
                 if (const auto error = backend_.validateExportDestination(destination);
                     !error.isEmpty()) {
                     throw std::runtime_error(error.toStdString());
                 }
+                space.reserveDelivery(QFileInfo(destination).absolutePath(), job.plan, profile);
             }
             const double preparation_share = preview ? 1.0 : stems ? 0.25 : 0.6;
-            PreparedAssemblySourceCache source_cache(
-                QDir(preview_directory_.path()).filePath(QStringLiteral("sources"))
-            );
+            preparing_sources = true;
             const int reused_sources = prepare_assembly_sources(
                 job,
                 source_cache,
+                space,
                 stop_token,
                 [this, generation, preparation_share](double value) {
                     QMetaObject::invokeMethod(
@@ -657,6 +697,7 @@ void SoundAssemblyController::start(
                     );
                 }
             );
+            preparing_sources = false;
 
             if (preview) {
                 if (stop_token.stop_requested())
@@ -723,6 +764,7 @@ void SoundAssemblyController::start(
                     destination,
                     *stems,
                     profile,
+                    space,
                     render_callbacks,
                     source_disclosure
                 );
@@ -839,6 +881,8 @@ void SoundAssemblyController::start(
             );
         } catch (const std::exception& exception) {
             discard_source_preparation(job, preparation_root);
+            if (preparing_sources && dynamic_cast<const AssemblySpaceError*>(&exception))
+                source_cache.trim(0, pinned_sources);
             const QString message = QString::fromUtf8(exception.what());
             QMetaObject::invokeMethod(
                 this,
@@ -893,7 +937,9 @@ bool SoundAssemblyController::playPreview(qint64 startMillis) {
     return true;
 }
 bool SoundAssemblyController::updatePreviewMix(const QVariantMap& revision, bool updatePlayback) {
-    if (running_ || !preview_plan_ || mix_topology(revision) != mix_topology(preview_revision_))
+    if (running_ || !preview_plan_
+        || mix_topology(revision, updatePlayback)
+               != mix_topology(preview_revision_, updatePlayback))
         return false;
     auto controls = echo::audio::assembly_mix_controls(*preview_plan_);
     const auto tracks = revision.value(QStringLiteral("tracks")).toList();
@@ -921,6 +967,7 @@ bool SoundAssemblyController::updatePreviewMix(const QVariantMap& revision, bool
     using Lane = std::optional<echo::audio::AssemblyVolumeAutomation>;
     std::array<Lane, echo::audio::kMaximumAssemblyTracks> track_lanes;
     std::array<Lane, echo::audio::kMaximumAssemblyBuses> bus_lanes;
+    std::array<std::vector<std::int16_t>, echo::audio::kMaximumAssemblyTracks> clip_gains;
     const auto read_lane =
         [updatePlayback](const QVariantMap& strip, const QVariant& previous, Lane& lane) {
             const auto key = QStringLiteral("volumeAutomation");
@@ -940,6 +987,24 @@ bool SoundAssemblyController::updatePreviewMix(const QVariantMap& revision, bool
             || !read_lane(track, previous_tracks[i], track_lanes[index]))
             return false;
         control.solo = track.value(QStringLiteral("solo")).toBool();
+        if (!updatePlayback) {
+            const auto clips = track.value(QStringLiteral("clips")).toList();
+            auto& gains = clip_gains[index];
+            if (static_cast<std::size_t>(clips.size()) != preview_plan_->tracks[index].clips.size())
+                return false;
+            gains.reserve(static_cast<std::size_t>(clips.size()));
+            for (const auto& clip : clips) {
+                std::int16_t gain = 0;
+                if (!mix_integer(
+                        clip.toMap().value(QStringLiteral("gainCentibels")),
+                        -2400,
+                        1200,
+                        gain
+                    ))
+                    return false;
+                gains.push_back(gain);
+            }
+        }
         const auto sends = track.value(QStringLiteral("sends")).toList();
         const auto& routes = preview_plan_->tracks[index].sends;
         if (static_cast<std::size_t>(sends.size()) != routes.size())
@@ -980,6 +1045,8 @@ bool SoundAssemblyController::updatePreviewMix(const QVariantMap& revision, bool
         track.solo = control.solo;
         if (track_lanes[i])
             track.volume_automation = std::move(*track_lanes[i]);
+        for (std::size_t clip = 0; clip < clip_gains[i].size(); ++clip)
+            track.clips[clip].gain_centibels = clip_gains[i][clip];
         for (auto& send : track.sends)
             send.gain_centibels = control.send_gain_centibels[send.bus_index];
     }

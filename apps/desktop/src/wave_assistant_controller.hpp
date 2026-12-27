@@ -21,7 +21,7 @@ class WaveAssistantController final : public QObject {
     explicit WaveAssistantController(const QString& catalog, QObject* parent = nullptr);
     ~WaveAssistantController() override;
     bool busy() const {
-        return watcher_.isRunning();
+        return busy_;
     }
     QString error() const {
         return error_;
@@ -48,7 +48,12 @@ class WaveAssistantController final : public QObject {
     Q_INVOKABLE void send(const QString& message, const QVariantMap& context);
     Q_INVOKABLE void cancel();
     Q_INVOKABLE bool validate(const QString& id, const QVariantMap& context);
-    Q_INVOKABLE bool resolve(const QString& id, const QString& status);
+    Q_INVOKABLE bool resolve(
+        const QString& id,
+        const QString& status,
+        const QVariantList& clipIds = QVariantList(),
+        const QVariantList& dialogueRanges = QVariantList()
+    );
     Q_INVOKABLE void newConversation();
     Q_INVOKABLE QString fingerprint(const QString& context) const;
   signals:
@@ -73,4 +78,5 @@ class WaveAssistantController final : public QObject {
     QVariantList exchanges_;
     QVariantMap models_, model_errors_, settings_;
     QString error_, loading_model_provider_;
+    bool busy_ = false;
 };

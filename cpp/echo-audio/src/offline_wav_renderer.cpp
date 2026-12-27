@@ -161,6 +161,11 @@ OfflineRenderResult render_wav(
     if (expected_data_bytes > std::numeric_limits<std::uint32_t>::max() - 36U - metadata.size()) {
         throw std::invalid_argument("selection exceeds the WAV v1 size limit");
     }
+    if (!measure_loudness && callbacks.reserve_output) {
+        if (callbacks.cancelled && callbacks.cancelled())
+            throw OfflineRenderCancelled();
+        callbacks.reserve_output(kWavHeaderBytes + expected_data_bytes + metadata.size());
+    }
     // Private cache readers can consume complete frames during preparation.
     // The declared size is exact, and this cache layout has no trailing metadata.
     const auto header = wav_header(

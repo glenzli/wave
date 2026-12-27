@@ -969,6 +969,26 @@ class PlaybackSession::Impl {
                     }
                 }
             }
+        } else if (
+            options_.fixed_adjustment && channel_count_ == 2 && !low_cut_filter_->enabled()
+            && source_edit_plan_->unchanged_inside_trim()
+        ) {
+            const float gain = adjustment_->gain_amplitude();
+            while (input_consumed < selected_count) {
+                if (!ensure_capacity()) {
+                    return false;
+                }
+                const auto count = std::min(selected_count - input_consumed, capacity - buffered);
+                const auto offset = input_offset + input_consumed;
+                auto* destination = scratch + buffered * 2;
+                for (std::size_t frame = 0; frame < count; ++frame) {
+                    destination[frame * 2] = planes[0][offset + frame] * gain;
+                    destination[frame * 2 + 1] = planes[1][offset + frame] * gain;
+                    source_frames[buffered + frame] = selected_start + input_consumed + frame;
+                }
+                buffered += count;
+                input_consumed += count;
+            }
         } else {
             while (input_consumed < selected_count) {
                 const std::uint64_t source_frame = selected_start + input_consumed;

@@ -2,6 +2,24 @@
 <!DOCTYPE TS>
 <TS version="2.1" language="zh_CN">
     <context>
+        <name>DialogueAnalysis</name>
+        <message>
+            <source>Dialogue analysis was cancelled.</source>
+            <translation>对白分析已取消。</translation>
+        </message>
+        <message>
+            <source>No selected dialogue could be measured.</source>
+            <translation>所选对白片段无法测量。</translation>
+        </message>
+    </context>
+    <context>
+        <name>AssemblyRenderSpace</name>
+        <message>
+            <source>Not enough disk space on %1. This audio job needs %2, with %3 available.</source>
+            <translation>“%1”的磁盘空间不足。此音频任务需要 %2，可用 %3。</translation>
+        </message>
+    </context>
+    <context>
         <name>AdvancedEffectsRack</name>
         <message>
             <location filename="../qml/AdvancedEffectsRack.qml" line="+36" />
@@ -292,8 +310,40 @@
             <translation>总线和直出轨道</translation>
         </message>
         <message>
-            <source>Choose a folder for stems</source>
-            <translation>选择分轨导出文件夹</translation>
+            <source>Choose an output folder</source>
+            <translation>选择输出文件夹</translation>
+        </message>
+        <message>
+            <source>Delivery preset</source>
+            <translation>交付预设</translation>
+        </message>
+        <message>
+            <source>Custom settings</source>
+            <translation>自定义设置</translation>
+        </message>
+        <message>
+            <source>WAV master</source>
+            <translation>WAV 母带</translation>
+        </message>
+        <message>
+            <source>FLAC archive</source>
+            <translation>FLAC 归档</translation>
+        </message>
+        <message>
+            <source>AAC review copy</source>
+            <translation>AAC 审听版</translation>
+        </message>
+        <message>
+            <source>Complete delivery</source>
+            <translation>完整交付</translation>
+        </message>
+        <message>
+            <source>Master, buses and tracks</source>
+            <translation>母带、总线与分轨</translation>
+        </message>
+        <message>
+            <source>%1 aligned audio files and a delivery manifest from this project revision.</source>
+            <translation>从此工程修订导出 %1 个时间对齐的音频文件及交付清单。</translation>
         </message>
         <message>
             <source>Each track includes its inserts, fader and pan. All files start at the same time.</source>
@@ -3200,6 +3250,14 @@
     <context>
         <name>IndependentEditor</name>
         <message>
+            <source>Select up to 24 dialogue clips to measure.</source>
+            <translation>请选择最多 24 个对白片段进行测量。</translation>
+        </message>
+        <message>
+            <source>The dialogue selection changed during analysis.</source>
+            <translation>分析期间对白选区已更改。</translation>
+        </message>
+        <message>
             <location filename="../qml/IndependentEditor.qml" line="+50" />
             <source>Conflicting edits are only in this window. Keep it open until you resolve the conflict.</source>
             <translation>存在冲突的编辑只保留在当前窗口中。请保持窗口打开，直到冲突处理完成。</translation>
@@ -5528,8 +5586,8 @@
     <context>
         <name>SoundAssemblyController</name>
         <message>
-            <source>Choose a local folder for stems.</source>
-            <translation>请选择本地文件夹用于分轨导出。</translation>
+            <source>Choose a local output folder.</source>
+            <translation>请选择本地输出文件夹。</translation>
         </message>
         <message>
             <location filename="../src/sound_assembly_controller.cpp" line="+249" />
@@ -5980,8 +6038,8 @@
     <context>
         <name>SoundAssemblyWorkspace</name>
         <message>
-            <source>Exported %1 stems to %2</source>
-            <translation>已将 %1 个分轨文件导出到 %2</translation>
+            <source>Exported %1 audio files to %2</source>
+            <translation>已将 %1 个音频文件导出到 %2</translation>
         </message>
         <message>
             <location filename="../qml/SoundAssemblyWorkspace.qml" line="+1491" />
@@ -9802,6 +9860,22 @@ Role: %6</source>
     <context>
         <name>WaveAssistantDock</name>
         <message>
+            <source>Applied %1 dialogue repairs</source>
+            <translation>已采用 %1 项对白修复</translation>
+        </message>
+        <message>
+            <source>Measure dialogue</source>
+            <translation>测量对白</translation>
+        </message>
+        <message>
+            <source>Measure selected clips locally and include level summaries in the conversation.</source>
+            <translation>在本地测量所选片段，并把电平摘要附到对话中。</translation>
+        </message>
+        <message>
+            <source>Applied clip edits: %1</source>
+            <translation>已采用 %1 项片段编辑</translation>
+        </message>
+        <message>
             <source>Edit target</source>
             <translation>编辑目标</translation>
         </message>
@@ -10518,6 +10592,58 @@ Role: %6</source>
     <context>
         <name>WaveExternalReview</name>
         <message>
+            <source>Unavailable</source>
+            <translation>无法准备</translation>
+        </message>
+        <message>
+            <source>Selected repairs</source>
+            <translation>已勾选的修复</translation>
+        </message>
+        <message>
+            <source>Audition selected repairs</source>
+            <translation>合听勾选的修复</translation>
+        </message>
+        <message>
+            <source>Jump to a repair</source>
+            <translation>跳到修复区间</translation>
+        </message>
+        <message>
+            <source>Include repair at %1</source>
+            <translation>采用 %1 处的修复</translation>
+        </message>
+        <message>
+            <source>Listen to each repair in context. Audition the checked repairs together before applying.</source>
+            <translation>在混音中逐段试听，也可在采用前合听勾选的修复。</translation>
+        </message>
+        <message>
+            <source>Dialogue repairs</source>
+            <translation>对白修复</translation>
+        </message>
+        <message>
+            <source>Dialogue clip gain</source>
+            <translation>对白片段增益</translation>
+        </message>
+        <message>
+            <source>The project changed. Ask again before applying the edit.</source>
+            <translation>工程已更改，请重新提出编辑请求。</translation>
+        </message>
+        <message>
+            <source>Clip gain %1 dB</source>
+            <translation>片段增益 %1 dB</translation>
+        </message>
+        <message>
+            <source>Choose the clips to apply. Listen to both mixes for each included clip.</source>
+            <translation>勾选要采用的片段，并逐一试听原始和提案混音。</translation>
+        </message>
+        <message>
+            <source>Include %1</source>
+            <translation>采用 %1</translation>
+        </message>
+        <message>
+            <source>Auditioned</source>
+            <translation>已试听</translation>
+        </message>
+        <message>
             <source>Audition %1</source>
             <translation>试听%1</translation>
         </message>
@@ -10624,10 +10750,6 @@ Role: %6</source>
         <message>
             <source>Volume automation</source>
             <translation>音量自动化</translation>
-        </message>
-        <message>
-            <source>The project changed. Ask again before applying the automation.</source>
-            <translation>工程已有变动，请根据当前工程重新请求自动化。</translation>
         </message>
     </context>
     <context>

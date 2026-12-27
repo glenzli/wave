@@ -8,6 +8,7 @@
 #include "clip_speed_controller.hpp"
 #include "creative_vfx_presets.hpp"
 #include "desktop_backend.hpp"
+#include "dialogue_analysis.hpp"
 #include "editor_stdio.hpp"
 #include "generated_audio_controller.hpp"
 #include "impulse_response_controller.hpp"
@@ -171,6 +172,7 @@ int main(int argc, char* argv[]) {
         WaveRecordingController wave_recording;
         WaveAudioEditController wave_audio_edit(QString::fromStdString(catalog));
         WaveAudioEditController wave_external_audio_edit(QString::fromStdString(catalog));
+        DialogueAnalysis dialogue_analysis;
         WaveExternalMcpController wave_external_mcp;
         QQmlApplicationEngine engine;
         // Qt 6.11's default import paths start at qrc:/qt/qml, while Echo's
@@ -241,6 +243,14 @@ int main(int argc, char* argv[]) {
         );
         engine.rootContext()->setContextProperty(QStringLiteral("noiseProfile"), &noise_profile);
         engine.rootContext()->setContextProperty(QStringLiteral("clickAnalysis"), &click_analysis);
+        engine.rootContext()->setContextProperty(
+            QStringLiteral("dialogueAnalysis"),
+            &dialogue_analysis
+        );
+        engine.rootContext()->setContextProperty(
+            QStringLiteral("waveDialogueFixture"),
+            QJsonDocument::fromJson(qgetenv("WAVE_DEBUG_DIALOGUE_FIXTURE")).toVariant()
+        );
         engine.rootContext()->setContextProperty(
             QStringLiteral("materialPlayer"),
             &material_player

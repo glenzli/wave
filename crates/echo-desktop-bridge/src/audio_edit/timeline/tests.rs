@@ -93,6 +93,7 @@ fn trim_denoise_gain_and_sound_form_one_new_timeline() {
         Some(enhanced),
         Some(effect),
         "Effects",
+        None,
     )
     .unwrap();
     assert_eq!(ids.len(), 2);

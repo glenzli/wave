@@ -22,6 +22,8 @@ Rectangle {
     property real viewportStart: 0
     property real viewportWidth: 1200
     property string gesture: ""
+    property bool gainPointDragging: false
+    readonly property bool gestureActive: gesture.length > 0 || gainPointDragging
     property var draft: null
     property var initial: null
     property real groupMoveOffset: 0
@@ -48,7 +50,6 @@ Rectangle {
     border.width: selected ? 2 : 1
     border.color: selected ? trackColor : Qt.alpha(trackColor, 0.5)
     opacity: shown.muted ? 0.4 : 1
-    z: gesture ? 5 : selected ? 3 : 1
     clip: true
 
     function begin(kind: string): void {
@@ -60,18 +61,18 @@ Rectangle {
     function finish(): void {
         const result = draft;
         const kind = gesture;
-        gesture = "";
         guideChanged(-1);
         if (result && JSON.stringify(result) !== JSON.stringify(clipData))
             patchRequested(result, kind);
         movePreviewRequested(0);
         draft = null;
+        gesture = "";
     }
     function cancel(): void {
         draft = null;
-        gesture = "";
         guideChanged(-1);
         movePreviewRequested(0);
+        gesture = "";
     }
     function dragMove(delta: real, modifiers: int): void {
         const snapped = snapPosition(initial.timelineStartMillis + delta * 1000 / pixelsPerSecond, Editing.duration(initial), clipData.id, modifiers & Qt.ShiftModifier);
@@ -113,7 +114,7 @@ Rectangle {
         visible: (generated || processed) && clipItem.visibleWidth>width+52
     }
     Repeater {
-        model: clipItem.spans
+        model: clipItem.visibleWidth > 0 ? clipItem.spans : []
         delegate: WaveformView {
             objectName: "assemblyWaveform"
             required property var modelData
@@ -157,17 +158,18 @@ Rectangle {
     Canvas {
         id: fadeCanvas
         objectName: "assemblyFadeCurve"
-        visible: clipItem.shown.fadeInMillis > 0 || clipItem.shown.fadeOutMillis > 0
+        visible: width > 0 && (clipItem.shown.fadeInMillis > 0 || clipItem.shown.fadeOutMillis > 0)
         x: clipItem.visibleStart
         width: clipItem.visibleWidth
         height: clipItem.height
-        onWidthChanged: requestPaint()
-        onXChanged: requestPaint()
+        onWidthChanged: if (visible) requestPaint()
+        onXChanged: if (visible) requestPaint()
+        onVisibleChanged: if (visible) requestPaint()
         onPaint: {
+            if (!visible)
+                return;
             const ctx = getContext("2d");
             ctx.reset();
-            if (width <= 0)
-                return;
             const incoming = clipItem.shown.fadeInMillis * clipItem.pixelsPerSecond / 1000;
             const outgoing = clipItem.shown.fadeOutMillis * clipItem.pixelsPerSecond / 1000;
             ctx.beginPath();
@@ -202,16 +204,16 @@ Rectangle {
         Connections {
             target: clipItem
             function onShownChanged(): void {
-                fadeCanvas.requestPaint();
+                if (fadeCanvas.visible) fadeCanvas.requestPaint();
             }
             function onPixelsPerSecondChanged(): void {
-                fadeCanvas.requestPaint();
+                if (fadeCanvas.visible) fadeCanvas.requestPaint();
             }
             function onTrackColorChanged(): void {
-                fadeCanvas.requestPaint();
+                if (fadeCanvas.visible) fadeCanvas.requestPaint();
             }
             function onWaveformColorChanged(): void {
-                fadeCanvas.requestPaint();
+                if (fadeCanvas.visible) fadeCanvas.requestPaint();
             }
         }
     }
@@ -260,17 +262,23 @@ Rectangle {
             onCanceled: clipItem.cancel()
         }
     }
-    SoundGainEnvelope {
+    Loader {
+        id: gainEnvelope
+        readonly property bool editing: clipItem.automationEditing && clipItem.selected
         x: clipItem.visibleStart
         y: 29
         width: clipItem.visibleWidth
         height: 53
-        clipData: clipItem.shown
-        pixelsPerSecond: clipItem.pixelsPerSecond
-        pixelOffset: clipItem.visibleStart
-        curveColor: Theme.textPrimary
-        editing: clipItem.automationEditing && clipItem.selected
-        onEdited: envelope => clipItem.patchRequested(Object.assign({}, clipItem.clipData, {gainEnvelope: envelope}), "envelope")
+        active: editing || (width > 0 && !!clipItem.shown.gainEnvelope && (clipItem.shown.gainEnvelope.points || []).length > 0)
+        sourceComponent: SoundGainEnvelope {
+            clipData: clipItem.shown
+            pixelsPerSecond: clipItem.pixelsPerSecond
+            pixelOffset: clipItem.visibleStart
+            curveColor: Theme.textPrimary
+            editing: gainEnvelope.editing
+            onActivePointChanged: clipItem.gainPointDragging = activePoint >= 0
+            onEdited: envelope => clipItem.patchRequested(Object.assign({}, clipItem.clipData, {gainEnvelope: envelope}), "envelope")
+        }
     }
     Repeater {
         model: ["left", "right"]

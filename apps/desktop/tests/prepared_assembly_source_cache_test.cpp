@@ -1,7 +1,12 @@
+#include "assembly_render_space.hpp"
 #include "prepared_assembly_source_cache.hpp"
 #include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
+#include <QJsonDocument>
+#include <QStorageInfo>
 #include <QTemporaryDir>
 #include <cassert>
 #include <cstring>
@@ -47,13 +52,36 @@ int main(int argc, char** argv) {
     echo::audio::PlaybackAdjustment adjustment;
     adjustment.trim_end_millis = 1000;
     QVariantMap identity{{"gainCentibels", 0}, {"clipId", "first"}};
-    const auto first = cache.prepare(source, identity, adjustment, {});
+    quint64 reserved = 0;
+    const auto first = cache.prepare(
+        source,
+        identity,
+        adjustment,
+        {
+            .reserve_output = [&](quint64 bytes) { reserved += bytes; },
+        }
+    );
     assert(!first.reused);
     const auto bytes = read(first.path);
+    assert(reserved == static_cast<quint64>(bytes.size()));
+    auto originalKey = identity;
+    originalKey.remove("clipId");
+    QCryptographicHash publishedKey(QCryptographicHash::Sha256);
+    publishedKey.addData(QByteArrayLiteral("echo-prepared-assembly-pcm24-v1"));
+    publishedKey.addData(QCryptographicHash::hash(read(source), QCryptographicHash::Sha256));
+    publishedKey.addData(QJsonDocument::fromVariant(originalKey).toJson(QJsonDocument::Compact));
+    assert(
+        QFileInfo(first.path).completeBaseName()
+        == QString::fromLatin1(publishedKey.result().toHex())
+    );
     identity["clipId"] = "duplicate";
-    const auto reused = cache.prepare(source, identity, adjustment, {.progress = [](double) {
-                                          assert(false && "cache hit must not render");
-                                      }});
+    const auto reused = cache.prepare(
+        source,
+        identity,
+        adjustment,
+        {.progress = [](double) { assert(false && "cache hit must not render"); },
+         .reserve_output = [](quint64) { assert(false && "cache hit must not reserve space"); }}
+    );
     assert(reused.reused && first.path == reused.path && bytes == read(reused.path));
     identity["gainCentibels"] = -600;
     adjustment.gain_centibels = -600;
@@ -77,4 +105,34 @@ int main(int argc, char** argv) {
     assert(QFile::exists(changed.path));
     cache.trim(0);
     assert(QDir(directory).entryList(QDir::Files).isEmpty());
+
+    const auto freeBytes = QStorageInfo(directory).bytesAvailable();
+    assert(freeBytes >= static_cast<qint64>(reserved));
+    const auto available = static_cast<quint64>(freeBytes);
+    AssemblyRenderSpace pressure;
+    pressure.reserve(root.path(), available - reserved / 2);
+    bool rejected = false;
+    try {
+        cache.prepare(
+            source,
+            identity,
+            adjustment,
+            {
+                .reserve_output = [&](quint64 size) { pressure.reserve(directory, size); },
+            }
+        );
+    } catch (const AssemblySpaceError&) {
+        rejected = true;
+    }
+    assert(rejected && QDir(directory).entryList(QDir::Files).isEmpty());
+    AssemblyRenderSpace retry;
+    const auto retried = cache.prepare(
+        source,
+        identity,
+        adjustment,
+        {
+            .reserve_output = [&](quint64 size) { retry.reserve(directory, size); },
+        }
+    );
+    assert(!retried.reused && QFileInfo(retried.path).size() == bytes.size());
 }

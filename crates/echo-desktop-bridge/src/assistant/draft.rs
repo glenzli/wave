@@ -91,6 +91,10 @@ pub enum Edit {
         clip_id: String,
         value: i32,
     },
+    DialogueRepair {
+        clip_id: String,
+        plan: Plan,
+    },
     ClipPan {
         clip_id: String,
         value: i32,
@@ -141,6 +145,58 @@ pub struct Proposal {
     pub timeline_plan: Option<Plan>,
 }
 
+impl Proposal {
+    pub fn reviewed_dialogue_targets(
+        &self,
+    ) -> Option<std::collections::BTreeSet<crate::timeline_plan::DialogueRange>> {
+        if self.edits.is_empty() {
+            return None;
+        }
+        self.edits
+            .iter()
+            .map(|edit| match edit {
+                Edit::DialogueRepair { clip_id, plan } => {
+                    Some(crate::timeline_plan::DialogueRange {
+                        clip_id: clip_id.clone(),
+                        start_ms: plan.start_ms,
+                        end_ms: plan.end_ms,
+                    })
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub fn reviewed_clip_targets(&self) -> Option<std::collections::BTreeSet<&str>> {
+        if self.mode != "multitrack" || self.action.is_some() || self.timeline_plan.is_some() {
+            return None;
+        }
+        if let Some(targets) = self
+            .edits
+            .iter()
+            .map(|edit| match edit {
+                Edit::DialogueRepair { clip_id, .. } => Some(clip_id.as_str()),
+                _ => None,
+            })
+            .collect::<Option<std::collections::BTreeSet<_>>>()
+            .filter(|targets| !targets.is_empty())
+        {
+            return Some(targets);
+        }
+        let clips = self
+            .edits
+            .iter()
+            .map(|edit| match edit {
+                Edit::ClipGain { clip_id, .. } => Some(clip_id.as_str()),
+                _ => None,
+            })
+            .collect::<Option<std::collections::BTreeSet<_>>>()?;
+        (clips.len() >= 2).then_some(clips)
+    }
+}
+
+const DIALOGUE_TOOL: &str = "wave_stage_dialogue_repair";
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Context {
@@ -189,12 +245,26 @@ pub fn tools() -> Vec<Value> {
         ),
         spec(
             "wave_stage_edit",
-            "Stage one operation. Waveform: gain, low_cut (Hz or 0), fades, trim, hide/mute/restore/segment_gain (original ms), noise_reduction, dehum (50 or 60 Hz), limiter, equalizer_band (index 0–5, filter_kind 0–3, frequency_hz, q_hundredths, value, enabled), compressor (threshold, ratio_tenths, attack_ms, release_ms, makeup), declick (repair_percent), deesser (frequency_hz, threshold, value). All gains, levels and thresholds are integer centibels. Multitrack: track_gain/pan/mute by exact track_id; clip_gain/pan/mute/fades/move_clip by exact clip_id. In Project scope, track_volume_point uses track_id, start_ms (project time), and value (fader offset, -9600 to 1200). It enables the lane and sets a keyframe. Points interpolate in dB and hold their end values, so use boundary points to keep a duck local. Stage volume points separately from other edits. In Selection scope with a multitrack time range, use wave_stage_timeline_edit for interval edits. Supply only arguments for the selected operation. All edits are reviewed. Selection-scoped waveform edits allow hide/mute/restore/segment_gain only.",
+            "Stage one operation. Waveform: gain, low_cut (Hz or 0), fades, trim, hide/mute/restore/segment_gain (original ms), noise_reduction, dehum (50 or 60 Hz), limiter, equalizer_band (index 0–5, filter_kind 0–3, frequency_hz, q_hundredths, value, enabled), compressor (threshold, ratio_tenths, attack_ms, release_ms, makeup), declick (repair_percent), deesser (frequency_hz, threshold, value). All gains, levels and thresholds are integer centibels. Multitrack: track_gain/pan/mute by exact track_id; clip_gain/pan/mute/fades/move_clip by exact clip_id. For dialogue leveling across several clips, stage only clip_gain operations in the batch so each clip can be auditioned and accepted separately. In Project scope, track_volume_point uses track_id, start_ms (project time), and value (fader offset, -9600 to 1200). It enables the lane and sets a keyframe. Points interpolate in dB and hold their end values, so use boundary points to keep a duck local. Stage volume points separately from other edits. In Selection scope with a multitrack time range, use wave_stage_timeline_edit for interval edits. Supply only arguments for the selected operation. All edits are reviewed. Selection-scoped waveform edits allow hide/mute/restore/segment_gain only.",
             json!({
                 "operation":{"type":"string","enum":["gain","low_cut","fades","trim","hide","mute","restore","segment_gain","equalizer_band","compressor","declick","deesser","noise_reduction","dehum","limiter","track_gain","track_volume_point","track_pan","track_mute","clip_gain","clip_pan","clip_mute","clip_fades","move_clip"]},
                 "value":{"type":"integer"},"start_ms":{"type":"integer","minimum":0},"end_ms":{"type":"integer","minimum":0},"fade_in_ms":{"type":"integer","minimum":0},"fade_out_ms":{"type":"integer","minimum":0},"hz":{"type":"integer"},"track_id":{"type":"string"},"clip_id":{"type":"string"},"enabled":{"type":"boolean"},"index":{"type":"integer"},"filter_kind":{"type":"integer"},"frequency_hz":{"type":"integer"},"q_hundredths":{"type":"integer"},"threshold":{"type":"integer"},"ratio_tenths":{"type":"integer"},"attack_ms":{"type":"integer"},"release_ms":{"type":"integer"},"makeup":{"type":"integer"},"repair_percent":{"type":"integer"}
             }),
             &["operation"],
+        ),
+        spec(
+            DIALOGUE_TOOL,
+            "Stage one interval repair on an exact selected dialogue clip using project time in milliseconds. Inspect state.dialogueMeasurements first when available. Compare the quiet and active levels against neighboring windows. Use local gain for a level jump and denoise for persistent excess noise. Keep clean speech unchanged. You can stage several nonoverlapping intervals on the same clip or on separate clips in one repair batch. If gain and denoise are justified for the same interval, stage them together once. Each interval is selectable and auditioned in the full mix. State the evidence and any uncertainty.",
+            json!({
+                "clip_id":{"type":"string"},
+                "start_ms":{"type":"integer","minimum":0},
+                "end_ms":{"type":"integer","minimum":1},
+                "operations":{"type":"array","minItems":1,"maxItems":2,"items":{"oneOf":[
+                    {"type":"object","properties":{"operation":{"const":"denoise","type":"string"}},"required":["operation"],"additionalProperties":false},
+                    {"type":"object","properties":{"operation":{"const":"gain","type":"string"},"delta_centibels":{"type":"integer","minimum":-3600,"maximum":3600}},"required":["operation","delta_centibels"],"additionalProperties":false}
+                ]}}
+            }),
+            &["clip_id", "start_ms", "end_ms", "operations"],
         ),
         spec(
             "wave_prepare_action",
@@ -215,7 +285,11 @@ pub fn tools() -> Vec<Value> {
 pub fn known_tool(name: &str) -> bool {
     matches!(
         name,
-        "wave_inspect_draft" | "wave_stage_edit" | "wave_prepare_action" | timeline_plan::TOOL
+        "wave_inspect_draft"
+            | "wave_stage_edit"
+            | "wave_prepare_action"
+            | timeline_plan::TOOL
+            | DIALOGUE_TOOL
     )
 }
 fn invalid() -> String {
@@ -297,15 +371,33 @@ impl Draft {
             "wave_inspect_draft" if args.as_object().is_some_and(serde_json::Map::is_empty) => {
                 Ok(self.inspect())
             }
-            "wave_stage_edit" => {
-                let edit: Edit = serde_json::from_value(args).map_err(|_| invalid())?;
+            "wave_stage_edit" | DIALOGUE_TOOL => {
+                let edit = if tool == DIALOGUE_TOOL {
+                    let mut arguments = args.as_object().cloned().ok_or_else(invalid)?;
+                    let clip_id = arguments
+                        .remove("clip_id")
+                        .and_then(|id| id.as_str().map(str::to_owned))
+                        .ok_or_else(invalid)?;
+                    let plan =
+                        serde_json::from_value(Value::Object(arguments)).map_err(|_| invalid())?;
+                    Edit::DialogueRepair { clip_id, plan }
+                } else {
+                    serde_json::from_value(args).map_err(|_| invalid())?
+                };
                 self.validate_edit(&edit)?;
                 if self.edits.len() >= 24 || self.action.is_some() || self.timeline_plan.is_some() {
                     return Err(invalid());
                 }
                 let volume_point = matches!(edit, Edit::TrackVolumePoint { .. });
+                let dialogue = matches!(edit, Edit::DialogueRepair { .. });
                 if self.edits.iter().any(|other| {
                     matches!(other, Edit::TrackVolumePoint { .. }) != volume_point
+                        || matches!(other, Edit::DialogueRepair { .. }) != dialogue
+                        || matches!(
+                            (&edit, other),
+                            (Edit::DialogueRepair { clip_id, plan }, Edit::DialogueRepair { clip_id: other_id, plan: other_plan })
+                                if clip_id == other_id && plan.overlaps(other_plan)
+                        )
                         || matches!(
                             (&edit, other),
                             (
@@ -519,6 +611,30 @@ impl Draft {
                 _ => Err(invalid()),
             }
         } else {
+            if let DialogueRepair { clip_id, plan } = edit {
+                let compiled = plan.compile().map_err(str::to_owned)?;
+                let clip = self.clip(clip_id)?;
+                let start = integer(clip, "timelineStartMillis")?;
+                let end = start.saturating_add(
+                    integer(clip, "sourceEndMillis")?
+                        .saturating_sub(integer(clip, "sourceStartMillis")?),
+                );
+                if self.context.scope != "selection"
+                    || !self.context.selected_clips.iter().any(|id| id == clip_id)
+                    || compiled.trim
+                    || compiled.sound.is_some()
+                    || !compiled.edits_selection()
+                    || plan.start_ms < start
+                    || plan.end_ms > end.min(self.context.duration_ms)
+                    || plan.end_ms - plan.start_ms > 60_000
+                    || self.context.selection.is_some_and(|selection| {
+                        plan.start_ms < selection.start_ms || plan.end_ms > selection.end_ms
+                    })
+                {
+                    return Err(invalid());
+                }
+                return Ok(());
+            }
             if self.context.scope == "selection" && self.context.state["timeSelection"].is_object()
             {
                 return Err(invalid());

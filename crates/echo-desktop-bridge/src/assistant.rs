@@ -195,7 +195,13 @@ impl WaveAssistant {
         Ok(())
     }
 
-    fn resolve(&self, id: &str, status: &str) -> Result<String, String> {
+    fn resolve(
+        &self,
+        id: &str,
+        status: &str,
+        clip_ids: &str,
+        dialogue_ranges: &str,
+    ) -> Result<String, String> {
         let _busy = self.begin()?;
         if !matches!(status, "applied" | "dismissed" | "started") {
             return Err("invalid_editor_operation".into());
@@ -213,6 +219,43 @@ impl WaveAssistant {
                     && e.resolution.is_empty()
             })
             .ok_or("invalid_editor_operation")?;
+        let applied: Vec<String> =
+            serde_json::from_str(clip_ids).map_err(|_| "invalid_editor_operation")?;
+        let ranges: Vec<crate::timeline_plan::DialogueRange> =
+            serde_json::from_str(dialogue_ranges).map_err(|_| "invalid_editor_operation")?;
+        let dialogue = exchange
+            .proposal
+            .as_ref()
+            .and_then(|p| p.reviewed_dialogue_targets());
+        if let Some(targets) = dialogue.filter(|_| status == "applied") {
+            let unique: std::collections::BTreeSet<_> = ranges.iter().cloned().collect();
+            let clip_targets: std::collections::BTreeSet<_> =
+                ranges.iter().map(|range| range.clip_id.as_str()).collect();
+            if unique.is_empty()
+                || unique.len() != ranges.len()
+                || !unique.is_subset(&targets)
+                || clip_targets != applied.iter().map(String::as_str).collect()
+            {
+                return Err("invalid_editor_operation".into());
+            }
+        } else if !ranges.is_empty() {
+            return Err("invalid_editor_operation".into());
+        }
+        let batch = exchange
+            .proposal
+            .as_ref()
+            .and_then(|p| p.reviewed_clip_targets());
+        if let Some(targets) = batch.filter(|_| status == "applied") {
+            let unique: std::collections::BTreeSet<_> =
+                applied.iter().map(String::as_str).collect();
+            if unique.is_empty() || unique.len() != applied.len() || !unique.is_subset(&targets) {
+                return Err("invalid_editor_operation".into());
+            }
+        } else if !applied.is_empty() {
+            return Err("invalid_editor_operation".into());
+        }
+        exchange.applied_clip_ids = applied;
+        exchange.applied_dialogue_ranges = ranges;
         exchange.resolution = status.to_owned();
         store::write(&self.catalog, &history)?;
         self.history()
@@ -271,6 +314,8 @@ impl WaveAssistant {
             error: String::new(),
             proposal: None,
             resolution: String::new(),
+            applied_clip_ids: Vec::new(),
+            applied_dialogue_ranges: Vec::new(),
             turn_id: String::new(),
         });
         store::write(&self.catalog, &history)?;
@@ -373,8 +418,14 @@ impl WaveAssistant {
     pub(crate) fn wave_assistant_validate(&self, id: &str, context: &str) -> Result<(), String> {
         self.validate(id, context)
     }
-    pub(crate) fn wave_assistant_resolve(&self, id: &str, status: &str) -> Result<String, String> {
-        self.resolve(id, status)
+    pub(crate) fn wave_assistant_resolve(
+        &self,
+        id: &str,
+        status: &str,
+        clip_ids: &str,
+        dialogue_ranges: &str,
+    ) -> Result<String, String> {
+        self.resolve(id, status, clip_ids, dialogue_ranges)
     }
     pub(crate) fn wave_assistant_cancel(&self) {
         self.cancel();

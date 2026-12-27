@@ -131,6 +131,8 @@ qt_add_executable(
     src/wave_recording_controller.hpp
     src/wave_audio_edit_controller.cpp
     src/wave_audio_edit_controller.hpp
+    src/dialogue_analysis.cpp
+    src/dialogue_analysis.hpp
     src/clip_speed_controller.cpp
     src/clip_speed_controller.hpp
     src/clip_speed_render.cpp
@@ -186,6 +188,8 @@ qt_add_executable(
     src/assembly_waveform_controller.hpp
     src/prepared_assembly_source_cache.cpp
     src/prepared_assembly_source_cache.hpp
+    src/assembly_render_space.cpp
+    src/assembly_render_space.hpp
     src/sound_assembly_controller.cpp
     src/assembly_stem_export.cpp
     src/sound_assembly_controller.hpp
@@ -252,6 +256,8 @@ qt_add_qml_module(
         qml/IndependentEditorSmoke.qml
         qml/AssemblyMixerSmoke.qml
         qml/IndependentInterviewSmoke.qml
+        qml/IndependentDialogueSmoke.qml
+        qml/IndependentDeliverySmoke.qml
         qml/IndependentClipSpeedSmoke.qml
         qml/IndependentHandoffSmoke.qml
         qml/AdvancedEffectsRack.qml
@@ -530,7 +536,10 @@ if(BUILD_TESTING)
     add_test(NAME echo-generated-audio-controller-test COMMAND echo-generated-audio-controller-test)
     add_test(NAME echo-cxxbridge-headers-contract
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/cxxbridge_headers_contract.py")
-    add_executable(echo-prepared-assembly-source-cache-test tests/prepared_assembly_source_cache_test.cpp src/prepared_assembly_source_cache.cpp)
+    add_executable(echo-prepared-assembly-source-cache-test
+        tests/prepared_assembly_source_cache_test.cpp
+        src/prepared_assembly_source_cache.cpp
+        src/assembly_render_space.cpp)
     target_include_directories(echo-prepared-assembly-source-cache-test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
     target_compile_features(echo-prepared-assembly-source-cache-test PRIVATE cxx_std_20)
     target_link_libraries(echo-prepared-assembly-source-cache-test PRIVATE Echo::Audio Qt6::Core)

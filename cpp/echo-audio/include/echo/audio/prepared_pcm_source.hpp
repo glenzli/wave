@@ -31,6 +31,7 @@ class PreparedPcmSource {
     mutable std::condition_variable changed_;
     std::string cached_path_;
     std::uint64_t available_bytes_ = 0;
+    mutable std::uint64_t next_notification_byte_ = 0;
     bool finished_ = false;
     bool failed_ = false;
 };

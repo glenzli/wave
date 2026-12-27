@@ -36,6 +36,32 @@ test('crossfade is bounded by actual overlap and rejects contained clips', () =>
     assert.equal(editing.crossfade(a,clip({id:'b',timelineStartMillis:1000,sourceEndMillis:3000})),null);
     assert.equal(editing.crossfade(a,clip({id:'b',timelineStartMillis:5500})),null);
 });
+test('a dense, unsorted lane retains authored crossfades and their stacking order', () => {
+    const dense = Array.from({length: 1024}, (_, index) => clip({
+        id: String(index), timelineStartMillis: 400 * index, sourceStartMillis: 0,
+        sourceEndMillis: 500, fadeInMillis: 100, fadeOutMillis: 100,
+        fadeInCurve: index % 2 ? 'linear' : 'smooth', fadeOutCurve: 'linear'
+    }));
+    assert.equal(editing.crossfadeOverlays(dense).length, 1023);
+    const clips = dense.slice(0, 12).reverse();
+    clips.splice(3, 0,
+        {...clips[1], id: 'same-start', sourceEndMillis: 200},
+        {...clips[0], id: 'contained', timelineStartMillis: 4100, sourceEndMillis: 100},
+        {...clips[4], id: 'different-fade', fadeInMillis: 50});
+    const expected = [];
+    for (let a = 0; a < clips.length; ++a) {
+        for (let b = a + 1; b < clips.length; ++b) {
+            const pair = editing.crossfade(clips[a], clips[b]);
+            if (!pair) continue;
+            const first = clips.find(clip => clip.id === pair.first);
+            const second = clips.find(clip => clip.id === pair.second);
+            if (first.fadeOutMillis === pair.duration && second.fadeInMillis === pair.duration)
+                expected.push({start: second.timelineStartMillis, duration: pair.duration,
+                    outgoing: first.fadeOutCurve, incoming: second.fadeInCurve});
+        }
+    }
+    assert.deepEqual(plain(editing.crossfadeOverlays(clips)), expected);
+});
 test('waveform projection follows trimmed, muted, hidden and gap segments', () => {
     const source={editSegments:[
         {sourceStartMillis:0,sourceEndMillis:2000,state:0,gapAfterMillis:200},

@@ -178,3 +178,127 @@ fn gain_on_an_interval_keeps_both_original_sides_pinned() {
             .all(|c| c.asset_id() == asset && c.adjustment_revision_id() == 9)
     );
 }
+
+#[test]
+fn dialogue_gain_joins_the_saved_curve_at_both_internal_cuts() {
+    let track_id = AssemblyTrackId::new();
+    let asset = AssetId::new();
+    let mut clip = AssemblyClip::new(
+        AssemblyClipId::new(),
+        asset,
+        9,
+        300,
+        6300,
+        1000,
+        0,
+        0,
+        0,
+        0,
+        FadeCurve::Linear,
+        FadeCurve::Linear,
+        false,
+    )
+    .unwrap();
+    clip.gain_envelope = GainEnvelope {
+        enabled: true,
+        points: vec![
+            GainEnvelopePoint {
+                source_millis: 1300,
+                gain_centibels: 50,
+            },
+            GainEnvelopePoint {
+                source_millis: 2300,
+                gain_centibels: -300,
+            },
+            GainEnvelopePoint {
+                source_millis: 3300,
+                gain_centibels: 400,
+            },
+        ],
+    };
+    let document = SoundAssembly::new(
+        SoundAssemblyId::new(),
+        "Interview".into(),
+        AssemblyMaster::standard(),
+        vec![
+            AssemblyTrack::new(
+                track_id,
+                "Dialogue".into(),
+                0,
+                0,
+                false,
+                false,
+                vec![clip.clone()],
+            )
+            .unwrap(),
+        ],
+    )
+    .unwrap();
+    let placement = DubbingPlacement {
+        track_id,
+        clip_id: Some(clip.id()),
+        start_ms: 2000,
+        end_ms: 4000,
+    };
+    for replacement in [None, Some(AssetId::new())] {
+        let edited = document
+            .edit_dialogue_selection(
+                placement,
+                replacement,
+                Some(1100),
+                clip.timeline_end_millis(),
+            )
+            .unwrap();
+        let [before, center, after] = edited.document.tracks()[0].clips() else {
+            panic!("expected three pieces")
+        };
+        for outside in [before, after] {
+            assert_eq!(outside.asset_id(), asset);
+            assert_eq!(outside.adjustment_revision_id(), 9);
+            assert_eq!(outside.gain_envelope, clip.gain_envelope);
+            assert_eq!(outside.gain_centibels(), 0);
+        }
+        for (offset, correction) in [
+            (0, 0),
+            (20, 550),
+            (40, 1100),
+            (1000, 1100),
+            (1960, 1100),
+            (1980, 550),
+            (2000, 0),
+        ] {
+            assert_eq!(
+                center.gain_centibels()
+                    + center
+                        .gain_envelope
+                        .gain_at(center.source_start_millis() + offset),
+                clip.gain_envelope.gain_at(1300 + offset) + correction,
+            );
+        }
+    }
+
+    let pinned_end = clip.timeline_end_millis();
+    let right = document
+        .edit_dialogue_selection(
+            DubbingPlacement {
+                start_ms: 4000,
+                end_ms: 5000,
+                ..placement
+            },
+            None,
+            Some(-350),
+            pinned_end,
+        )
+        .unwrap();
+    let both = right
+        .document
+        .edit_dialogue_selection(placement, None, Some(1100), pinned_end)
+        .unwrap();
+    let left = &both.document.tracks()[0].clips()[1];
+    assert_eq!(left.timeline_end_millis(), 4000);
+    assert_eq!(
+        left.gain_centibels() + left.gain_envelope.gain_at(3300),
+        clip.gain_envelope.gain_at(3300),
+        "an adjacent later repair still leaves the earlier transition inside its own range"
+    );
+}

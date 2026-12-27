@@ -72,6 +72,35 @@ function crossfade(a, b) {
         || overlap > duration(first) - first.fadeInMillis || overlap > duration(second) - second.fadeOutMillis) return null;
     return {first: first.id, second: second.id, duration: overlap};
 }
+function crossfadeOverlays(clips) {
+    const incoming = new Map();
+    for (let index = 0; index < clips.length; ++index) {
+        const clip = clips[index];
+        if (!(clip.fadeInMillis > 0)) continue;
+        const key = `${clip.timelineStartMillis}:${clip.fadeInMillis}`;
+        if (!incoming.has(key)) incoming.set(key, []);
+        incoming.get(key).push(index);
+    }
+    const matches = [];
+    for (let index = 0; index < clips.length; ++index) {
+        const first = clips[index];
+        const duration = first.fadeOutMillis;
+        if (!(duration > 0)) continue;
+        // An authored crossfade fills the overlap exactly on both clips.
+        const candidates = incoming.get(`${end(first) - duration}:${duration}`);
+        if (!candidates) continue;
+        for (const other of candidates) {
+            const second = clips[other];
+            if (second.timelineStartMillis <= first.timelineStartMillis || !crossfade(first, second)) continue;
+            matches.push({earlierIndex: Math.min(index, other), laterIndex: Math.max(index, other), overlay: {
+                start: second.timelineStartMillis, duration: duration, outgoing: first.fadeOutCurve, incoming: second.fadeInCurve
+            }});
+        }
+    }
+    // Keep the authored clip order for overlays sharing the same pixels.
+    matches.sort((a, b) => a.earlierIndex - b.earlierIndex || a.laterIndex - b.laterIndex);
+    return matches.map(match => match.overlay);
+}
 function pinnedSource(clip, sources, assets) {
     const asset = assets.find(value => value.id === clip.assetId) || {};
     if (clip.adjustmentRevisionId === 0) return {};

@@ -15,6 +15,7 @@ Rectangle {
     required property var assembly
     property bool wholeProject: shell.multitrack ? !assembly.editingRange : !editor.timeline.hasTimeSelection
     property bool includeTranscript: false
+    property bool measureDialogue: false
     property string notice: ""
     property string sendingText: ""
     readonly property var editSurface: shell.multitrack ? assembly : editor
@@ -62,6 +63,11 @@ Rectangle {
         }
         notice = "";
         sendingText = text;
+        if (shell.multitrack && !wholeProject && measureDialogue) {
+            if (shell.sendDialogueMessage(text))
+                composer.clear();
+            return;
+        }
         composer.clear();
         waveAssistant.send(text, context);
     }
@@ -86,6 +92,9 @@ Rectangle {
         const db = v => (v / 100).toFixed(1) + " dB";
         const span = (a, b) => (a / 1000).toFixed(2) + "–" + (b / 1000).toFixed(2) + " s";
         switch (op.operation) {
+        case "dialogue_repair":
+            return op.plan.operations.map(operation => operationLabel(operation)).join(" + ")
+                + " · " + span(op.plan.start_ms, op.plan.end_ms);
         case "gain":
             return op.delta_centibels === undefined ? qsTr("Gain %1").arg(db(op.value))
                 : qsTr("Gain change %1").arg(db(op.delta_centibels));
@@ -368,7 +377,8 @@ Rectangle {
                             EchoButton {
                                 objectName: "applyAssistantTurn"
                                 text: shell.assistantUsesTimelineReview(entry.modelData.proposal)
-                                    || shell.assistantUsesVolumeReview(entry.modelData.proposal) ? qsTr("Prepare audition")
+                                    || shell.assistantUsesVolumeReview(entry.modelData.proposal)
+                                    || shell.assistantUsesClipReview(entry.modelData.proposal) ? qsTr("Prepare audition")
                                     : entry.modelData.proposal && entry.modelData.proposal.action ? qsTr("Start workflow") : qsTr("Apply")
                                 compact: true
                                 enabled: !shell.processing && !waveAssistant.busy
@@ -378,8 +388,12 @@ Rectangle {
                             }
                         }
                         Text {
+                            readonly property var appliedRanges: entry.modelData.applied_dialogue_ranges || []
+                            readonly property var appliedClips: entry.modelData.applied_clip_ids || []
                             visible: !!entry.modelData.resolution
-                            text: entry.modelData.resolution === "applied" ? qsTr("Applied")
+                            text: appliedRanges.length ? qsTr("Applied %1 dialogue repairs").arg(appliedRanges.length)
+                                : appliedClips.length ? qsTr("Applied clip edits: %1").arg(appliedClips.length)
+                                : entry.modelData.resolution === "applied" ? qsTr("Applied")
                                 : entry.modelData.resolution === "started" ? qsTr("Workflow started") : qsTr("Dismissed")
                             color: Theme.textMuted
                             font.pixelSize: Theme.fontMeta
@@ -597,8 +611,18 @@ Rectangle {
                             ToolTip.visible: hovered
                             ToolTip.text: qsTr("Include existing transcription text in the selected provider conversation.")
                         }
+                        EchoCheckBox {
+                            visible: shell.multitrack && !dock.wholeProject && assembly.selectedClipIds.length > 0
+                            text: qsTr("Measure dialogue")
+                            checked: dock.measureDialogue
+                            enabled: !shell.processing
+                            onToggled: dock.measureDialogue = checked
+                            font.pixelSize: Theme.fontMeta
+                            ToolTip.visible: hovered
+                            ToolTip.text: qsTr("Measure selected clips locally and include level summaries in the conversation.")
+                        }
                         BusyIndicator {
-                            visible: !!waveAssistant.loadingModelProvider
+                            visible: !!waveAssistant.loadingModelProvider || dialogueAnalysis.running
                             running: visible
                             implicitWidth: 17
                             implicitHeight: 17

@@ -5,7 +5,9 @@
 #include <QString>
 #include <QVariantMap>
 
-enum class AssemblyStemMode { Tracks, MixOutputs };
+class AssemblyRenderSpace;
+
+enum class AssemblyStemMode { Tracks, MixOutputs, DeliveryPackage };
 
 struct AssemblyStemDelivery {
     QString directory;
@@ -20,6 +22,7 @@ AssemblyStemDelivery exportAssemblyStems(
     const QString& parent,
     AssemblyStemMode mode,
     const echo::audio::AudioExportProfile& profile,
+    AssemblyRenderSpace& space,
     const echo::audio::OfflineRenderCallbacks& callbacks,
     const QString& sourceDisclosure
 );

@@ -1,4 +1,5 @@
 #include "assembly_stem_export.hpp"
+#include "assembly_render_space.hpp"
 #include "qt_render_byte_sink.hpp"
 
 #include <QDir>
@@ -16,11 +17,27 @@
 #include <vector>
 
 namespace {
+enum class OutputKind { Master, Bus, DirectTrack, Track };
+
 struct Stem {
     QString name;
     std::size_t index;
-    bool bus;
+    OutputKind kind;
 };
+
+const char* outputType(OutputKind kind) {
+    switch (kind) {
+    case OutputKind::Master:
+        return "master";
+    case OutputKind::Bus:
+        return "bus";
+    case OutputKind::DirectTrack:
+        return "direct_track";
+    case OutputKind::Track:
+        return "track";
+    }
+    Q_UNREACHABLE();
+}
 
 QString safeName(QString name) {
     name.replace(QRegularExpression(QStringLiteral(R"([/\\:\x00-\x1f])")), QStringLiteral("_"));
@@ -36,20 +53,31 @@ std::vector<Stem> stemsFor(
     const auto tracks = revision.value("tracks").toList();
     const auto buses = revision.value("buses").toList();
     std::vector<Stem> stems;
-    if (mode == AssemblyStemMode::MixOutputs) {
+    const bool package = mode == AssemblyStemMode::DeliveryPackage;
+    if (package)
+        stems.push_back({QStringLiteral("Master"), 0, OutputKind::Master});
+    if (mode != AssemblyStemMode::Tracks) {
         for (std::size_t index = 0; index < plan.buses.size(); ++index)
             stems.push_back(
                 {buses.at(static_cast<qsizetype>(index)).toMap().value("name").toString(),
                  index,
-                 true}
+                 OutputKind::Bus}
             );
+        for (std::size_t index = 0; index < plan.tracks.size(); ++index) {
+            if (!plan.tracks[index].output_bus_index)
+                stems.push_back(
+                    {tracks.at(static_cast<qsizetype>(index)).toMap().value("name").toString(),
+                     index,
+                     package ? OutputKind::DirectTrack : OutputKind::Track}
+                );
+        }
     }
-    for (std::size_t index = 0; index < plan.tracks.size(); ++index) {
-        if (mode == AssemblyStemMode::Tracks || !plan.tracks[index].output_bus_index)
+    if (mode != AssemblyStemMode::MixOutputs) {
+        for (std::size_t index = 0; index < plan.tracks.size(); ++index)
             stems.push_back(
                 {tracks.at(static_cast<qsizetype>(index)).toMap().value("name").toString(),
                  index,
-                 false}
+                 OutputKind::Track}
             );
     }
     return stems;
@@ -57,9 +85,11 @@ std::vector<Stem> stemsFor(
 
 echo::audio::AssemblyMixPlan planFor(const echo::audio::AssemblyMixPlan& mix, const Stem& stem) {
     auto plan = mix;
+    if (stem.kind == OutputKind::Master)
+        return plan;
     plan.master_gain_centibels = 0;
     plan.limiter_enabled = false;
-    if (stem.bus) {
+    if (stem.kind == OutputKind::Bus) {
         plan.render_bus_index = stem.index;
         for (auto& track : plan.tracks) {
             std::erase_if(track.sends, [&](const auto& send) {
@@ -87,17 +117,19 @@ AssemblyStemDelivery exportAssemblyStems(
     const QString& parent,
     AssemblyStemMode mode,
     const echo::audio::AudioExportProfile& profile,
+    AssemblyRenderSpace& space,
     const echo::audio::OfflineRenderCallbacks& callbacks,
     const QString& sourceDisclosure
 ) {
+    const auto targets = stemsFor(mix, revision, mode);
+    if (targets.empty())
+        throw std::runtime_error("the arrangement has no stem outputs");
+    space.reserveDelivery(parent, mix, profile, targets.size());
+    const bool package = mode == AssemblyStemMode::DeliveryPackage;
     QDir destination(parent);
     QTemporaryDir staging(destination.filePath(QStringLiteral(".wave-stems-XXXXXX")));
     if (!staging.isValid())
         throw std::runtime_error(staging.errorString().toStdString());
-
-    const auto targets = stemsFor(mix, revision, mode);
-    if (targets.empty())
-        throw std::runtime_error("the arrangement has no stem outputs");
     const double count = static_cast<double>(targets.size());
     QJsonArray files;
     qint64 frameCount = 0;
@@ -135,7 +167,7 @@ AssemblyStemDelivery exportAssemblyStems(
             QJsonObject{
                 {"file", name},
                 {"name", target.name},
-                {"type", target.bus ? "bus" : "track"},
+                {"type", QString::fromLatin1(outputType(target.kind))},
                 {"integratedLufs", evidence.integrated_lufs},
                 {"truePeakDbtp", evidence.true_peak_dbtp}
             }
@@ -143,25 +175,38 @@ AssemblyStemDelivery exportAssemblyStems(
     }
     if (callbacks.cancelled && callbacks.cancelled())
         throw echo::audio::OfflineRenderCancelled();
-    const QJsonObject manifest{
-        {"schema", "wave.stems/1"},
+    QJsonObject manifest{
+        {"schema", package ? "wave.delivery/1" : "wave.stems/1"},
         {"project", revision.value("name").toString()},
         {"revisionId", revision.value("revisionId").toLongLong()},
-        {"mode", mode == AssemblyStemMode::Tracks ? "tracks" : "mix_outputs"},
+        {"mode",
+         package                            ? "delivery_package"
+         : mode == AssemblyStemMode::Tracks ? "tracks"
+                                            : "mix_outputs"},
         {"startMillis", static_cast<qint64>(mix.render_start_millis)},
         {"frames", frameCount},
         {"sampleRate", static_cast<int>(profile.sample_rate)},
         {"channels", static_cast<int>(profile.channels)},
         {"files", files}
     };
-    QFile indexFile(staging.filePath(QStringLiteral("stems.json")));
+    if (package) {
+        manifest.insert(QStringLiteral("projectId"), revision.value("id").toString());
+        manifest.insert(QStringLiteral("format"), QString::fromStdString(profile.format));
+        manifest.insert(QStringLiteral("bitDepth"), profile.bit_depth());
+    }
+    QFile indexFile(
+        staging.filePath(package ? QStringLiteral("delivery.json") : QStringLiteral("stems.json"))
+    );
     const QByteArray bytes = QJsonDocument(manifest).toJson(QJsonDocument::Indented);
     if (!indexFile.open(QIODevice::WriteOnly | QIODevice::NewOnly)
         || indexFile.write(bytes) != bytes.size() || !indexFile.flush())
         throw std::runtime_error(indexFile.errorString().toStdString());
     indexFile.close();
 
-    const QString base = safeName(revision.value("name").toString()) + QStringLiteral(" - stems");
+    if (callbacks.cancelled && callbacks.cancelled())
+        throw echo::audio::OfflineRenderCancelled();
+    const QString base = safeName(revision.value("name").toString())
+                         + (package ? QStringLiteral(" - delivery") : QStringLiteral(" - stems"));
     const QString name =
         destination.exists(base)
             ? base + QStringLiteral(" - ") + QUuid::createUuid().toString(QUuid::Id128).left(8)

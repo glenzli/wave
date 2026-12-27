@@ -65,6 +65,12 @@ class SoundAssemblyController : public QObject {
         qint64 startMillis = 0,
         qint64 endMillis = 0
     );
+    Q_INVOKABLE void exportDeliveryPackage(
+        const QVariantMap& revision,
+        const QUrl& directory,
+        qint64 startMillis = 0,
+        qint64 endMillis = 0
+    );
     Q_INVOKABLE void saveToMemory(const QVariantMap& revision);
     Q_INVOKABLE void cancel();
     Q_INVOKABLE bool playPreview(qint64 startMillis = 0);
@@ -110,6 +116,13 @@ class SoundAssemblyController : public QObject {
 
   private:
     QVariantMap export_options_;
+    void exportFolder(
+        const QVariantMap& revision,
+        const QUrl& directory,
+        AssemblyStemMode mode,
+        qint64 startMillis,
+        qint64 endMillis
+    );
     void start(
         const QVariantMap& revision,
         const QString& destination,

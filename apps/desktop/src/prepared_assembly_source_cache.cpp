@@ -11,6 +11,10 @@
 #include <stdexcept>
 #include <utility>
 
+#ifdef Q_OS_MACOS
+#include <CommonCrypto/CommonDigest.h>
+#endif
+
 namespace {
 
 class PublishingPcmSink final : public echo::audio::RenderByteSink {
@@ -37,16 +41,33 @@ QByteArray sourceDigest(const QString& path, const echo::audio::OfflineRenderCal
     QFile input(path);
     if (!input.open(QIODevice::ReadOnly))
         throw std::runtime_error(input.errorString().toStdString());
+#ifdef Q_OS_MACOS
+    // Keep the same content fingerprint and use macOS's system implementation
+    // for the large file reads before and after source preparation.
+    CC_SHA256_CTX hash;
+    CC_SHA256_Init(&hash);
+#else
     QCryptographicHash hash(QCryptographicHash::Sha256);
+#endif
     while (!input.atEnd()) {
         if (callbacks.cancelled && callbacks.cancelled())
             throw echo::audio::OfflineRenderCancelled();
         const auto bytes = input.read(1024 * 1024);
         if (bytes.isEmpty() && input.error() != QFile::NoError)
             throw std::runtime_error(input.errorString().toStdString());
+#ifdef Q_OS_MACOS
+        CC_SHA256_Update(&hash, bytes.constData(), static_cast<CC_LONG>(bytes.size()));
+#else
         hash.addData(bytes);
+#endif
     }
+#ifdef Q_OS_MACOS
+    QByteArray digest(CC_SHA256_DIGEST_LENGTH, Qt::Uninitialized);
+    CC_SHA256_Final(reinterpret_cast<unsigned char*>(digest.data()), &hash);
+    return digest;
+#else
     return hash.result();
+#endif
 }
 } // namespace
 

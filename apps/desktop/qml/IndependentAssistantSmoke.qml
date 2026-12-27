@@ -12,6 +12,8 @@ Item {
     readonly property bool timelineReviewCase: testCase === "timeline-review"
     readonly property bool dialogueReviewCase: testCase === "denoise-mix"
     readonly property bool volumeReviewCase: testCase === "volume-automation"
+    readonly property bool clipGainBatchCase: testCase === "clip-gain-batch"
+    readonly property bool multitrackCase: testCase === "multitrack" || volumeReviewCase || clipGainBatchCase
     readonly property bool generationSwitchCase: ["sound-provider-switch", "narration-provider-switch"].includes(testCase)
     readonly property bool narrationCase: ["narration", "narration-provider-switch"].includes(testCase)
     readonly property bool generationCase: generationSwitchCase || narrationCase || ["sound", "music"].includes(testCase)
@@ -32,6 +34,7 @@ Item {
     property int dialogueTrackIndex: -1
     property var unprocessedMix: null
     property var reviewedVolumeMix: null
+    property int batchClipIndex: 0
     readonly property int denoiseStart: 2150
     readonly property int denoiseEnd: 6200
     function require(value, message) {
@@ -124,6 +127,23 @@ Item {
                     facts.reopened = true;
                     exportDialogueTestMix("volume-reopened.wav", assembly.document, false);
                     stage = 47;
+                    return;
+                } else if (clipGainBatchCase) {
+                    shell.showMultitrack();
+                    const receipt = waveAssistant.exchanges[waveAssistant.exchanges.length - 1];
+                    require(receipt && receipt.resolution === "applied" && receipt.proposal.edits.length === 3,
+                        "batch review receipt did not reopen");
+                    const accepted = assembly.tracks.filter(track => track.name === "Dialogue A" || track.name === "Dialogue C");
+                    require(receipt.applied_clip_ids.length === 2 && accepted.length === 2
+                        && accepted.every(track => receipt.applied_clip_ids.includes(track.clips[0].id)),
+                        "opened receipt includes the wrong subset");
+                    require(assembly.tracks.every(track => track.clips[0].gainCentibels
+                        === ({"Dialogue A": -600, "Dialogue C": -900}[track.name] || 0)),
+                        "reopening changed an adopted or declined clip");
+                    facts.reopened = true;
+                    facts.appliedClipIds = receipt.applied_clip_ids;
+                    exportDialogueTestMix("clip-gains-reopened.wav", assembly.document, false);
+                    stage = 65;
                     return;
                 } else if (testCase === "provider-switch") {
                     const turns = waveAssistant.exchanges;
@@ -228,8 +248,23 @@ Item {
                 stage = 4;
                 return;
             }
-            if (testCase === "multitrack" || volumeReviewCase)
+            if (multitrackCase)
                 shell.showMultitrack();
+            if (clipGainBatchCase) {
+                require(assembly.tracks.length === 4, "dialogue batch needs four tracks");
+                assembly.mutate(next => {
+                    for (const track of next.tracks) {
+                        const clip = track.clips[0];
+                        const name = assembly.sourceName(clip).replace(/\.wav$/i, "");
+                        track.name = name;
+                        const index = ["Dialogue A", "Dialogue B", "Dialogue C"].indexOf(name);
+                        if (index >= 0) {
+                            clip.timelineStartMillis = 1000 + index * 3000;
+                            clip.sourceEndMillis = clip.sourceStartMillis + 2000;
+                        }
+                    }
+                });
+            }
             if (volumeReviewCase) {
                 require(assembly.tracks.length === 2 && assembly.durationMillis === 8000, "volume fixture missing");
                 assembly.setTrackValue(0, "name", "Background");
@@ -243,9 +278,9 @@ Item {
                 ]}, true);
             }
             require(shell.flushDrafts(), "draft checkpoint failed");
-            startingSnapshot = testCase === "multitrack" || volumeReviewCase
+            startingSnapshot = multitrackCase
                 ? assembly.authoredJson(assembly.document) : editor.hasAsset ? JSON.stringify(editor.adjustment.snapshot()) : "empty";
-            if (volumeReviewCase) unprocessedMix = assembly.copyAssembly(assembly.document);
+            if (volumeReviewCase || clipGainBatchCase) unprocessedMix = assembly.copyAssembly(assembly.document);
             waveAssistant.loadModels(provider);
             stage = 2;
             break;
@@ -263,7 +298,7 @@ Item {
             const effort = requestedEffort || row.defaultReasoningEffort || "";
             waveAssistant.selectModel(provider, row.model, effort);
             const context = shell.assistantContext("project", false);
-            require(context && context.mode === (testCase === "multitrack" || volumeReviewCase
+            require(context && context.mode === (multitrackCase
                 ? "multitrack" : editor.hasAsset ? "waveform" : "empty"), "native context unavailable");
             facts.model = row.model;
             facts.effort = effort;
@@ -273,6 +308,8 @@ Item {
                 prompt = "Inspect the multitrack project, set the first track gain to -450 centibels and its first clip pan to -25. Stage exactly these two operations. Do not change anything else.";
             if (volumeReviewCase)
                 prompt = "Read this multitrack project. Duck Background for the dialogue with exactly four track_volume_point operations on Background: start_ms 1000 value 0, 1500 value -900, 4000 value -900, and 4500 value 0. Keep the existing bus automation, routing, other track and fader values. Stage the points through Wave's tools for mix A/B.";
+            if (clipGainBatchCase)
+                prompt = "Level these three dialogue clips. Inspect the project and stage -6 dB for Dialogue A, +3 dB for Dialogue B and -9 dB for Dialogue C. Leave the room bed alone.";
             if (testCase === "restoration")
                 prompt = "Stage exactly these three native Wave operations: local segment_gain on original milliseconds 1200–2200 with value -600; dehum at 60 Hz; compressor threshold -1800, ratio_tenths 30, attack_ms 10, release_ms 120, makeup 200. Inspect the current draft, use only these three editing tools.";
             if (generationCase)
@@ -286,6 +323,18 @@ Item {
             const entry = waveAssistant.exchanges[waveAssistant.exchanges.length - 1];
             require(entry && entry.status === "completed" && entry.turn_id, entry ? entry.error : waveAssistant.error || "no provider response");
             facts.entry = entry;
+            if (clipGainBatchCase) {
+                require(entry.proposal && entry.proposal.edits.length === 3, "three clip gains were not staged");
+                reviewUndoBase = assembly.undoStack.length;
+                require(shell.applyAssistantProposal(entry.id, entry.proposal) && timelineReview.clipRows.length === 3,
+                    "chat did not open the three-clip audition");
+                timelineReview.adopt();
+                require(timelineReview.visible && assembly.authoredJson(assembly.document) === startingSnapshot,
+                    "the batch was applied before audition");
+                timelineReview.audition("original", "");
+                stage = 60;
+                return;
+            }
             if (volumeReviewCase) {
                 require(entry.proposal && entry.proposal.edits.length === 4, "four volume points were not staged");
                 require(assembly.authoredJson(assembly.document) === startingSnapshot, "provider mutated the saved curve");
@@ -297,7 +346,7 @@ Item {
                 }
                 reviewUndoBase = assembly.undoStack.length;
                 require(shell.applyAssistantProposal(entry.id, entry.proposal), "volume review did not open");
-                require(timelineReview.volumeReview && timelineReview.listeningToMix && !timelineReview.auditioned,
+                require(timelineReview.mixReview && timelineReview.listeningToMix && !timelineReview.auditioned,
                     "volume review must require the two mixes");
                 reviewedVolumeMix = timelineReview.details.proposed_mix;
                 timelineReview.audition("original", "");
@@ -712,6 +761,79 @@ Item {
                 facts.publicVoices = voices.length;
             }
             stage = 6;
+            break;
+        case 60:
+            require(!timelineReview.notice && !materialPlayer.errorText, timelineReview.notice || materialPlayer.errorText);
+            if (!timelineReview.heardOriginal || timelineReview.preparingMix)
+                return;
+            require(materialPlayer.assemblyTrackPeaks.length === 4, "the four-track mix was not audible");
+            timelineReview.audition("edit", "");
+            require(timelineReview.auditionStartMillis > 0 && !timelineReview.preparingMix,
+                "changing takes should play the same position");
+            stage = 61;
+            break;
+        case 61: {
+            require(!timelineReview.notice && !materialPlayer.errorText, timelineReview.notice || materialPlayer.errorText);
+            if (!timelineReview.heardEdit || timelineReview.preparingMix)
+                return;
+            if (++batchClipIndex < 3) {
+                require(timelineReview.focusClip(batchClipIndex) && !timelineReview.heardOriginal && !timelineReview.heardEdit,
+                    "the next clip inherited audition state");
+                timelineReview.audition("original", "");
+                stage = 60;
+                return;
+            }
+            require(timelineReview.clipRows.every(row => row.heardOriginal && row.heardEdit), "a clip audition was lost");
+            timelineReview.updateClipRow(1, {included: false});
+            require(timelineReview.auditioned && timelineReview.includedClips.length === 2,
+                "the decline choice did not change the selected clips");
+            const expected = timelineReview.includedClips.map(row => row.gain.clip_id);
+            timelineReview.adopt();
+            require(!timelineReview.visible && assembly.undoStack.length === reviewUndoBase + 1,
+                "clip gains did not produce one undo entry");
+            require(assembly.tracks.every(track => track.clips[0].gainCentibels
+                === ({"Dialogue A": -600, "Dialogue C": -900}[track.name] || 0)),
+                "the wrong clip gains were adopted");
+            const adopted = assembly.authoredJson(assembly.document);
+            assembly.undo();
+            require(assembly.authoredJson(assembly.document) === startingSnapshot, "one undo did not restore the full mix");
+            assembly.redo();
+            require(assembly.authoredJson(assembly.document) === adopted && shell.flushDrafts(), "redo lost the approved batch");
+            const receipt = waveAssistant.exchanges[waveAssistant.exchanges.length - 1];
+            require(receipt.resolution === "applied" && receipt.applied_clip_ids.length === 2
+                && expected.every(clipId => receipt.applied_clip_ids.includes(clipId)), "the receipt lists the wrong clips");
+            facts.auditionedClips = 3;
+            facts.singleUndoRedo = true;
+            facts.appliedClipIds = receipt.applied_clip_ids;
+            exportDialogueTestMix("clip-gains-before.wav", unprocessedMix, false);
+            stage = 62;
+            break;
+        }
+        case 62:
+            if (soundAssemblyController.running)
+                return;
+            require(soundAssemblyController.hasResult, soundAssemblyController.errorText);
+            exportDialogueTestMix("clip-gains-adopted.wav", assembly.document, false);
+            stage = 63;
+            break;
+        case 63:
+            if (soundAssemblyController.running)
+                return;
+            require(soundAssemblyController.hasResult, soundAssemblyController.errorText);
+            independentEditor.saveProject("file://" + fixtureRoot + "/assistant.wave");
+            stage = 64;
+            break;
+        case 64:
+            if (independentEditor.busy)
+                return;
+            require(!independentEditor.errorText, independentEditor.errorText);
+            reportJson = JSON.stringify({ok: true, facts: facts});
+            break;
+        case 65:
+            if (soundAssemblyController.running)
+                return;
+            require(soundAssemblyController.hasResult, soundAssemblyController.errorText);
+            reportJson = JSON.stringify({ok: true, facts: facts});
             break;
         }
     }

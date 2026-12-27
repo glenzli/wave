@@ -47,9 +47,14 @@ function context(shell, editor, assembly, scope, includeTranscript, fingerprint,
             volumeAutomation: volumeContext(track.volumeAutomation),
             panPercent:track.panPercent, muted:track.muted, solo:track.solo,
             outputBusId:track.outputBusId || null, sends:track.sends || [], inserts:track.inserts || [],
-            clips:track.clips.map(c => ({id:c.id,assetId:c.assetId,sourceStartMillis:c.sourceStartMillis,
-                sourceEndMillis:c.sourceEndMillis,timelineStartMillis:c.timelineStartMillis,gainCentibels:c.gainCentibels,
-                panPercent:c.panPercent,fadeInMillis:c.fadeInMillis,fadeOutMillis:c.fadeOutMillis,muted:c.muted}))}));
+            clips:track.clips.map(c => {
+                const summary = {id:c.id,assetId:c.assetId,sourceStartMillis:c.sourceStartMillis,
+                    sourceEndMillis:c.sourceEndMillis,timelineStartMillis:c.timelineStartMillis,gainCentibels:c.gainCentibels,
+                    panPercent:c.panPercent,fadeInMillis:c.fadeInMillis,fadeOutMillis:c.fadeOutMillis,muted:c.muted};
+                if (assembly.selectedClipIds.includes(c.id) && c.gainEnvelope && c.gainEnvelope.enabled)
+                    summary.gainEnvelopePoints = c.gainEnvelope.points.slice(0,32);
+                return summary;
+            })}));
         const buses = (document.buses || []).map(bus => ({id:bus.id, name:bus.name,
             gainCentibels:bus.gainCentibels, panPercent:bus.panPercent, muted:bus.muted, inserts:bus.inserts || [],
             volumeAutomation:volumeContext(bus.volumeAutomation)}));
@@ -235,6 +240,18 @@ function applySource(editor, edits) {
 function volumeContext(lane) {
     if (!lane) return null;
     return {enabled: lane.enabled, pointCount: lane.points.length, points: lane.points.slice(0, 40)};
+}
+
+function batchClipGains(proposal) {
+    if (!proposal || proposal.mode !== "multitrack" || proposal.action || proposal.timeline_plan)
+        return [];
+    const gains = new Map();
+    for (const edit of proposal.edits || []) {
+        if (edit.operation !== "clip_gain" || !edit.clip_id)
+            return [];
+        gains.set(edit.clip_id, edit);
+    }
+    return gains.size > 1 ? Array.from(gains.values()) : [];
 }
 
 function projectAssembly(assembly, edits) {

@@ -36,6 +36,8 @@ class SourceEditPlan {
     [[nodiscard]] std::uint64_t output_frame_count() const;
     [[nodiscard]] std::uint64_t output_duration_millis() const;
     [[nodiscard]] std::uint64_t clamp_source_seek_millis(std::uint64_t millis) const;
+    /// Frames already clipped to the trim pass through at unity, with no gaps.
+    [[nodiscard]] bool unchanged_inside_trim() const;
     [[nodiscard]] SourceEditFrame frame_at(std::uint64_t source_frame) const;
 
   private:

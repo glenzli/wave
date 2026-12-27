@@ -6,6 +6,7 @@
 #include <QObject>
 #include <QVariantList>
 #include <QVariantMap>
+#include <atomic>
 #include <memory>
 
 class QTemporaryDir;
@@ -47,6 +48,14 @@ class WaveAudioEditController final : public QObject {
     );
     Q_INVOKABLE void discard();
     Q_INVOKABLE void accept(const QString& placement, const QString& accompanimentName);
+    Q_INVOKABLE bool requestDialogue(
+        const QVariantList& jobs,
+        const QVariantMap& savedAssembly,
+        const QString& endpoint
+    );
+    Q_INVOKABLE bool acceptDialogue(const QVariantList& indices);
+    Q_INVOKABLE QVariantMap
+    dialoguePreview(const QVariantList& indices, const QVariantMap& savedAssembly) const;
   signals:
     void stateChanged();
     void accepted(const QVariantMap& result);
@@ -69,6 +78,7 @@ class WaveAudioEditController final : public QObject {
     QString catalog_, error_;
     QVariantMap details_;
     std::shared_ptr<Candidate> candidate_;
+    std::shared_ptr<std::atomic_bool> dialogue_stop_;
     QFutureWatcher<Result> watcher_;
     bool running_ = false, accepting_ = false, stopping_ = false;
 };

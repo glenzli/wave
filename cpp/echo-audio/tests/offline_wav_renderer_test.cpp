@@ -177,6 +177,24 @@ int main() {
     );
     assert(whole_result.frame_count == 48000);
     assert(whole_source.bytes() == explicit_source.bytes());
+    // Fast mixed-source preparation preserves the full adjustment, including
+    // ordinary trim, gain and outer fades, when the source edit span is uniform.
+    const echo::audio::PlaybackAdjustment uniform_span{
+        .trim_start_millis = 53,
+        .trim_end_millis = 937,
+        .fade_in_millis = 41,
+        .fade_out_millis = 63,
+        .gain_centibels = -525,
+    };
+    MemorySink normal_uniform, prepared_uniform;
+    (void)echo::audio::OfflineWavRenderer::render(source.string(), uniform_span, normal_uniform);
+    echo::audio::OfflineWavRenderer::prepare_mix_source(
+        source.string(),
+        uniform_span,
+        prepared_uniform,
+        0
+    );
+    assert(normal_uniform.bytes() == prepared_uniform.bytes());
     // Capping a prepared source preserves the original fade and the quantized
     // PCM prefix. The master's subsequent render still receives loudness data.
     const auto fading_path = source.string() + ".fading.wav";

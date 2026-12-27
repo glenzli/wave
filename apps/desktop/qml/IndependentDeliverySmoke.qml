@@ -1,0 +1,385 @@
+//! Native rehearsal of dense arrangement editing and the delivery dialog.
+import QtQuick
+
+Item {
+    id: smoke
+    required property var shell
+    required property var assembly
+    required property string fixtureRoot
+    required property string phase
+    readonly property bool denseRoundTrip: phase === "delivery-dense-roundtrip"
+    readonly property bool denseExport: phase === "delivery-dense-export"
+    readonly property bool reopening: phase === "delivery-reopen" || denseRoundTrip
+    readonly property bool longInterview: phase === "delivery-long"
+    readonly property var outputs: longInterview ? [
+        {key: "package", path: "cancelled", mode: "package", format: "wav_pcm24", cancel: true},
+        {key: "package", path: "delivery", mode: "package", format: "wav_pcm24"}
+    ] : denseRoundTrip || denseExport ? [
+        {key: "master", path: "Dense master.wav", mode: "mix", format: "wav_pcm24"}
+    ] : [
+        {key: "master", path: "Reference master.wav", mode: "mix", format: "wav_pcm24"},
+        {key: "archive", path: "Archive.flac", mode: "mix", format: "flac24"},
+        {key: "review", path: "Review.m4a", mode: "mix", format: "aac_m4a"},
+        {key: "package", path: "cancelled", mode: "package", format: "wav_pcm24", cancel: true},
+        {key: "package", path: "delivery", mode: "package", format: "wav_pcm24"}
+    ]
+    readonly property var range: longInterview || denseRoundTrip || denseExport ? null : ({start: 350, end: 2950})
+    property var originalTracks: []
+    property var timeline: null
+    property string movedId: ""
+    property real positionBeforeMove: 0
+    property int deliveryIndex: 0
+    property int ticks: 0
+    property int stage: 0
+    property string reportJson: ""
+    property var facts: ({})
+    property var viewport: null
+    property var draggedClip: null
+    property var frameTimes: []
+    property real previousFrame: 0
+    property real sampleWall: 0
+    property real samplePosition: 0
+    property real deliveryStarted: 0
+    property int gestures: 0
+    property real releaseStarted: 0
+    property real releasePosition: 0
+    property bool releaseDeviceArmed: false
+    property var releaseDocumentTimes: []
+    onStageChanged: if (fixtureRoot.length) console.info("Production rehearsal stage " + stage)
+
+    function require(condition, message) {
+        if (!condition) throw new Error(message);
+    }
+    function url(name) { return "file://" + fixtureRoot + "/" + name; }
+    function findItem(item, name) {
+        const children = item.children || [];
+        for (const child of children)
+            if (child.objectName === name) return child;
+        for (const child of children) {
+            const found = findItem(child, name);
+            if (found) return found;
+        }
+        return null;
+    }
+    function sampleFrames() {
+        frameTimes = [];
+        previousFrame = 0;
+        sampleWall = Date.now();
+        samplePosition = player.position;
+    }
+    function frameResult() {
+        const times = frameTimes.slice().sort((a, b) => a - b);
+        const elapsed = Date.now() - sampleWall;
+        const rendered = player.position - samplePosition;
+        require(times.length >= 5 && rendered > elapsed * 0.75 && player.playing,
+            "dense playback failed to keep advancing while the timeline was active");
+        return {samples: times.length, p95_ms: times[Math.ceil(times.length * 0.95) - 1],
+            max_ms: times[times.length - 1], wall_ms: elapsed, transport_ms: rendered};
+    }
+    function finish() { reportJson = JSON.stringify({ok: true, facts: facts}); }
+    function step() {
+        const exporter = soundAssemblyController;
+        switch (stage) {
+        case 0:
+            if (!shell.ready || independentEditor.busy) return;
+            shell.showMultitrack();
+            require(assembly.hasDocument, "the production fixture did not open");
+            if (longInterview) {
+                facts.durationMillis = assembly.durationMillis;
+                facts.tracks = assembly.tracks.length;
+                facts.clips = assembly.totalClipCount();
+                require(facts.durationMillis === 2700000 && facts.tracks === 12, "the long interview did not open");
+                stage = 5;
+                return;
+            }
+            if (denseRoundTrip || denseExport) facts.durationMillis = assembly.durationMillis;
+            if (denseExport) {
+                facts.denseClips = assembly.totalClipCount();
+                require(facts.denseClips === 1024, "a saved dense project did not reopen");
+                stage = 5;
+                return;
+            }
+            timeline = findItem(assembly, "assemblyTimelineTracks");
+            require(timeline, "the timeline lane repeater was not found");
+            if (!reopening) {
+                require(assembly.tracks.length === 2, "two source tracks are required");
+                originalTracks = assembly.copyAssembly(assembly.document).tracks;
+                assembly.mutate(next => {
+                    const source = next.tracks[0].clips[0];
+                    next.tracks = next.tracks.slice(0, 1);
+                    next.tracks[0].clips = Array.from({length: assembly.clipLimit}, (_, index) => Object.assign({}, source, {
+                        id: backend.newAssemblyObjectId(), sourceStartMillis: 0, sourceEndMillis: 500,
+                        timelineStartMillis: index * 400, fadeInMillis: 100, fadeOutMillis: 100
+                    }));
+                });
+                assembly.fitProject();
+            }
+            stage = 1;
+            break;
+        case 1: {
+            const lane = timeline.itemAt(0);
+            if (!lane || lane.track.clips.length !== assembly.clipLimit) return;
+            facts.denseClips = assembly.totalClipCount();
+            facts.crossfades = lane.crossfades.length;
+            require(facts.denseClips === 1024 && facts.crossfades === 1023, "dense crossfades did not materialize");
+            if (reopening) {
+                viewport = findItem(assembly, "assemblyTimeline");
+                const clip = lane.track.clips[100];
+                movedId = clip.id;
+                positionBeforeMove = clip.timelineStartMillis;
+                assembly.seekTo(positionBeforeMove);
+                assembly.zoomBy(90 / assembly.pixelsPerSecond);
+                viewport.contentX = Math.max(0, assembly.laneXAtTime(positionBeforeMove) - 160);
+                player.armFirstDeviceReadTiming();
+                assembly.preview();
+                stage = 20;
+                return;
+            }
+            const clip = lane.track.clips[512];
+            movedId = clip.id;
+            positionBeforeMove = clip.timelineStartMillis;
+            assembly.selectClip(0, movedId);
+            assembly.moveClip(0, movedId, positionBeforeMove + 30);
+            stage = 2;
+            break;
+        }
+        case 2:
+            require(assembly.clipById(movedId).timelineStartMillis === positionBeforeMove + 30
+                && timeline.itemAt(0).crossfades.length === 1021, "moving a dense clip missed its overlay update");
+            assembly.undo();
+            stage = 3;
+            break;
+        case 3:
+            require(assembly.clipById(movedId).timelineStartMillis === positionBeforeMove
+                && timeline.itemAt(0).crossfades.length === 1023, "Undo did not restore the dense lane");
+            require(shell.flushDrafts(), "the dense lane could not be saved");
+            independentEditor.saveProject(url("Dense editing.wave"));
+            stage = 4;
+            break;
+        case 4: {
+            if (independentEditor.busy) return;
+            require(!independentEditor.errorText, independentEditor.errorText);
+            facts.denseUndo = true;
+            assembly.mutate(next => { next.name = "Interview delivery"; next.tracks = originalTracks; });
+            const bus = assembly.addMixBus();
+            require(bus, "a dialogue bus could not be added");
+            assembly.setTrackOutput(0, bus);
+            assembly.setBusValue(0, "gainCentibels", -450);
+            stage = 5;
+            break;
+        }
+        case 5: {
+            if (deliveryIndex === outputs.length) { finish(); return; }
+            const spec = outputs[deliveryIndex];
+            require(assembly.exportMix(range), "the regular multitrack export dialog did not open");
+            const dialog = assembly.deliveryDialog;
+            require(dialog.visible && dialog.applyPreset(spec.key), "delivery preset is unavailable");
+            require(dialog.exportSettings.format === spec.format && dialog.exportSettings.sampleRate === 48000
+                && dialog.exportSettings.channels === 2 && dialog.outputMode === spec.mode, "the preset selected incorrect output settings");
+            require(!facts.revision || facts.revision === dialog.revision.revisionId, "exports targeted differing revisions");
+            facts.revision = dialog.revision.revisionId;
+            if (spec.mode === "package") require(dialog.packageFileCount === (longInterview ? 16 : 5),
+                "complete delivery preview counted the wrong files");
+            dialog.destination = url(spec.path);
+            require(dialog.requestExport() && exporter.running, exporter.errorText || "delivery did not start");
+            deliveryStarted = Date.now();
+            if (spec.cancel && !longInterview) exporter.cancel();
+            stage = 6;
+            break;
+        }
+        case 6: {
+            const spec = outputs[deliveryIndex];
+            if (exporter.running) {
+                if (spec.cancel && longInterview && exporter.progress >= 0.28) {
+                    facts.cancelledProgress = exporter.progress;
+                    exporter.cancel();
+                }
+                return;
+            }
+            if (spec.cancel)
+                require(!exporter.hasResult && (!longInterview || facts.cancelledProgress), "cancelled delivery was published");
+            else {
+                require(exporter.hasResult, exporter.errorText || "export failed");
+                if (spec.mode === "package") {
+                    facts.packagePath = exporter.outputPath;
+                    facts.fileCount = exporter.stemCount;
+                    facts.exportWallMillis = Date.now() - deliveryStarted;
+                }
+            }
+            ++deliveryIndex;
+            stage = 5;
+            break;
+        }
+        case 20:
+            require(!player.errorText && !exporter.errorText, player.errorText || exporter.errorText);
+            if (!player.playing || !player.firstDeviceReadWallMillis() || !assembly.previewCurrent) return;
+            sampleFrames();
+            stage = 21;
+            break;
+        case 21:
+            if (Date.now() - sampleWall < 1500) return;
+            facts.idle = frameResult();
+            gestures = 0;
+            sampleFrames();
+            stage = 22;
+            break;
+        case 22:
+            if (++gestures <= 16) {
+                viewport.contentX += gestures % 4 < 2 ? 64 : -64;
+                assembly.zoomBy(gestures % 2 ? 1.15 : 1 / 1.15);
+                return;
+            }
+            facts.panZoom = frameResult();
+            viewport.contentX = Math.max(0, assembly.laneXAtTime(positionBeforeMove) - 160);
+            draggedClip = findItem(timeline.itemAt(0), "assemblyClip_" + movedId);
+            require(draggedClip, "visible clip could not start a drag");
+            draggedClip.begin("move");
+            gestures = 0;
+            sampleFrames();
+            stage = 23;
+            break;
+        case 23:
+            if (++gestures <= 12) {
+                draggedClip.dragMove(3 * gestures, Qt.ShiftModifier);
+                return;
+            }
+            facts.dragPreview = frameResult();
+            require(draggedClip.draft.timelineStartMillis !== positionBeforeMove, "drag did not change the draft");
+            releaseStarted = Date.now();
+            releasePosition = player.position;
+            draggedClip.finish();
+            facts.commitCallMillis = Date.now() - releaseStarted;
+            facts.playingAfterCommit = player.playing;
+            facts.movedStartMillis = assembly.clipById(movedId).timelineStartMillis;
+            require(facts.movedStartMillis !== positionBeforeMove, "drag was not applied");
+            stage = 24;
+            break;
+        case 24:
+            require(!player.errorText && !exporter.errorText, player.errorText || exporter.errorText);
+            if (!releaseDeviceArmed || !player.firstDeviceReadWallMillis() || !player.playing
+                || !assembly.previewCurrent || player.position < releasePosition + 80) return;
+            facts.resumedAfterCommit = true;
+            facts.observedResumeMillis = Date.now() - releaseStarted;
+            facts.firstDeviceReadMillis = player.firstDeviceReadWallMillis() - releaseStarted;
+            facts.releaseDocumentTimes = releaseDocumentTimes.slice();
+            if (denseRoundTrip) {
+                facts.originalStartMillis = positionBeforeMove;
+                facts.movedClipId = movedId;
+                facts.movedCrossfades = timeline.itemAt(0).crossfades.length;
+                require(facts.movedCrossfades !== facts.crossfades, "moving the clip did not update its crossfades");
+                stage = 28;
+                return;
+            }
+            assembly.undo();
+            require(assembly.clipById(movedId).timelineStartMillis === positionBeforeMove, "drag did not undo");
+            assembly.stopPlayback();
+            assembly.selectClip(0, movedId);
+            assembly.automationEditing = true;
+            viewport.contentX = Math.max(0, assembly.laneXAtTime(positionBeforeMove) - 160);
+            stage = 25;
+            break;
+        case 25: {
+            draggedClip = findItem(timeline.itemAt(0), "assemblyClip_" + movedId);
+            const handle = draggedClip && findItem(draggedClip, "gainEnvelopeHandle");
+            require(handle && handle.enabled, "the visible clip could not edit its gain envelope");
+            handle.parent.activePoint = 0;
+            viewport.contentX = assembly.laneXAtTime(250000);
+            stage = 26;
+            break;
+        }
+        case 26: {
+            const retained = findItem(timeline.itemAt(0), "assemblyClip_" + movedId);
+            require(retained && retained === draggedClip && retained.visibleWidth === 0,
+                "scrolling away unloaded the active gain envelope");
+            findItem(retained, "gainEnvelopeHandle").parent.activePoint = -1;
+            stage = 27;
+            break;
+        }
+        case 27:
+            require(!findItem(timeline.itemAt(0), "assemblyClip_" + movedId),
+                "the offscreen clip was retained after its gain gesture ended");
+            facts.gainEditorRetainedAcrossViewport = true;
+            assembly.automationEditing = false;
+            finish();
+            break;
+        case 28:
+            require(player.playing && assembly.previewCurrent, "the recovery checkpoint interrupted the new mix");
+            if (assembly.dirty || player.position < releasePosition + 1000) return;
+            facts.playedThroughRecovery = true;
+            facts.recoveredMillis = Date.now() - releaseStarted;
+            assembly.stopPlayback();
+            assembly.undo();
+            require(assembly.clipById(movedId).timelineStartMillis === positionBeforeMove
+                && timeline.itemAt(0).crossfades.length === 1023, "one undo did not restore the move and fades");
+            require(shell.flushDrafts(), "undo could not be checkpointed");
+            independentEditor.saveProject(url("Dense undo.wave"));
+            stage = 29;
+            break;
+        case 29:
+            if (independentEditor.busy) return;
+            require(!independentEditor.errorText, independentEditor.errorText);
+            assembly.redo();
+            require(assembly.clipById(movedId).timelineStartMillis === facts.movedStartMillis,
+                "redo did not restore the moved clip");
+            require(timeline.itemAt(0).crossfades.length === facts.movedCrossfades,
+                "redo did not restore the moved clip's crossfades");
+            require(shell.flushDrafts(), "redo could not be checkpointed");
+            independentEditor.saveProject(url("Dense moved.wave"));
+            stage = 30;
+            break;
+        case 30:
+            if (independentEditor.busy) return;
+            require(!independentEditor.errorText, independentEditor.errorText);
+            facts.denseUndoRedo = true;
+            stage = 5;
+            break;
+        }
+    }
+    Connections {
+        target: player
+        enabled: smoke.stage === 23 && smoke.releaseStarted > 0
+        function onStateChanged(): void {
+            if (!player.active && !smoke.releaseDeviceArmed) {
+                smoke.releaseDeviceArmed = true;
+                smoke.facts.stoppedMillis = Date.now() - smoke.releaseStarted;
+                player.armFirstDeviceReadTiming();
+            }
+        }
+    }
+    Connections {
+        target: soundAssemblyController
+        enabled: smoke.releaseStarted > 0 && (smoke.stage === 23 || smoke.stage === 24)
+        function onStateChanged(): void {
+            if (smoke.facts.preparationStartedMillis === undefined && soundAssemblyController.running)
+                smoke.facts.preparationStartedMillis = Date.now() - smoke.releaseStarted;
+        }
+    }
+    Connections {
+        target: smoke.assembly
+        enabled: smoke.releaseStarted > 0 && (smoke.stage === 23 || smoke.stage === 24)
+        function onDocumentChanged(): void {
+            smoke.releaseDocumentTimes.push(Date.now() - smoke.releaseStarted);
+        }
+    }
+    FrameAnimation {
+        running: smoke.stage >= 21 && smoke.stage <= 23 && !smoke.reportJson
+        onTriggered: {
+            const now = Date.now();
+            if (smoke.previousFrame) smoke.frameTimes.push(now - smoke.previousFrame);
+            smoke.previousFrame = now;
+        }
+    }
+    Timer {
+        interval: 120
+        repeat: true
+        running: smoke.fixtureRoot.length > 0 && !smoke.reportJson
+        onTriggered: {
+            try {
+                smoke.require(++smoke.ticks < (smoke.longInterview ? 14500 : 900), "production rehearsal timed out");
+                smoke.step();
+            } catch (error) {
+                smoke.reportJson = JSON.stringify({ok: false, stage: smoke.stage, error: String(error), facts: smoke.facts});
+            }
+        }
+    }
+}

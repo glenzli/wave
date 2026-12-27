@@ -12,6 +12,16 @@ for (const [file, context] of [['SoundTranscriptEditing', transcript], ['SoundSo
 }
 const plain=v=>JSON.parse(JSON.stringify(v));
 
+test('gain auditions group by exact clip and reflect the final staged value', () => {
+    const gain = (clip_id, value) => ({operation: 'clip_gain', clip_id, value});
+    const proposal = {mode: 'multitrack', edits: [gain('clip-a', 300), gain('clip-b', -800), gain('clip-a', 100)]};
+    assert.deepEqual(plain(assistant.batchClipGains(proposal)), [gain('clip-a', 100), gain('clip-b', -800)]);
+    assert.deepEqual(plain(assistant.batchClipGains({...proposal, edits: [gain('clip-a', 0), gain('clip-a', 300)]})), []);
+    assert.deepEqual(plain(assistant.batchClipGains({
+        ...proposal, edits: [...proposal.edits, {operation: 'track_pan', track_id: 'dialogue', value: 0}],
+    })), []);
+});
+
 test('AI volume points prepare a detached curve and publish a single edit', () => {
     const tracks = [{id: 'room', clips: []}, {id: 'voice', clips: []}];
     const assembly = {

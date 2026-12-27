@@ -25,6 +25,7 @@ CASES = {
     "restore-controls": ("codex", "restoration"),
     "multitrack": ("agy", "multitrack"),
     "volume-automation": ("codex", "volume-automation"),
+    "clip-gain-batch": ("codex", "clip-gain-batch"),
     "timeline-review": ("fixture", "timeline-review"),
     "denoise-mix": ("fixture", "denoise-mix"),
     "clipboard": ("clipboard", ""),
@@ -126,6 +127,22 @@ def verify_volume_mix(root: Path, stems: Path) -> dict:
             "largest_stem_sum_difference_pcm24": error, "duck_plateau_db": round(measured_db, 3)}
 
 
+def verify_clip_gain_batch(root: Path) -> dict:
+    def pcm(name):
+        with wave.open(str(root / name), "rb") as stream:
+            assert (stream.getframerate(), stream.getnchannels(), stream.getsampwidth()) == (48000, 2, 3)
+            return stream.readframes(stream.getnframes())
+
+    original, adopted = pcm("clip-gains-before.wav"), pcm("clip-gains-adopted.wav")
+    assert len(original) == len(adopted) and adopted == pcm("clip-gains-reopened.wav")
+    second = 48000 * 6
+    for start, end in ((0, 1), (3, 7), (9, 10)):
+        assert original[start * second:end * second] == adopted[start * second:end * second]
+    for start, end in ((1, 3), (7, 9)):
+        assert original[start * second:end * second] != adopted[start * second:end * second]
+    return {"reopened_pcm_equal": True, "declined_clip_and_outside_samples_equal": True}
+
+
 def exercise(args, name: str) -> dict:
     root = args.root / name
     root.mkdir(exist_ok=False)
@@ -160,7 +177,26 @@ def exercise(args, name: str) -> dict:
             environment["WAVE_DEBUG_ASSISTANT_EFFORT"] = args.codex_effort
         if provider == "agy" and args.gemini_model:
             environment["WAVE_DEBUG_ASSISTANT_MODEL"] = args.gemini_model
-        if case == "denoise-mix":
+        if case == "clip-gain-batch":
+            binary = root / "codex-fixture"
+            shutil.copyfile(Path(__file__).parent / "tests" / "wave_test_codex.py", binary)
+            binary.chmod(0o700)
+            environment.update(WAVE_CODEX_BINARY=str(binary),
+                               WAVE_DEBUG_ASSISTANT_MODEL="wave-local-fixture",
+                               WAVE_DEBUG_ASSISTANT_EFFORT="low")
+            for index, frequency in enumerate((310, 380, 470)):
+                source = root / f"Dialogue {chr(65 + index)}.wav"
+                if args.speech:
+                    subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error",
+                                    "-ss", f"{index * 0.5:.1f}", "-i", str(args.speech), "-t", "3",
+                                    "-c:a", "pcm_s24le", str(source)], check=True)
+                else:
+                    tone(source, 3, frequency)
+                inputs.append(source)
+            room = root / "Room bed.wav"
+            tone(room, 10, 121)
+            inputs.append(room)
+        elif case == "denoise-mix":
             if not args.speech:
                 raise ValueError("pass a noisy synthetic dialogue WAV longer than 6.7 seconds")
             dialogue = root / "Interview dialogue.wav"
@@ -212,6 +248,8 @@ def exercise(args, name: str) -> dict:
         evidence["sample_comparison"] = verify_dialogue_mix(root)
     if name == "volume-automation":
         evidence["sample_comparison"] = verify_volume_mix(root, Path(result["facts"]["stemsPath"]))
+    if name == "clip-gain-batch":
+        evidence["sample_comparison"] = verify_clip_gain_batch(root)
     return evidence
 
 

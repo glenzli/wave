@@ -1,6 +1,88 @@
 use super::*;
 
 #[test]
+fn dialogue_batch_only_stages_pinned_ranges_on_selected_clips() {
+    let context: Context = serde_json::from_value(json!({
+        "mode": "multitrack", "base": "dialogue", "scope": "selection", "durationMs": 80000,
+        "selectedClips": ["near", "far"], "state": {"tracks": [{"id": "dialogue", "clips": [
+            {"id":"near","timelineStartMillis":10000,"sourceStartMillis":0,"sourceEndMillis":20000},
+            {"id":"far","timelineStartMillis":40000,"sourceStartMillis":0,"sourceEndMillis":20000},
+            {"id":"clean","timelineStartMillis":70000,"sourceStartMillis":0,"sourceEndMillis":10000}
+        ]}]}
+    }))
+    .unwrap();
+    let mut draft = Draft::new(context).unwrap();
+    let repair = |clip, start, end, operations| {
+        json!({
+            "clip_id": clip, "start_ms": start, "end_ms": end, "operations": operations
+        })
+    };
+    let denoise = json!([{"operation":"denoise"}]);
+    assert!(
+        draft
+            .execute(
+                DIALOGUE_TOOL,
+                repair("clean", 70000, 75000, denoise.clone())
+            )
+            .is_err()
+    );
+    assert!(
+        draft
+            .execute(DIALOGUE_TOOL, repair("near", 9000, 12000, denoise.clone()))
+            .is_err()
+    );
+    draft
+        .execute(DIALOGUE_TOOL, repair("near", 12000, 16000, denoise.clone()))
+        .unwrap();
+    assert!(
+        draft
+            .execute(DIALOGUE_TOOL, repair("near", 12000, 16000, denoise.clone()))
+            .is_err()
+    );
+    assert!(
+        draft
+            .execute(DIALOGUE_TOOL, repair("near", 15000, 20000, denoise.clone()))
+            .is_err()
+    );
+    draft
+        .execute(DIALOGUE_TOOL, repair("near", 16000, 20000, denoise))
+        .unwrap();
+    assert!(
+        draft
+            .execute(
+                "wave_stage_edit",
+                json!({"operation":"clip_gain","clip_id":"near","value":10})
+            )
+            .is_err()
+    );
+    draft
+        .execute(
+            DIALOGUE_TOOL,
+            repair(
+                "far",
+                44000,
+                48000,
+                json!([{"operation":"gain","delta_centibels":-400}]),
+            ),
+        )
+        .unwrap();
+    let proposal = draft.proposal().unwrap();
+    let ranges = proposal.reviewed_dialogue_targets().unwrap();
+    assert_eq!(ranges.len(), 3);
+    assert_eq!(
+        ranges
+            .iter()
+            .filter(|range| range.clip_id == "near")
+            .count(),
+        2
+    );
+    assert_eq!(
+        proposal.reviewed_clip_targets().unwrap(),
+        ["far", "near"].into_iter().collect()
+    );
+}
+
+#[test]
 fn volume_points_are_project_scoped_and_reviewed_as_a_single_kind_of_edit() {
     let context: Context = serde_json::from_value(json!({
         "mode": "multitrack", "base": "current", "scope": "project", "durationMs": 9000,

@@ -1,6 +1,7 @@
 //! Conversation is stored in the private editor Catalog and follows a portable
 //! project save/reopen. No media or credential paths enter the history.
 use super::{draft::Proposal, runtime::Provider};
+use crate::timeline_plan::DialogueRange;
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -24,6 +25,10 @@ pub struct Exchange {
     pub error: String,
     pub proposal: Option<Proposal>,
     pub resolution: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub applied_clip_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub applied_dialogue_ranges: Vec<DialogueRange>,
     pub turn_id: String,
 }
 #[derive(Debug, Serialize, Deserialize)]
@@ -110,7 +115,13 @@ pub fn recent_context(history: &Conversation) -> Value {
         .filter(|e| e.status == "completed" && e.conversation_id == history.conversation_id)
         .take(10)
     {
-        result.push(json!({"user":row.user.chars().take(4000).collect::<String>(),"reply":row.reply.chars().take(6000).collect::<String>(),"proposalResolution":row.resolution}));
+        result.push(json!({
+            "user":row.user.chars().take(4000).collect::<String>(),
+            "reply":row.reply.chars().take(6000).collect::<String>(),
+            "proposalResolution":row.resolution,
+            "appliedClipIds":row.applied_clip_ids,
+            "appliedDialogueRanges":row.applied_dialogue_ranges
+        }));
     }
     result.reverse();
     json!(result)

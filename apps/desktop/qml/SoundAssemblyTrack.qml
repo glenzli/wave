@@ -20,6 +20,7 @@ Rectangle {
     property real headerWidth: 208
     property real horizontalOffset: 0
     property real viewportWidth: 1200
+    property bool laneInViewport: true
     property var sourceAssets: []
     property var clipSources: []
     property var waveforms: ({})
@@ -27,6 +28,7 @@ Rectangle {
     property bool anySolo: false
     property bool automationEditing: false
     property var meterPeaks: ({})
+    property point clipWindow: Qt.point(0, -1)
     readonly property string clipOrder: track.clips.map(clip => clip.id).join(",")
     readonly property color trackColor: Theme.assemblyTrackColors[trackIndex % 8]
     readonly property var crossfades: Editing.crossfadeOverlays(track.clips)
@@ -65,6 +67,29 @@ Rectangle {
         return Math.max(0, (x - Theme.timelineEndPadding) * 1000 / pixelsPerSecond);
     }
 
+    function updateClipWindow(): void {
+        const start = horizontalOffset - Theme.timelineEndPadding;
+        const toMillis = 1000 / pixelsPerSecond;
+        clipWindow = laneInViewport && pixelsPerSecond > 0
+            ? Qt.point((start - 160) * toMillis, (start + laneViewportWidth + 160) * toMillis)
+            : Qt.point(0, -1);
+    }
+
+    function updateClipWindowForGesture(): void {
+        // Batch the large number of admission bindings on dense lanes. Sparse
+        // lanes can update in place as they scroll in and out vertically.
+        if (track.clips.length > 128)
+            Qt.callLater(updateClipWindow);
+        else
+            updateClipWindow();
+    }
+
+    onHorizontalOffsetChanged: updateClipWindowForGesture()
+    onLaneViewportWidthChanged: updateClipWindowForGesture()
+    onLaneInViewportChanged: updateClipWindow()
+    onPixelsPerSecondChanged: updateClipWindowForGesture()
+    Component.onCompleted: updateClipWindow()
+
     Item {
         id: lane
         x: trackRow.headerWidth
@@ -94,14 +119,13 @@ Rectangle {
                 readonly property bool selected: trackRow.selectedClipIds.includes(modelData)
                 readonly property real moveOffset: selected && trackRow.groupMoveId && trackRow.groupMoveId !== modelData
                     ? trackRow.groupMoveDelta : 0
-                readonly property real start: clip ? Theme.timelineEndPadding
-                    + (clip.timelineStartMillis + moveOffset) * trackRow.pixelsPerSecond / 1000 : 0
-                readonly property real end: clip ? start + Editing.duration(clip) * trackRow.pixelsPerSecond / 1000 : 0
+                readonly property real start: clip ? clip.timelineStartMillis + moveOffset : 0
+                readonly property real end: clip ? start + Editing.duration(clip) : 0
                 property bool activeGesture: false
                 // Keep the active drag alive if it leaves the window. Nearby clips load
                 // before they are needed as the viewport scrolls.
-                active: !!clip && (activeGesture || (end >= trackRow.horizontalOffset - 160
-                    && start <= trackRow.horizontalOffset + trackRow.laneViewportWidth + 160))
+                active: !!clip && (activeGesture || (trackRow.clipWindow.x <= trackRow.clipWindow.y
+                    && end >= trackRow.clipWindow.x && start <= trackRow.clipWindow.y))
                 z: activeGesture ? 5 : selected ? 3 : 1
                 anchors.fill: lane
                 sourceComponent: Item {
@@ -143,7 +167,7 @@ Rectangle {
             width: trackRow.laneViewportWidth
             height: 48
             z: 6
-            visible: width > 0 && trackRow.crossfades.length > 0
+            visible: trackRow.laneInViewport && width > 0 && trackRow.crossfades.length > 0
             onWidthChanged: requestPaint()
             onXChanged: requestPaint()
             onVisibleChanged: if (visible) requestPaint()

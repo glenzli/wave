@@ -22,8 +22,15 @@ TestCase {
     SignalSpy { id: edits; target: track; signalName: "trackValueRequested" }
     SignalSpy { id: previews; target: track; signalName: "trackPreviewRequested" }
     SignalSpy { id: seeks; target: track; signalName: "seekRequested" }
+    SignalSpy { id: selections; target: track; signalName: "clipSelected" }
+    SignalSpy { id: contextMenus; target: track; signalName: "contextRequested" }
     function init() {
         edits.clear(); previews.clear(); seeks.clear();
+        selections.clear(); contextMenus.clear();
+        track.pixelsPerSecond = 90;
+        track.horizontalOffset = 0;
+        track.laneInViewport = true;
+        track.sourceAssets = [];
         track.track = {id:"track",name:"Ambience",clips:[],gainCentibels:0,panPercent:0,muted:false,solo:false};
     }
     function sliderInside(item) {
@@ -76,5 +83,41 @@ TestCase {
         track.track = Object.assign({}, track.track, {clips: [moved]});
         compare(findChild(track, "assemblyClip_padded"), clipItem);
         compare(clipItem.mapToItem(track, 0, 0).x, timeZero + 135);
+    }
+
+    function test_overview_clip_keeps_selection_and_context_menu() {
+        const clip = {id: "overview", assetId: "source", timelineStartMillis: 1000,
+            sourceStartMillis: 0, sourceEndMillis: 500, adjustmentRevisionId: 0,
+            fadeInMillis: 0, fadeOutMillis: 0};
+        track.sourceAssets = [{id: "source", durationMillis: 2000}];
+        track.pixelsPerSecond = 10;
+        track.track = Object.assign({}, track.track, {clips: [clip]});
+        tryVerify(() => findChild(track, "assemblyClip_overview") !== null);
+        const item = findChild(track, "assemblyClip_overview");
+        compare(item.width, 5);
+        compare(findChild(item, "assemblyWaveform"), null);
+        mouseClick(item, 2, 35);
+        compare(selections.signalArguments[0][1], "overview");
+        mouseClick(item, 2, 35, Qt.RightButton);
+        compare(contextMenus.count, 1);
+        track.pixelsPerSecond = 90;
+        compare(findChild(track, "assemblyClip_overview"), item);
+        const waveform = findChild(item, "assemblyWaveform");
+        verify(waveform !== null);
+        compare(waveform.width, 64);
+        track.pixelsPerSecond = 104;
+        compare(findChild(item, "assemblyWaveform"), waveform);
+        compare(waveform.width, 64);
+        compare(waveform.mapToItem(item, 64, 0).x, 52);
+        compare(waveform.viewEndRatio, 0.25);
+        track.horizontalOffset = Theme.timelineEndPadding + 124;
+        compare(item.visibleWidth, 32);
+        verify(Math.abs(waveform.viewStartRatio - (20 * 1000 / 104 / 2000)) < 0.000001);
+        compare(waveform.viewEndRatio, 0.25);
+        compare(waveform.width, 32);
+        track.laneInViewport = false;
+        tryVerify(() => findChild(track, "assemblyClip_overview") === null);
+        track.laneInViewport = true;
+        tryVerify(() => findChild(track, "assemblyClip_overview") !== null);
     }
 }

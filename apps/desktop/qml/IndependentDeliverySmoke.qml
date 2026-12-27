@@ -9,6 +9,8 @@ Item {
     required property string phase
     readonly property bool denseRoundTrip: phase === "delivery-dense-roundtrip"
     readonly property bool denseExport: phase === "delivery-dense-export"
+    readonly property bool interviewViewport: phase.startsWith("delivery-interview-viewport")
+    readonly property var interviewRange: ({start: 1356000, end: 1362000})
     readonly property bool reopening: phase === "delivery-reopen" || denseRoundTrip
     readonly property bool longInterview: phase === "delivery-long"
     readonly property var outputs: longInterview ? [
@@ -16,6 +18,8 @@ Item {
         {key: "package", path: "delivery", mode: "package", format: "wav_pcm24"}
     ] : denseRoundTrip || denseExport ? [
         {key: "master", path: "Dense master.wav", mode: "mix", format: "wav_pcm24"}
+    ] : interviewViewport ? [
+        {key: "master", path: "Interview section.wav", mode: "mix", format: "wav_pcm24"}
     ] : [
         {key: "master", path: "Reference master.wav", mode: "mix", format: "wav_pcm24"},
         {key: "archive", path: "Archive.flac", mode: "mix", format: "flac24"},
@@ -23,7 +27,8 @@ Item {
         {key: "package", path: "cancelled", mode: "package", format: "wav_pcm24", cancel: true},
         {key: "package", path: "delivery", mode: "package", format: "wav_pcm24"}
     ]
-    readonly property var range: longInterview || denseRoundTrip || denseExport ? null : ({start: 350, end: 2950})
+    readonly property var range: interviewViewport ? interviewRange
+        : longInterview || denseRoundTrip || denseExport ? null : ({start: 350, end: 2950})
     property var originalTracks: []
     property var timeline: null
     property string movedId: ""
@@ -45,6 +50,11 @@ Item {
     property real releasePosition: 0
     property bool releaseDeviceArmed: false
     property var releaseDocumentTimes: []
+    property int interviewTrack: -1
+    property string interviewClip: ""
+    property real interviewScroll: 0
+    property real interviewZoom: 0
+    property real tailStarted: 0
     onStageChanged: if (fixtureRoot.length) console.info("Production rehearsal stage " + stage)
 
     function require(condition, message) {
@@ -84,6 +94,31 @@ Item {
             if (!shell.ready || independentEditor.busy) return;
             shell.showMultitrack();
             require(assembly.hasDocument, "the production fixture did not open");
+            if (interviewViewport) {
+                facts.durationMillis = assembly.durationMillis;
+                facts.tracks = assembly.tracks.length;
+                facts.clips = assembly.totalClipCount();
+                require(facts.durationMillis === 2700000 && facts.tracks === 12 && facts.clips === 344,
+                    "the 45-minute interview fixture did not open");
+                if (phase === "delivery-interview-viewport-reopen") {
+                    assembly.selectTimeRange(interviewRange.start, interviewRange.end);
+                    stage = 5;
+                    return;
+                }
+                viewport = findItem(assembly, "assemblyTimeline");
+                const contains = clip => clip.timelineStartMillis <= interviewRange.start
+                    && clip.timelineStartMillis + clip.sourceEndMillis - clip.sourceStartMillis > interviewRange.start;
+                interviewTrack = assembly.tracks.findIndex(track => track.clips.some(contains));
+                require(viewport && interviewTrack >= 0, "an interview clip could not be located at the playhead");
+                interviewClip = assembly.tracks[interviewTrack].clips.find(contains).id;
+                assembly.seekTo(interviewRange.start);
+                assembly.zoomBy(36 / assembly.pixelsPerSecond);
+                viewport.contentX = Math.max(0, assembly.laneXAtTime(interviewRange.start) - 240);
+                player.armFirstDeviceReadTiming();
+                assembly.preview();
+                stage = 40;
+                return;
+            }
             if (longInterview) {
                 facts.durationMillis = assembly.durationMillis;
                 facts.tracks = assembly.tracks.length;
@@ -231,8 +266,11 @@ Item {
             }
             facts.panZoom = frameResult();
             viewport.contentX = Math.max(0, assembly.laneXAtTime(positionBeforeMove) - 160);
+            stage = 19;
+            break;
+        case 19:
             draggedClip = findItem(timeline.itemAt(0), "assemblyClip_" + movedId);
-            require(draggedClip, "visible clip could not start a drag");
+            if (!draggedClip) return;
             draggedClip.begin("move");
             gestures = 0;
             sampleFrames();
@@ -333,6 +371,70 @@ Item {
             facts.denseUndoRedo = true;
             stage = 5;
             break;
+        case 40:
+            require(!player.errorText && !exporter.errorText, player.errorText || exporter.errorText);
+            if (!player.playing || !player.firstDeviceReadWallMillis() || !assembly.previewCurrent) return;
+            gestures = 0;
+            sampleFrames();
+            stage = 41;
+            break;
+        case 41:
+            if (++gestures <= 16) {
+                viewport.contentX += gestures % 4 < 2 ? 64 : -64;
+                viewport.contentY = Math.min(viewport.contentHeight - viewport.height, (gestures % 8) * 130);
+                assembly.zoomBy(gestures % 2 ? 1.15 : 1 / 1.15);
+                return;
+            }
+            facts.panZoom = frameResult();
+            assembly.stopPlayback();
+            viewport.contentY = 0;
+            interviewScroll = viewport.contentX;
+            interviewZoom = assembly.pixelsPerSecond;
+            assembly.selectClip(interviewTrack, interviewClip);
+            assembly.openClipEditor();
+            stage = 42;
+            break;
+        case 42:
+            require(!shell.multitrack && shell.clipId === interviewClip, "the clip did not open in the waveform editor");
+            shell.showMultitrack();
+            stage = 43;
+            break;
+        case 43:
+            require(shell.multitrack && Math.abs(viewport.contentX - interviewScroll) < 1
+                && Math.abs(assembly.pixelsPerSecond - interviewZoom) < 0.01,
+                "switching workspaces lost the timeline viewport");
+            facts.modeSwitchPreservedView = true;
+            assembly.seekTo(2684000);
+            viewport.contentX = Math.max(0, assembly.laneXAtTime(2684000) - 240);
+            player.armFirstDeviceReadTiming();
+            tailStarted = Date.now();
+            assembly.togglePlayback();
+            stage = 44;
+            break;
+        case 44: {
+            require(!player.errorText && !exporter.errorText, player.errorText || exporter.errorText);
+            if (!player.playing || !player.firstDeviceReadWallMillis() || player.position < 2684060) return;
+            facts.tailFirstDeviceMillis = player.firstDeviceReadWallMillis() - tailStarted;
+            assembly.stopPlayback();
+            assembly.selectClip(interviewTrack, interviewClip);
+            const muted = !!assembly.clipById(interviewClip).muted;
+            assembly.setClipValue("muted", !muted);
+            require(assembly.clipById(interviewClip).muted === !muted, "the interview clip mute did not apply");
+            assembly.undo();
+            require(assembly.clipById(interviewClip).muted === muted, "interview undo did not restore the clip");
+            require(shell.flushDrafts(), "the interview could not be checkpointed");
+            independentEditor.saveProject(url("Interview viewport roundtrip.wave"));
+            stage = 45;
+            break;
+        }
+        case 45:
+            if (independentEditor.busy) return;
+            require(!independentEditor.errorText, independentEditor.errorText);
+            assembly.selectTimeRange(interviewRange.start, interviewRange.end);
+            require(assembly.selectedTimeRange.start === interviewRange.start
+                && assembly.selectedTimeRange.end === interviewRange.end, "the interview range did not select");
+            stage = 5;
+            break;
         }
     }
     Connections {
@@ -362,7 +464,7 @@ Item {
         }
     }
     FrameAnimation {
-        running: smoke.stage >= 21 && smoke.stage <= 23 && !smoke.reportJson
+        running: (smoke.stage >= 21 && smoke.stage <= 23 || smoke.stage === 41) && !smoke.reportJson
         onTriggered: {
             const now = Date.now();
             if (smoke.previousFrame) smoke.frameTimes.push(now - smoke.previousFrame);

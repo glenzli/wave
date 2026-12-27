@@ -1552,6 +1552,8 @@ Rectangle {
                                 snapPosition: workspace.snapPosition
                                 horizontalOffset: timelineFlick.contentX
                                 viewportWidth: timelineFlick.width
+                                laneInViewport: y + 2 * height >= timelineFlick.contentY
+                                    && y - height <= timelineFlick.contentY + timelineFlick.height
                                 anySolo: workspace.tracks.some(track => track.solo)
                                 track: workspace.tracks[index]?.id === modelData ? workspace.tracks[index] : ({clips: []})
                                 trackIndex: index

@@ -52,6 +52,10 @@ Rectangle {
     opacity: shown.muted ? 0.4 : 1
     clip: true
 
+    function textureWidth(pixels: real): real {
+        return pixels > 0 ? Math.pow(2, Math.ceil(Math.log2(Math.max(1, pixels)))) : 0;
+    }
+
     function begin(kind: string): void {
         selectedRequested(Qt.NoModifier, true);
         initial = Object.assign({}, clipData);
@@ -114,20 +118,27 @@ Rectangle {
         visible: (generated || processed) && clipItem.visibleWidth>width+52
     }
     Repeater {
-        model: clipItem.visibleWidth > 0 ? clipItem.spans : []
+        model: clipItem.visibleWidth >= 8 ? clipItem.spans : []
         delegate: WaveformView {
+            id: wave
             objectName: "assemblyWaveform"
             required property var modelData
             readonly property real spanX: modelData.offset * clipItem.pixelsPerSecond / 1000
             readonly property real spanEnd: spanX + modelData.length * clipItem.pixelsPerSecond / 1000
+            readonly property real paintEnd: Math.min(spanEnd, clipItem.visibleEnd)
+            readonly property real displayWidth: Math.max(0, paintEnd - x)
             x: Math.max(spanX, clipItem.visibleStart)
-            width: Math.max(0, Math.min(spanEnd, clipItem.visibleEnd) - x)
+            // Reuse the same waveform texture through small changes in zoom.
+            // Its source window still follows the exact visible span.
+            width: clipItem.textureWidth(displayWidth)
+            transform: Scale { xScale: wave.width > 0 ? wave.displayWidth / wave.width : 1 }
             y: 32
             height: 48
-            visible: width > 0 && !modelData.silent
+            visible: displayWidth > 0 && !modelData.silent
             levels: clipItem.waveformLevels
             viewStartRatio: (modelData.sourceStart + (x - spanX) * 1000 / clipItem.pixelsPerSecond) / Math.max(1, clipItem.originalDuration)
-            viewEndRatio: (modelData.sourceStart + (x + width - spanX) * 1000 / clipItem.pixelsPerSecond) / Math.max(1, clipItem.originalDuration)
+            viewEndRatio: (modelData.sourceStart + (paintEnd >= spanEnd ? modelData.length
+                : (paintEnd - spanX) * 1000 / clipItem.pixelsPerSecond)) / Math.max(1, clipItem.originalDuration)
             fillColor: clipItem.waveformColor
             progressColor: fillColor
             outlineColor: fillColor
@@ -158,29 +169,36 @@ Rectangle {
     Canvas {
         id: fadeCanvas
         objectName: "assemblyFadeCurve"
-        visible: width > 0 && (clipItem.shown.fadeInMillis > 0 || clipItem.shown.fadeOutMillis > 0)
+        readonly property real rangeStart: clipItem.visibleStart * 1000 / clipItem.pixelsPerSecond
+        readonly property real rangeEnd: clipItem.visibleEnd >= clipItem.width ? clipItem.duration
+            : clipItem.visibleEnd * 1000 / clipItem.pixelsPerSecond
+        visible: clipItem.visibleWidth >= 8 && (rangeStart < clipItem.shown.fadeInMillis
+            || rangeEnd > clipItem.duration - clipItem.shown.fadeOutMillis)
         x: clipItem.visibleStart
-        width: clipItem.visibleWidth
+        width: clipItem.textureWidth(clipItem.visibleWidth)
         height: clipItem.height
+        transform: Scale { xScale: fadeCanvas.width > 0 ? clipItem.visibleWidth / fadeCanvas.width : 1 }
         onWidthChanged: if (visible) requestPaint()
-        onXChanged: if (visible) requestPaint()
+        onRangeStartChanged: if (visible) requestPaint()
+        onRangeEndChanged: if (visible) requestPaint()
         onVisibleChanged: if (visible) requestPaint()
         onPaint: {
             if (!visible)
                 return;
             const ctx = getContext("2d");
             ctx.reset();
-            const incoming = clipItem.shown.fadeInMillis * clipItem.pixelsPerSecond / 1000;
-            const outgoing = clipItem.shown.fadeOutMillis * clipItem.pixelsPerSecond / 1000;
+            ctx.clearRect(0, 0, width, height);
+            const incoming = clipItem.shown.fadeInMillis;
+            const outgoing = clipItem.shown.fadeOutMillis;
             ctx.beginPath();
             let drawing = false;
             for (let pixel = 0; pixel <= width; pixel += 2) {
-                const local = x + pixel;
+                const local = rangeStart + pixel / width * (rangeEnd - rangeStart);
                 let gain = 1;
                 if (incoming > 0 && local < incoming)
                     gain = Editing.fadeValue(local / incoming, clipItem.shown.fadeInCurve);
-                if (outgoing > 0 && local > clipItem.width - outgoing)
-                    gain = Editing.fadeValue((clipItem.width - local) / outgoing, clipItem.shown.fadeOutCurve);
+                if (outgoing > 0 && local > clipItem.duration - outgoing)
+                    gain = Editing.fadeValue((clipItem.duration - local) / outgoing, clipItem.shown.fadeOutCurve);
                 const y = 31 + (1 - gain) * 48;
                 if (gain >= 1) {
                     if (drawing)
@@ -204,9 +222,6 @@ Rectangle {
         Connections {
             target: clipItem
             function onShownChanged(): void {
-                if (fadeCanvas.visible) fadeCanvas.requestPaint();
-            }
-            function onPixelsPerSecondChanged(): void {
                 if (fadeCanvas.visible) fadeCanvas.requestPaint();
             }
             function onTrackColorChanged(): void {

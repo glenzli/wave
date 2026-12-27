@@ -193,6 +193,27 @@ def verify_dense_roundtrip(app, root, project, platform, reference_app):
             "original_fixture_sha256": original}
 
 
+def verify_interview_viewport(app, root, project, platform):
+    with project.open("rb") as source:
+        original = hashlib.file_digest(source, "sha256").hexdigest()
+    report = exercise(app, root, "interview-viewport", ["--project", project], platform)
+    assert report["modeSwitchPreservedView"] and report["tailFirstDeviceMillis"] > 0
+    saved = root / "Interview viewport roundtrip.wave"
+    assert saved_arrangement(saved) == saved_arrangement(project), "undo changed the saved interview arrangement"
+    output = root / "reopened"
+    output.mkdir()
+    reopened = exercise(app, output, "interview-viewport-reopen", ["--project", saved], platform)
+    assert reopened["durationMillis"] == report["durationMillis"] and reopened["clips"] == report["clips"]
+    frames = 6 * SAMPLE_RATE
+    original_section = validate_pcm24(root / "Interview section.wav", frames, digest=True)
+    reopened_section = validate_pcm24(output / "Interview section.wav", frames, digest=True)
+    assert original_section == reopened_section, "the saved interview changed the selected range audio"
+    with project.open("rb") as source:
+        assert original == hashlib.file_digest(source, "sha256").hexdigest(), "the interview fixture changed"
+    return {"before_reopen": report, "after_reopen": reopened, "frames": frames,
+            "selected_pcm_sha256": original_section, "original_fixture_sha256": original}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path)
@@ -200,6 +221,7 @@ def main():
     parser.add_argument("--platform", choices=("cocoa", "offscreen"), default="cocoa")
     parser.add_argument("--interview", type=Path, help="Run the complete preset on the saved 45-minute interview.")
     parser.add_argument("--reference-master", type=Path)
+    parser.add_argument("--interview-viewport", action="store_true", help="Exercise timeline and waveform switching, tail playback, and reopened range audio.")
     parser.add_argument("--dense-project", type=Path, help="Repeat the playback stress test on an existing 1,024-clip fixture.")
     parser.add_argument("--dense-roundtrip", action="store_true", help="Save after undo and redo, reopen each, and compare full exports.")
     parser.add_argument("--reference-app", type=Path, help="Reference Wave executable for rendering the same saved arrangements.")
@@ -208,6 +230,8 @@ def main():
         parser.error("--dense-roundtrip requires --dense-project")
     if args.reference_app and not args.dense_roundtrip:
         parser.error("--reference-app requires --dense-roundtrip")
+    if args.interview_viewport and not args.interview:
+        parser.error("--interview-viewport requires --interview")
     root, app = args.root.resolve(), args.app.resolve()
     root.mkdir(parents=True, exist_ok=True)
     if args.dense_project:
@@ -224,8 +248,12 @@ def main():
     for directory in ("cancelled", "delivery"):
         (root / directory).mkdir(exist_ok=True)
     if args.interview:
-        render = exercise(app, root, "long", ["--project", args.interview.resolve()], args.platform)
-        result = {**render, "delivery": verify_long(root, render, args.reference_master)}
+        project = args.interview.resolve()
+        if args.interview_viewport:
+            result = verify_interview_viewport(app, root, project, args.platform)
+        else:
+            render = exercise(app, root, "long", ["--project", project], args.platform)
+            result = {**render, "delivery": verify_long(root, render, args.reference_master)}
         (root / "verification.json").write_text(json.dumps(result, indent=2, ensure_ascii=False) + "\n")
         print(json.dumps(result, ensure_ascii=False))
         return

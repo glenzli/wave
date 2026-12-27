@@ -153,14 +153,34 @@ PreparedPcmReader::read(std::span<float> stereo, const OfflineRenderCallbacks& c
     const auto frames = static_cast<std::size_t>(
         std::min<std::uint64_t>({frames_ - cursor_, stereo.size() / 2, 4096})
     );
+    if (frames == 0)
+        return 0;
     const auto count = frames * 2 * sample_bytes_;
-    if (preparing_source_ && count > 0)
+    if (preparing_source_)
         preparing_source_->wait_for_bytes(
             kHeaderBytes + (cursor_ + frames) * 2 * sample_bytes_,
             callbacks
         );
-    if (!input_.read(reinterpret_cast<char*>(bytes_.data()), static_cast<std::streamsize>(count)))
-        throw std::runtime_error("cannot read prepared PCM source");
+    auto* destination = reinterpret_cast<char*>(bytes_.data());
+    const auto requested = static_cast<std::streamsize>(count);
+    if (!input_.read(destination, requested) && preparing_source_) {
+        // stdio can retain an EOF from read-ahead before the writer published
+        // this block. Reposition on the same inode and retry the exact range.
+        seek(cursor_);
+        input_.read(destination, requested);
+    }
+    if (!input_) {
+        std::string message = "cannot read prepared PCM source at frame " + std::to_string(cursor_)
+                              + " (expected " + std::to_string(count) + " bytes, read "
+                              + std::to_string(input_.gcount()) + ")";
+        if (preparing_source_) {
+            std::error_code error;
+            const auto size = std::filesystem::file_size(preparing_source_->staging_path(), error);
+            if (!error)
+                message += "; growing source has " + std::to_string(size) + " bytes";
+        }
+        throw std::runtime_error(message);
+    }
     const std::uint32_t sign = 1U << (sample_bytes_ * 8 - 1);
     const float scale = 1.0F / static_cast<float>(sign);
     for (std::size_t i = 0; i < frames * 2; ++i) {

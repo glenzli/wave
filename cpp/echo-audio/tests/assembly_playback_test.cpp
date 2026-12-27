@@ -176,6 +176,35 @@ void growing_pcm(const std::filesystem::path& root) {
         source->publish_bytes(end);
     };
 
+    {
+        // The first read fills only the end of a mixer block, leaving a
+        // short prefix in the stream's read-ahead buffer before more arrives.
+        constexpr auto lead_millis = (AssemblyMixer::block_frames - 128) / 48;
+        constexpr auto prefix_frames = AssemblyMixer::block_frames - lead_millis * 48;
+        auto staged_plan = growing;
+        auto expected_plan = complete;
+        staged_plan.tracks[0].clips[0].timeline_start_millis = lead_millis;
+        expected_plan.tracks[0].clips[0].timeline_start_millis = lead_millis;
+        AssemblyMixer staged(staged_plan);
+        AssemblyMixer expected(expected_plan);
+        const auto compare_block = [&] {
+            const auto actual = staged.next();
+            const auto reference_block = expected.next();
+            assert(
+                std::equal(
+                    actual.begin(),
+                    actual.end(),
+                    reference_block.begin(),
+                    reference_block.end()
+                )
+            );
+        };
+        publish(prefix_frames + 40);
+        compare_block();
+        publish(prefix_frames + AssemblyMixer::block_frames + 8);
+        compare_block();
+    }
+
     AssemblyPlaybackSession playback(growing, false);
     std::array<float, 512> buffer{};
     const auto compare = [&](std::uint64_t at) {

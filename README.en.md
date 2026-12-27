@@ -11,7 +11,7 @@ Wave is a non-destructive audio editor for macOS. Edit a sound in the waveform o
 ## Editing and mixing
 
 - **Waveform and spectrogram** support time selections, trims, mute, clip gain, fades, spectral repair and click removal.
-- **Multitrack arrangement** supports up to 32 tracks, 8 buses and 1,024 clips. Split and crossfade clips, add markers and edit gain envelopes. Audition and apply pitch-preserving clip speed changes from 50% to 200%. When you drop a clip during playback, the mix resumes from the current playback position. Shift-drag the ruler or enter exact times to select a range for looped audition, a marker or export.
+- **Multitrack arrangement** supports up to 32 tracks, 8 buses and 1,024 clips. Split and crossfade clips, add markers and edit gain envelopes. Select clips in the project overview and zoom in to see waveform and fade detail. Audition and apply pitch-preserving clip speed changes from 50% to 200%. When you drop a clip during playback, the mix resumes from the current playback position. Shift-drag the ruler or enter exact times to select a range for looped audition, a marker or export.
 - **Mixing** supports ordered high-pass, EQ, compressor and reverb inserts on tracks and buses, plus post-fader sends. Preview and export share the mixer. Delivery formats include WAV, FLAC, MP3 and AAC.
 - **Delivery** includes presets for a WAV master, FLAC archive and AAC review copy. A complete package exports a master, bus and direct outputs, per-track WAVs and a manifest from one revision and time range. The audio files share a start and frame count.
 - **Recording** offers input selection, metering and pause. Audition a take, then keep it as a source or place it on the selected track.

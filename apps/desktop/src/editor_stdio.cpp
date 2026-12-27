@@ -3,6 +3,7 @@
 #include "editor_stdio.hpp"
 #include "desktop_backend.hpp"
 #include "echo-desktop-bridge/src/lib.rs.h"
+#include "editor_listening_render.hpp"
 #include "editor_recovery.hpp"
 #include "editor_tool_render.hpp"
 #include "rust/cxx.h"
@@ -54,12 +55,16 @@ int runEditorStdio(int argc, char* argv[]) {
         const auto args = application.arguments();
         if (args.size() == 3 && args[1] == "--editor-stdio" && args[2] == "--capabilities") {
             const auto contract = echo::desktop::editor_tool_capabilities();
-            emitResponse(
-                QJsonDocument::fromJson(
-                    QByteArray(contract.data(), static_cast<qsizetype>(contract.size()))
-                )
-                    .object()
-            );
+            auto value = QJsonDocument::fromJson(
+                             QByteArray(contract.data(), static_cast<qsizetype>(contract.size()))
+            )
+                             .object();
+            value.insert("listening_render_schema", 1);
+            emitResponse(value);
+            return 0;
+        }
+        if (args.size() == 5 && args[1] == "--editor-stdio" && args[2] == "--render-listening") {
+            emitResponse(WaveListeningRender::run(args[3], args[4]));
             return 0;
         }
         const bool projectInput =

@@ -194,6 +194,14 @@ Rectangle {
                 }
                 Section {
                     title: qsTr("Timing")
+                    EchoButton {
+                        objectName: "openClipSpeed"
+                        Layout.fillWidth: true
+                        visible: workspace.independentMode
+                        enabled: workspace.selectionCount === 1 && workspace.waveActionsEnabled
+                        text: qsTr("Change clip speed…")
+                        onClicked: workspace.clipSpeedRequested()
+                    }
                     Repeater {
                         model: [{key:"timelineStartMillis",label:qsTr("Position (s)")},{key:"sourceStartMillis",label:qsTr("Source in (s)")},{key:"sourceEndMillis",label:qsTr("Source out (s)")}]
                         delegate: RowLayout {

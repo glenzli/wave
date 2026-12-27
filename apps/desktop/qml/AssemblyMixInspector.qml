@@ -223,6 +223,13 @@ Rectangle {
                     font.pixelSize: Theme.fontMeta
                     wrapMode: Text.WordWrap
                 }
+                EchoButton {
+                    visible: !!panel.strip
+                    text: qsTr("Volume automation")
+                    compact: true
+                    ghost: true
+                    onClicked: panel.workspace.openVolumeAutomation(panel.stripId, panel.showBuses)
+                }
                 ColumnLayout {
                     visible: panel.showBuses && !!panel.strip
                     Layout.fillWidth: true

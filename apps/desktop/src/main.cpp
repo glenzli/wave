@@ -5,6 +5,7 @@
 #include "audio_stream_import_controller.hpp"
 #include "batch_export_controller.hpp"
 #include "click_analysis_controller.hpp"
+#include "clip_speed_controller.hpp"
 #include "creative_vfx_presets.hpp"
 #include "desktop_backend.hpp"
 #include "editor_stdio.hpp"
@@ -107,8 +108,10 @@ int main(int argc, char* argv[]) {
         VoxDubbingController vox_dubbing(private_session);
         PlaybackController player;
         PlaybackController material_player;
+        ClipSpeedController clip_speed(backend);
         PlaybackController candidate_player;
         SoundAssemblyController sound_assembly(backend, player);
+        SoundAssemblyController proposal_mix(backend, material_player);
         PlaybackController assembly_history_player;
         SoundAssemblyController assembly_history(backend, assembly_history_player);
         AssemblyWaveformController assembly_waveforms(
@@ -180,6 +183,10 @@ int main(int argc, char* argv[]) {
         engine.rootContext()->setContextProperty(QStringLiteral("backend"), &backend);
         engine.rootContext()->setContextProperty(QStringLiteral("waveAssistant"), &wave_assistant);
         engine.rootContext()->setContextProperty(QStringLiteral("waveRecording"), &wave_recording);
+        engine.rootContext()->setContextProperty(
+            QStringLiteral("clipSpeedController"),
+            &clip_speed
+        );
         engine.rootContext()->setContextProperty(QStringLiteral("waveAudioEdit"), &wave_audio_edit);
         engine.rootContext()->setContextProperty(
             QStringLiteral("waveExternalMcp"),
@@ -189,6 +196,7 @@ int main(int argc, char* argv[]) {
             QStringLiteral("waveExternalAudioEdit"),
             &wave_external_audio_edit
         );
+        engine.rootContext()->setContextProperty(QStringLiteral("waveProposalMix"), &proposal_mix);
         engine.rootContext()->setContextProperty(QStringLiteral("voxDubbing"), &vox_dubbing);
         engine.rootContext()->setContextProperty(
             QStringLiteral("transcriptExporter"),
@@ -295,6 +303,10 @@ int main(int argc, char* argv[]) {
         engine.rootContext()->setContextProperty(
             QStringLiteral("waveAssistantTestCase"),
             qEnvironmentVariable("WAVE_DEBUG_ASSISTANT_CASE")
+        );
+        engine.rootContext()->setContextProperty(
+            QStringLiteral("waveDebugLaunchMillis"),
+            qEnvironmentVariable("WAVE_DEBUG_INTERVIEW_START_MILLIS").toLongLong()
         );
         engine.rootContext()->setContextProperty(
             QStringLiteral("waveVoxValidationPhase"),

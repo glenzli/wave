@@ -401,23 +401,8 @@ QVariantMap soundAssemblyRevisionForQml(const echo::desktop::SoundAssemblyRevisi
     );
     QVariantList sources;
     sources.reserve(static_cast<qsizetype>(wire.clip_sources.size()));
-    for (const auto& source : wire.clip_sources) {
-        QVariantMap value =
-            adjustmentForQml(source.adjustment, source.impulse_response_prepared_path);
-        value.insert(
-            QStringLiteral("clipId"),
-            QString::fromUtf8(source.clip_id.data(), source.clip_id.size())
-        );
-        value.insert(
-            QStringLiteral("path"),
-            QString::fromUtf8(source.path.data(), source.path.size())
-        );
-        value.insert(
-            QStringLiteral("adjustmentRevisionId"),
-            static_cast<qlonglong>(source.adjustment_revision_id)
-        );
-        sources.append(value);
-    }
+    for (const auto& source : wire.clip_sources)
+        sources.append(DesktopBackend::assemblyClipSourceForQml(source));
     result.insert(QStringLiteral("clipSources"), sources);
     return result;
 }
@@ -644,6 +629,21 @@ QVariantMap analysisStatusForQml(const echo::desktop::AnalysisStatusWire& wire) 
 }
 
 } // namespace
+
+QVariantMap
+DesktopBackend::assemblyClipSourceForQml(const echo::desktop::SoundAssemblyClipSourceWire& source) {
+    auto value = adjustmentForQml(source.adjustment, source.impulse_response_prepared_path);
+    value.insert(
+        QStringLiteral("clipId"),
+        QString::fromUtf8(source.clip_id.data(), source.clip_id.size())
+    );
+    value.insert(QStringLiteral("path"), QString::fromUtf8(source.path.data(), source.path.size()));
+    value.insert(
+        QStringLiteral("adjustmentRevisionId"),
+        static_cast<qlonglong>(source.adjustment_revision_id)
+    );
+    return value;
+}
 
 DesktopBackend::DesktopBackend(rust::Box<echo::desktop::LibrarySession> session, QObject* parent) :
     QObject(parent), session_(std::move(session)) {
@@ -1113,6 +1113,30 @@ QVariantMap DesktopBackend::soundAssembly(const QString& assemblyId) const {
         return soundAssemblyRevisionForQml(
             session_->session_sound_assembly(assemblyId.toStdString())
         );
+    } catch (const rust::Error& error) {
+        return {{QStringLiteral("error"), QString::fromUtf8(error.what())}};
+    }
+}
+
+QVariantMap DesktopBackend::adoptClipSpeed(
+    const QString& assembly,
+    qint64 revision,
+    const QString& clip,
+    int percent,
+    const QString& path,
+    const QString& sha256,
+    const QString& title
+) const {
+    try {
+        return soundAssemblyRevisionForQml(session_->session_adopt_clip_speed(
+            assembly.toStdString(),
+            revision,
+            clip.toStdString(),
+            static_cast<std::uint16_t>(percent),
+            path.toStdString(),
+            sha256.toStdString(),
+            title.toStdString()
+        ));
     } catch (const rust::Error& error) {
         return {{QStringLiteral("error"), QString::fromUtf8(error.what())}};
     }

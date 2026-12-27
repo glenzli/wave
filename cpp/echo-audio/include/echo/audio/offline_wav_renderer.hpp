@@ -22,6 +22,16 @@ class OfflineWavRenderer {
         WavPcmDepth depth = WavPcmDepth::Pcm24,
         std::string_view comment = {}
     );
+
+    /// Writes PCM for the mixer's private source cache, including any causal
+    /// processing from frame zero. A zero frame limit prepares the whole source.
+    static void prepare_mix_source(
+        const std::string& sourcePath,
+        const PlaybackAdjustment& adjustment,
+        RenderByteSink& sink,
+        std::uint64_t maximumFrames,
+        const OfflineRenderCallbacks& callbacks = {}
+    );
 };
 
 } // namespace echo::audio

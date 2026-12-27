@@ -52,6 +52,7 @@ Rectangle {
     signal trackPreviewRequested(int trackIndex, string key, var value)
     signal trackMixResetRequested(int trackIndex)
     signal trackMixerRequested(int trackIndex)
+    signal volumeAutomationRequested()
     signal trackDeleteRequested(int trackIndex)
     signal clipSelected(int trackIndex, string clipId, int modifiers, bool preserve)
     signal clipPatchRequested(string clipId, var patch, string kind)
@@ -337,6 +338,10 @@ Rectangle {
             MenuItem {
                 text: qsTr("Open track mixer")
                 onTriggered: trackRow.trackMixerRequested(trackRow.trackIndex)
+            }
+            MenuItem {
+                text: qsTr("Volume automation")
+                onTriggered: trackRow.volumeAutomationRequested()
             }
             MenuItem {
                 text: qsTr("Reset track mix")

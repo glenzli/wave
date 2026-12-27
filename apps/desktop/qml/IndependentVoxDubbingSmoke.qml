@@ -60,6 +60,11 @@ Item {
                         shell.showMultitrack();
                         smoke.require(assembly.hasDocument&&assembly.tracks.length===2,"two-track fixture missing");
                         smoke.require(assembly.durationMillis>=4000,"fixture duration");
+                        assembly.selectTimeRange(1000, 3500);
+                        smoke.require(dubbing.present("你好，欢迎来到声音编辑器。"), "dubbing dialog did not open");
+                        smoke.require(dubbing.startValue === 1000 && dubbing.endValue === 3500,
+                            "Vox did not use Wave's selected time range");
+                        dubbing.close();
                         const target={mode:smoke.mode,track_id:assembly.tracks[0].id,clip_id:null,start_ms:1000,end_ms:smoke.mode==="insert"?1000:3500};
                         const made=dubbing.createRequestForCurrent(target,"你好，欢迎来到声音编辑器。","Wave integration QA, synthetic inputs.",false);
                         smoke.require(made&&!made.error,dubbing.errorText);

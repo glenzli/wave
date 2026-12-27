@@ -19,7 +19,13 @@ Legacy projects open as private copies; saving requests a new .wave destination.
 
 Open **Mixer** in the multitrack toolbar or **Open track mixer** in a track menu. The Track tab controls the strip's output, ordered inserts and post-fader sends. The Buses tab creates and edits returns, including their inserts, gain, pan and mute. Each bus feeds the master output. For a reverb return, add a reverb insert to a bus with wet mix at 100%, then set the desired send level on a track.
 
-Projects support up to 32 tracks, 8 buses and 256 clips. Routing and insert changes participate in project undo and save. Playback and export run the same C++ mixer. Track and bus faders and send levels update during playback.
+Projects support up to 32 tracks, 8 buses and 1024 clips. Routing and insert changes participate in project undo and save. Playback and export run the same C++ mixer. Track and bus faders and send levels update during playback.
+
+Open **Volume automation** from the timeline or mixer and choose a track or bus. Add points at the playhead or double-click the curve. Drag a point or enter its time and fader offset for an exact edit. The curve follows project time and applies during playback, mixdown and stem export. Disable **Read automation** to bypass the curve while keeping its points. In **Project** scope the assistant can stage track volume points for same-position mix A/B and one-step adoption.
+
+In the export dialog, **Separate tracks** delivers each strip after its inserts, fader and pan. **Buses and direct tracks** delivers the processed bus outputs and the tracks that feed the main mix directly. Stems share a start time and frame count. Master gain and limiting apply to the mixdown. The complete stems folder includes `stems.json` with timing and file names.
+
+Shift-drag the timeline ruler or use **Select exact time range** in the transport to select an interval at millisecond resolution. Turn on **Loop preview** to listen repeatedly, press **Shift+M** to save the interval as a named range, or use **File → Export time selection…** to mix down the interval. **Escape** clears the temporary selection.
 
 ## Vox dubbing
 
@@ -39,13 +45,15 @@ Use the title-bar AI button to open the conversation in the right sidebar. The i
 
 The composer shows the active model and reasoning level. Open the picker to adjust the supported reasoning levels, or open its model row to choose from the Codex and Gemini catalogs. The model list’s **Provider settings** button opens the optional CLI executable path for each service.
 
-Wave's **AI audio repair** tool works on an original selection in the waveform editor or one exact pinned clip range in the multitrack editor. It prepares up to 60 seconds as canonical stereo 48 kHz WAV, uses the authorized Runtime capability, and retains independent verified candidates. Review the original and results, then keep the candidates or replace the timeline interval. The media, processing receipt and arrangement update are saved atomically; the arrangement supports one undo/redo action. For separation the vocals and accompaniment can share the same timeline location. The model processes the prepared source; clip and track controls retain their authored values.
+Wave's **AI audio repair** tool works on an original selection in the waveform editor or one exact pinned clip range in the multitrack editor. Select the clip and an interval inside it to use the same time range in repair and AI proposals. The tool prepares up to 60 seconds as canonical stereo 48 kHz WAV. While listening, switch between the original and candidates to compare at the same position. Keep the candidates or replace the timeline interval after review. Wave saves the media, processing receipt and arrangement update atomically and supports one undo/redo action for the arrangement. For separation, the vocals and accompaniment can share the same timeline location.
 
 ### Composable timeline proposals
 
-Select a multitrack clip or a named range inside it. In Wave’s AI conversation, or a new Codex session connected through **Edit → Connect external Codex**, describe the edit you want. A single `wave_stage_timeline_edit` proposal can combine `trim`, `denoise`, `gain`, `generate_sound`, and `place_sound`. The original clip remains the source. Trim keeps the specified interval in place. Denoise and gain affect that interval or the selected range. A generated effect can be saved in the project bin or placed at an exact time on a chosen track or a new track.
+Select a multitrack clip and optionally a temporary or named range within it. The conversation’s **Edit target** picker can switch to another clip that covers the same time range. In Wave’s AI conversation, or a new Codex session connected through **Edit → Connect external Codex**, describe the edit you want. A single `wave_stage_timeline_edit` proposal can combine `trim`, `denoise`, `gain`, `generate_sound`, and `place_sound`. The original clip remains the source. Trim keeps the specified interval in place. Denoise and gain affect that interval or the selected range. A generated effect can be saved in the project bin or placed at an exact time on a chosen track or a new track.
 
 The conversation’s **Prepare audition** button opens the review. External MCP proposals prepare automatically in Wave and return a job receipt. Audition the affected audio and generated effect, then select **Apply proposal**. Wave records one arrangement revision for the batch, including immutable generation and processing evidence. One undo reverses the timeline changes.
+
+For local denoise and gain proposals, **Project mix** compares the original and proposed edit through the existing tracks, inserts and buses. Denoise plays up to half a second of surrounding audio on each side so you can hear the joins. Up to 15 ms inside each edit edge blends back to the dry source. **Isolated clip** auditions the affected audio on its own. After a split, a range inside just one selected fragment can target that fragment directly. The conversation includes project Undo, Redo, Save and Open controls.
 
 The external connection covers one Wave window at a time. **Edit → Disconnect external Codex** releases it. Denoising uses the local Wave capability and new sound effects use the configured OpenAI Sound subscription route.
 

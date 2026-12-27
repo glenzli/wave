@@ -15,11 +15,18 @@ class DeEsser {
 
     void update(DeEsserAdjustment adjustment);
     void reset();
-    void process_interleaved(float* samples, std::size_t frame_count, std::size_t channel_count);
+    void process_interleaved(
+        float* samples,
+        std::size_t frame_count,
+        std::size_t channel_count,
+        bool fixed_settings = false
+    );
 
     [[nodiscard]] float attenuation_decibels() const;
 
   private:
+    void
+    process_inactive_split(float* samples, std::size_t frame_count, float parameter_coefficient);
     std::uint32_t sample_rate_ = 0;
     std::size_t channel_count_ = 0;
     DeEsserAdjustment target_;

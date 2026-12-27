@@ -13,6 +13,7 @@ use uuid::Uuid;
 
 mod audio_edit;
 pub use audio_edit::{ProcessedAssembly, apply_audio_edit};
+mod clip_speed;
 mod dubbing;
 mod envelope;
 pub use dubbing::{DubbedAssembly, DubbingMode, DubbingPlacement, dub_assembly};
@@ -21,6 +22,11 @@ pub use envelope::{GainEnvelope, GainEnvelopePoint, MAX_GAIN_ENVELOPE_POINTS};
 pub use marker::{AssemblyMarker, MAX_ASSEMBLY_MARKERS};
 mod mix;
 pub use mix::{AssemblyBus, AssemblyInsert, AssemblySend, MAX_ASSEMBLY_BUSES};
+mod volume_automation;
+pub use volume_automation::{
+    MAX_VOLUME_AUTOMATION_CENTIBELS, MAX_VOLUME_AUTOMATION_POINTS, MIN_VOLUME_AUTOMATION_CENTIBELS,
+    VolumeAutomation, VolumeAutomationPoint,
+};
 
 use crate::{
     AssemblyClipId, AssemblyTrackId, AssetId, FadeCurve, MAX_GAIN_CENTIBELS, MIN_GAIN_CENTIBELS,
@@ -28,7 +34,7 @@ use crate::{
 };
 
 pub const MAX_ASSEMBLY_TRACKS: usize = 32;
-pub const MAX_ASSEMBLY_CLIPS: usize = 256;
+pub const MAX_ASSEMBLY_CLIPS: usize = 1024;
 // Four hours keeps a 48 kHz stereo PCM24 mixdown within classic RIFF/WAVE's
 // 32-bit data-chunk limit. RF64 can raise this contract in a later milestone.
 pub const MAX_ASSEMBLY_DURATION_MILLIS: u64 = 4 * 60 * 60 * 1_000;
@@ -263,6 +269,8 @@ pub struct AssemblyTrack {
     output_bus_id: Option<Uuid>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     sends: Vec<AssemblySend>,
+    #[serde(default, skip_serializing_if = "VolumeAutomation::is_default")]
+    volume_automation: VolumeAutomation,
 }
 
 impl AssemblyTrack {
@@ -310,6 +318,7 @@ impl AssemblyTrack {
             inserts: Vec::new(),
             output_bus_id: None,
             sends: Vec::new(),
+            volume_automation: VolumeAutomation::default(),
         })
     }
 
@@ -354,6 +363,7 @@ impl AssemblyTrack {
     ///
     /// Returns the first violated track or nested clip contract.
     pub fn validate(&self) -> Result<(), SoundAssemblyError> {
+        self.volume_automation.validate()?;
         for clip in &self.clips {
             clip.validate()?;
         }
@@ -631,6 +641,7 @@ pub enum SoundAssemblyError {
     DurationOutOfRange,
     InvalidLimiter,
     InvalidGainEnvelope,
+    InvalidVolumeAutomation,
     InvalidMarker,
     InvalidMixer,
 }
@@ -643,7 +654,7 @@ impl std::fmt::Display for SoundAssemblyError {
                 return write!(formatter, "assembly must contain between 1 and {MAX_ASSEMBLY_TRACKS} tracks");
             }
             Self::InvalidTrackName => "track name must be non-empty and at most 80 characters",
-            Self::InvalidClipCount => "assembly must contain between 1 and 256 clips",
+            Self::InvalidClipCount => "assembly must contain between 1 and 1024 clips",
             Self::DuplicateTrackIdentity => "assembly track identities must be unique",
             Self::DuplicateClipIdentity => "assembly clip identities must be unique",
             Self::InvalidAdjustmentRevision => "clip adjustment revision must be zero or positive",
@@ -654,6 +665,7 @@ impl std::fmt::Display for SoundAssemblyError {
             Self::DurationOutOfRange => "assembly duration must not exceed 4 hours",
             Self::InvalidLimiter => "assembly limiter is outside the supported range",
             Self::InvalidGainEnvelope => "gain envelope requires ordered unique source times, at most 2048 points and gains from -96 to +12 dB",
+            Self::InvalidVolumeAutomation => "volume automation requires at most 512 ordered, unique project times and offsets from -96 to +12 dB",
             Self::InvalidMarker => "assembly markers require unique identities, names of 1 to 120 characters, valid times within four hours and at most 256 entries",
             Self::InvalidMixer => "assembly insert, bus or send is outside the supported range",
         })

@@ -66,9 +66,13 @@ Item {
         require(assembly.saveRevision(), "saving the routed mixer revision failed");
     }
 
-    function exportTo(fileName, revision) {
+    function exportTo(fileName, revision, range) {
         soundAssemblyController.exportOptions = {format: "wav_pcm24", sampleRate: 48000, channels: 2};
-        soundAssemblyController.exportAssembly(revision, "file://" + fixtureRoot + "/" + fileName);
+        const destination = "file://" + fixtureRoot + "/" + fileName;
+        if (range)
+            soundAssemblyController.exportAssembly(revision, destination, range.start, range.end);
+        else
+            soundAssemblyController.exportAssembly(revision, destination);
     }
 
     function step() {
@@ -76,9 +80,10 @@ Item {
         require(!soundAssemblyController.errorText, soundAssemblyController.errorText);
         switch (stage) {
         case 0:
-            if (independentEditor.busy || !assembly.hasDocument)
+            if (independentEditor.busy || shell.assets.length < 2)
                 return;
             shell.showMultitrack();
+            require(assembly.hasDocument, "could not open the multitrack fixture");
             if (reopening) {
                 require(assembly.tracks.length === 12 && assembly.buses.length === 2, "routes did not reopen");
                 require(assembly.tracks[0].inserts.length === 2
@@ -136,12 +141,52 @@ Item {
             if (soundAssemblyController.running) return;
             require(soundAssemblyController.hasResult, "muted bus export failed");
             facts.mutedExportPath = soundAssemblyController.outputPath;
-            reportJson = JSON.stringify({ok: true, facts: facts});
+            // The first source ends before the selection. Only its wet return
+            // should sound in the selected gap before the second clip.
+            assembly.mutate(next => {
+                next.tracks = next.tracks.slice(0, 2);
+                const first = next.tracks[0].clips[0];
+                first.timelineStartMillis = 0;
+                first.sourceEndMillis = first.sourceStartMillis + 600;
+                first.fadeInMillis = 0;
+                first.fadeOutMillis = 0;
+                next.tracks[1].clips[0].timelineStartMillis = 2000;
+                next.buses[1].muted = false;
+            });
+            require(assembly.saveRevision(), "could not stage the reverb tail fixture");
+            exportTo("tail-reference.wav", assembly.document);
+            stage = 8;
             break;
         case 7:
             if (soundAssemblyController.running) return;
             require(soundAssemblyController.hasResult, "reopened mixer export failed");
             facts.reopenedExportPath = soundAssemblyController.outputPath;
+            reportJson = JSON.stringify({ok: true, facts: facts});
+            break;
+        case 8:
+            if (soundAssemblyController.running) return;
+            require(soundAssemblyController.hasResult, "reverb tail reference export failed");
+            facts.tailReferencePath = soundAssemblyController.outputPath;
+            assembly.selectTimeRange(820, 1320);
+            require(!assembly.dirty && assembly.previewRangeStart === 820 && assembly.previewRangeEnd === 1320,
+                "transient selection changed the project or preview bounds");
+            assembly.preview();
+            stage = 9;
+            break;
+        case 9:
+            require(!player.errorText, player.errorText);
+            if (soundAssemblyController.running || !assembly.previewCurrent || player.position <= 0)
+                return;
+            require(player.duration === 500, "range preview duration differs");
+            facts.rangePreviewMillis = player.duration;
+            assembly.stopPlayback();
+            exportTo("tail-selection.wav", assembly.document, assembly.selectedTimeRange);
+            stage = 10;
+            break;
+        case 10:
+            if (soundAssemblyController.running) return;
+            require(soundAssemblyController.hasResult, "exact range export failed");
+            facts.tailSelectionPath = soundAssemblyController.outputPath;
             reportJson = JSON.stringify({ok: true, facts: facts});
             break;
         }

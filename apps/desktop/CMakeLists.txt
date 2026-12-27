@@ -110,6 +110,7 @@ add_dependencies(echo-desktop-rust echo-desktop-rust-build)
 # The audio engine's dynamic dependencies arrive through Cargo's static
 # archive; CMake owns the FFmpeg link for the final executable.
 include("${PROJECT_SOURCE_DIR}/cmake/EchoFFmpeg.cmake")
+pkg_check_modules(WaveTempo REQUIRED IMPORTED_TARGET libavfilter)
 
 set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
@@ -130,6 +131,10 @@ qt_add_executable(
     src/wave_recording_controller.hpp
     src/wave_audio_edit_controller.cpp
     src/wave_audio_edit_controller.hpp
+    src/clip_speed_controller.cpp
+    src/clip_speed_controller.hpp
+    src/clip_speed_render.cpp
+    src/clip_speed_render.hpp
     src/wave_external_mcp_controller.cpp
     src/wave_external_mcp_controller.hpp
     src/vox_dubbing_controller.cpp
@@ -182,6 +187,7 @@ qt_add_executable(
     src/prepared_assembly_source_cache.cpp
     src/prepared_assembly_source_cache.hpp
     src/sound_assembly_controller.cpp
+    src/assembly_stem_export.cpp
     src/sound_assembly_controller.hpp
     src/assembly_mix_projection.cpp
     src/assembly_mix_projection.hpp
@@ -236,6 +242,7 @@ qt_add_qml_module(
         qml/WaveAssistantEdits.js
         qml/WaveRecordingDialog.qml
         qml/WaveAudioEditDialog.qml
+        qml/ClipSpeedDialog.qml
         qml/WaveExternalReview.qml
         qml/IndependentAudioEditSmoke.qml
         qml/IndependentAssistantSmoke.qml
@@ -244,6 +251,8 @@ qt_add_qml_module(
         qml/IndependentAiSmoke.qml
         qml/IndependentEditorSmoke.qml
         qml/AssemblyMixerSmoke.qml
+        qml/IndependentInterviewSmoke.qml
+        qml/IndependentClipSpeedSmoke.qml
         qml/IndependentHandoffSmoke.qml
         qml/AdvancedEffectsRack.qml
         qml/AdjustmentPanelHeader.qml
@@ -306,6 +315,7 @@ qt_add_qml_module(
         qml/SoundGainEnvelope.qml
         qml/SoundAssemblyClip.qml
         qml/SoundAssemblyTrack.qml
+        qml/AssemblyVolumeAutomation.qml
         qml/SoundAssemblyMarkers.qml
         qml/SoundAssemblyMarkerLane.qml
         qml/SoundPlaybackSource.qml
@@ -318,6 +328,7 @@ qt_add_qml_module(
         qml/SoundAssemblyInspector.qml
         qml/AssemblyMixInspector.qml
         qml/SoundAssemblyWorkspace.qml
+        qml/SoundAssemblyRuler.qml
         qml/SpaceReverbPanel.qml
         qml/SpectrogramView.qml
         qml/SpectralRepairSurface.qml
@@ -425,6 +436,7 @@ target_link_libraries(
         Qt6::Concurrent
         echo-desktop-rust
         PkgConfig::FFmpeg
+        PkgConfig::WaveTempo
         ${CMAKE_DL_LIBS}
         Iconv::Iconv
 )

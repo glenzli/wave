@@ -9,6 +9,7 @@
 #include <limits>
 #include <numbers>
 #include <ranges>
+#include <span>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -17,8 +18,6 @@ namespace echo::audio {
 namespace {
 constexpr std::uint32_t kSampleRate = 48000;
 constexpr std::uint16_t kChannels = 2;
-constexpr std::size_t kMaximumClips = 256;
-constexpr std::uint64_t kMaximumDurationMillis = 14400000;
 std::uint64_t frames_from_millis(std::uint64_t millis) {
     if (millis > std::numeric_limits<std::uint64_t>::max() / kSampleRate) {
         throw std::invalid_argument("assembly time exceeds the supported range");
@@ -29,6 +28,87 @@ std::uint64_t frames_from_millis(std::uint64_t millis) {
 float gain_amplitude(std::int16_t centibels) {
     return std::pow(10.0F, static_cast<float>(centibels) / 2'000.0F);
 }
+
+void validate_volume_automation(const AssemblyVolumeAutomation& automation) {
+    const auto& points = automation.points;
+    if (points.size() > kMaximumVolumeAutomationPoints)
+        throw std::invalid_argument("assembly volume automation has too many points");
+    for (std::size_t i = 0; i < points.size(); ++i) {
+        const auto& point = points[i];
+        if (point.timeline_millis > kMaximumAssemblyDurationMillis
+            || point.gain_centibels < kMinimumVolumeAutomationCentibels
+            || point.gain_centibels > kMaximumVolumeAutomationCentibels
+            || (i > 0 && points[i - 1].timeline_millis >= point.timeline_millis))
+            throw std::invalid_argument("assembly volume automation point is invalid");
+    }
+}
+
+// Seed each block from absolute project time so seeks and bounded exports
+// evaluate the same curve. Linear dB interpolation is geometric in amplitude.
+class VolumeRamp {
+  public:
+    VolumeRamp(const AssemblyVolumeAutomation& lane, std::uint64_t frame) : frame_(frame) {
+        if (!lane.enabled || lane.points.empty())
+            return;
+        points_ = lane.points;
+        next_ = static_cast<std::size_t>(
+            std::upper_bound(
+                points_.begin(),
+                points_.end(),
+                frame_,
+                [](std::uint64_t time, const AssemblyVolumePoint& point) {
+                    return time < frames_from_millis(point.timeline_millis);
+                }
+            )
+            - points_.begin()
+        );
+        seed_segment();
+    }
+
+    float next() {
+        if (points_.empty())
+            return 1.0F;
+        if (frame_ == end_frame_) {
+            ++next_;
+            seed_segment();
+        }
+        const float value = static_cast<float>(amplitude_);
+        amplitude_ *= ratio_;
+        ++frame_;
+        return value;
+    }
+
+  private:
+    void seed_segment() {
+        ratio_ = 1.0;
+        if (next_ == points_.size()) {
+            end_frame_ = std::numeric_limits<std::uint64_t>::max();
+            amplitude_ = gain_amplitude(points_.back().gain_centibels);
+            return;
+        }
+        const auto& right = points_[next_];
+        end_frame_ = frames_from_millis(right.timeline_millis);
+        if (next_ == 0) {
+            amplitude_ = gain_amplitude(right.gain_centibels);
+            return;
+        }
+        const auto& left = points_[next_ - 1];
+        const auto start_frame = frames_from_millis(left.timeline_millis);
+        const double slope = static_cast<double>(right.gain_centibels - left.gain_centibels)
+                             / static_cast<double>(end_frame_ - start_frame);
+        const double centibels =
+            left.gain_centibels + slope * static_cast<double>(frame_ - start_frame);
+        amplitude_ = std::pow(10.0, centibels / 2'000.0);
+        ratio_ = std::pow(10.0, slope / 2'000.0);
+    }
+
+    std::span<const AssemblyVolumePoint> points_;
+    std::size_t next_ = 0;
+    std::uint64_t frame_;
+    std::uint64_t end_frame_ = 0;
+    double amplitude_ = 1.0;
+    double ratio_ = 1.0;
+};
 
 float fade_amplitude(AssemblyFadeCurve curve, float progress) {
     const float x = std::clamp(progress, 0.0F, 1.0F);
@@ -85,9 +165,9 @@ std::vector<ClipState> prepare_clip_states(const AssemblyMixPlan& plan) {
                 throw std::invalid_argument("assembly clip is invalid");
             }
             const std::uint64_t duration = clip.source_end_millis - clip.source_start_millis;
-            if (duration > kMaximumDurationMillis || clip.fade_in_millis > duration
+            if (duration > kMaximumAssemblyDurationMillis || clip.fade_in_millis > duration
                 || clip.fade_out_millis > duration - clip.fade_in_millis
-                || clip.timeline_start_millis > kMaximumDurationMillis - duration) {
+                || clip.timeline_start_millis > kMaximumAssemblyDurationMillis - duration) {
                 throw std::invalid_argument("assembly clip duration or fades are invalid");
             }
             const auto& points = clip.gain_envelope;
@@ -111,8 +191,8 @@ std::vector<ClipState> prepare_clip_states(const AssemblyMixPlan& plan) {
             states.push_back(std::move(state));
         }
     }
-    if (states.empty() || states.size() > kMaximumClips) {
-        throw std::invalid_argument("assembly requires between one and 256 clips");
+    if (states.empty() || states.size() > kMaximumAssemblyClips) {
+        throw std::invalid_argument("assembly clip count is outside the supported range");
     }
     return states;
 }
@@ -163,10 +243,13 @@ void mix_clip(
     if (!state.prepared && !state.session) {
         const std::uint64_t clip_offset_frames = overlap_start - state.timeline_start_frame;
         const std::uint64_t source_frame = state.source_start_frame + clip_offset_frames;
-        state.prepared = PreparedPcmReader::open(state.clip->path);
+        state.prepared =
+            PreparedPcmReader::open(state.clip->path, state.clip->preparing_source, callbacks);
         if (state.prepared) {
             state.prepared->seek(source_frame);
         } else {
+            if (state.clip->preparing_source)
+                throw std::runtime_error("invalid private prepared source");
             state.session = std::make_unique<PlaybackSession>(
                 state.clip->path,
                 PlaybackAdjustment{},
@@ -177,7 +260,7 @@ void mix_clip(
     }
     scratch.assign(overlap_frames * kChannels, 0.0F);
     const std::size_t received =
-        state.prepared ? state.prepared->read(scratch)
+        state.prepared ? state.prepared->read(scratch, callbacks)
                        : read_exact(*state.session, scratch.data(), overlap_frames, callbacks);
     if (received != overlap_frames) {
         throw std::runtime_error("prepared assembly source ended before its clip range");
@@ -325,8 +408,11 @@ class AssemblyMixer::Impl {
         states_ = prepare_clip_states(plan);
         if (plan.buses.size() > kMaximumAssemblyBuses)
             throw std::invalid_argument("assembly bus count exceeds the mixer capacity");
+        if (plan.render_bus_index && *plan.render_bus_index >= plan.buses.size())
+            throw std::invalid_argument("assembly export bus is outside the mixer");
         std::uint32_t track_warmup = 0;
         for (const auto& track : plan.tracks) {
+            validate_volume_automation(track.volume_automation);
             if (track.inserts.size() > kMaximumAssemblyInserts
                 || (track.output_bus_index && *track.output_bus_index >= plan.buses.size()))
                 throw std::invalid_argument("assembly track route or insert count is invalid");
@@ -343,6 +429,7 @@ class AssemblyMixer::Impl {
         }
         std::uint32_t bus_warmup = 0;
         for (const auto& bus : plan.buses) {
+            validate_volume_automation(bus.volume_automation);
             if (bus.inserts.size() > kMaximumAssemblyInserts)
                 throw std::invalid_argument("assembly bus has too many inserts");
             bus_inserts_.emplace_back(bus.inserts, kSampleRate, kChannels);
@@ -351,11 +438,11 @@ class AssemblyMixer::Impl {
             bus_mix_.back().reserve(AssemblyMixer::block_frames * kChannels);
         }
         warmup_frames_ =
-            frames_from_millis(std::min<std::uint32_t>(12'000, track_warmup + bus_warmup));
+            frames_from_millis(std::min(kMaximumAssemblyWarmupMillis, track_warmup + bus_warmup));
         const std::uint64_t project_frames =
             std::ranges::max(states_ | std::views::transform(&ClipState::timeline_end_frame));
-        if (plan.render_start_millis > kMaximumDurationMillis
-            || plan.render_end_millis > kMaximumDurationMillis)
+        if (plan.render_start_millis > kMaximumAssemblyDurationMillis
+            || plan.render_end_millis > kMaximumAssemblyDurationMillis)
             throw std::invalid_argument("assembly preview window is outside the supported range");
         start_ = frames_from_millis(plan.render_start_millis);
         end_ = plan.render_end_millis == 0
@@ -463,13 +550,19 @@ class AssemblyMixer::Impl {
                 }
             }
             track_inserts_[track].process(track_mix_.data(), frames, kChannels);
-            auto& output = route.output_bus_index ? bus_mix_[*route.output_bus_index] : mix_;
+            auto* output = route.output_bus_index   ? &bus_mix_[*route.output_bus_index]
+                           : plan_.render_bus_index ? nullptr
+                                                    : &mix_;
             float left_peak = 0, right_peak = 0;
+            VolumeRamp volume(route.volume_automation, cursor_);
             for (std::size_t frame = 0; frame < frames; ++frame) {
-                const float left = track_mix_[frame * 2] * left_[track].next();
-                const float right = track_mix_[frame * 2 + 1] * right_[track].next();
-                output[frame * 2] += left;
-                output[frame * 2 + 1] += right;
+                const float automated = volume.next();
+                const float left = track_mix_[frame * 2] * (left_[track].next() * automated);
+                const float right = track_mix_[frame * 2 + 1] * (right_[track].next() * automated);
+                if (output) {
+                    (*output)[frame * 2] += left;
+                    (*output)[frame * 2 + 1] += right;
+                }
                 track_mix_[frame * 2] = left;
                 track_mix_[frame * 2 + 1] = right;
                 left_peak = std::max(left_peak, std::abs(left));
@@ -490,11 +583,17 @@ class AssemblyMixer::Impl {
             }
         }
         for (std::size_t bus = 0; bus < bus_mix_.size(); ++bus) {
+            if (plan_.render_bus_index && bus != *plan_.render_bus_index)
+                continue;
             auto& inputs = bus_mix_[bus];
             bus_inserts_[bus].process(inputs.data(), frames, kChannels);
+            VolumeRamp volume(plan_.buses[bus].volume_automation, cursor_);
             for (std::size_t frame = 0; frame < frames; ++frame) {
-                mix_[frame * 2] += inputs[frame * 2] * bus_left_[bus].next();
-                mix_[frame * 2 + 1] += inputs[frame * 2 + 1] * bus_right_[bus].next();
+                const float automated = volume.next();
+                // Combine the control coefficients before multiplying samples
+                // to preserve the neutral lane's mix rounding.
+                mix_[frame * 2] += inputs[frame * 2] * (bus_left_[bus].next() * automated);
+                mix_[frame * 2 + 1] += inputs[frame * 2 + 1] * (bus_right_[bus].next() * automated);
             }
         }
         for (std::size_t frame = 0; frame < frames; ++frame) {

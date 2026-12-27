@@ -14,7 +14,7 @@ TestCase {
         property var markers: [{id:"point",name:"Door",startMillis:500}, {id:"range",name:"Conversation",startMillis:1000,endMillis:2500}]
         property string selectedMarkerId: "range"
         property int durationMillis: 3000
-        property var selectionBounds: ({start:100,end:2000})
+        property var editingRange: ({start:100,end:2000})
         property int trackHeaderWidth: 40
         property real pixelsPerSecond: 90
         property real scrollPosition: 0
@@ -28,7 +28,7 @@ TestCase {
     }
     SoundAssemblyMarkers { id: panel; width: 280; height: 660; workspace: workspace }
     SoundAssemblyMarkerLane { id: lane; x:300; y:10; width:420; height:24; workspace:workspace }
-    function init() { actions=[];workspace.selectedMarkerId="range";workspace.durationMillis=3000;workspace.selectionBounds={start:100,end:2000}; }
+    function init() { actions=[];workspace.selectedMarkerId="range";workspace.durationMillis=3000;workspace.editingRange={start:100,end:2000}; }
     function test_add_and_navigate() {
         mouseClick(findChild(panel,"addPointMarker")); mouseClick(findChild(panel,"addRangeMarker"));
         compare(actions[0],["add",false]);compare(actions[1],["add",true]);
@@ -56,6 +56,6 @@ TestCase {
     function test_empty_name_is_restored_and_missing_selection_disables_range_creation() {
         const name=findChild(panel,"markerName");name.forceActiveFocus();name.selectAll();keyClick(Qt.Key_Backspace);keyClick(Qt.Key_Return);
         compare(name.text,"Conversation");compare(actions.length,0);
-        workspace.selectionBounds=null;verify(!findChild(panel,"addRangeMarker").enabled);
+        workspace.editingRange=null;verify(!findChild(panel,"addRangeMarker").enabled);
     }
 }

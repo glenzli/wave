@@ -5,7 +5,10 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::{MAX_ASSEMBLY_TRACK_NAME_CHARACTERS, SoundAssembly, SoundAssemblyError, validate_name};
+use super::{
+    MAX_ASSEMBLY_TRACK_NAME_CHARACTERS, SoundAssembly, SoundAssemblyError, VolumeAutomation,
+    validate_name,
+};
 use crate::adjustment as limits;
 
 pub const MAX_ASSEMBLY_BUSES: usize = 8;
@@ -125,6 +128,8 @@ pub struct AssemblyBus {
     pub muted: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inserts: Vec<AssemblyInsert>,
+    #[serde(default, skip_serializing_if = "VolumeAutomation::is_default")]
+    pub volume_automation: VolumeAutomation,
 }
 
 fn valid_chain(inserts: &[AssemblyInsert]) -> bool {
@@ -139,6 +144,7 @@ impl SoundAssembly {
             return Err(InvalidMixer);
         }
         for bus in &self.buses {
+            bus.volume_automation.validate()?;
             validate_name(&bus.name, MAX_ASSEMBLY_TRACK_NAME_CHARACTERS, InvalidMixer)?;
             if bus.id.is_nil()
                 || !(limits::MIN_GAIN_CENTIBELS..=limits::MAX_GAIN_CENTIBELS)

@@ -4,6 +4,7 @@
 #include "echo/audio/offline_wav_renderer.hpp"
 #include "echo/audio/playback.hpp"
 
+#include <algorithm>
 #include <cassert>
 #include <chrono>
 #include <cmath>
@@ -176,6 +177,40 @@ int main() {
     );
     assert(whole_result.frame_count == 48000);
     assert(whole_source.bytes() == explicit_source.bytes());
+    // Capping a prepared source preserves the original fade and the quantized
+    // PCM prefix. The master's subsequent render still receives loudness data.
+    const auto fading_path = source.string() + ".fading.wav";
+    {
+        const auto wav = sine_wav(96'000);
+        std::ofstream output(fading_path, std::ios::binary);
+        output.write(wav.data(), static_cast<std::streamsize>(wav.size()));
+    }
+    const echo::audio::PlaybackAdjustment fading_source{
+        .trim_end_millis = 4000,
+        .fade_out_millis = 500,
+        .low_cut_hertz = 80
+    };
+    MemorySink fading_full, fading_cache;
+    const auto fading_result =
+        echo::audio::OfflineWavRenderer::render(fading_path, fading_source, fading_full);
+    // The prefix passes two offline ring boundaries and ends inside the fade.
+    constexpr std::size_t prefix_frames = 180'000;
+    echo::audio::OfflineWavRenderer::prepare_mix_source(
+        fading_path,
+        fading_source,
+        fading_cache,
+        prefix_frames
+    );
+    assert(fading_result.frame_count == 192'000);
+    assert(fading_cache.bytes().size() == 44 + prefix_frames * 6);
+    assert(
+        std::equal(
+            fading_cache.bytes().begin() + 44,
+            fading_cache.bytes().end(),
+            fading_full.bytes().begin() + 44
+        )
+    );
+    std::filesystem::remove(fading_path);
     assert(
         echo::audio::OfflineFlacRenderer::render(source.string(), {}, whole_flac).frame_count
         == 48000

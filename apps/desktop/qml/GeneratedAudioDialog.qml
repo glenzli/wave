@@ -101,8 +101,9 @@ Popup {
         return hub ? hub[1] : (job.model_profile || job.physical_model || "").split("/").pop();
     }
     function stopPreview() {
-        if (previewOwned) candidatePlayer.stop();
+        const owned = previewOwned;
         previewOwned=false;previewPath="";
+        if (owned) candidatePlayer.stop();
     }
     function generatePreview() {
         if (controller.running) { controller.stop(); return; }
@@ -135,15 +136,18 @@ Popup {
         Qt.callLater(() => {
             if (!id || id!==dialog.selectedCandidateId || !dialog.receipt) return;
             const fromSubscription = dialog.receipt.runtime.job.deployment === "openai_sound_subscription";
+            const request = dialog.receipt.request || {};
             dialog.selectSubscription(fromSubscription);
             if (dialog.soundMaterial) {
-                const choice = dialog.receipt.request.model_choice;
+                const choice = request.model_choice;
                 modelPicker.currentIndex = choice === "stable_audio_3_small_music" || choice === "openai_sound_subscription_music" ? 1 : 0;
-                duration.value=dialog.receipt.request.duration_seconds;
-                duration.contentItem.text=duration.displayText;
+                if (Number.isInteger(request.duration_seconds)) {
+                    duration.value=request.duration_seconds;
+                    duration.contentItem.text=duration.displayText;
+                }
                 ambience.checked=dialog.receipt.material_category==="ambience";
             } else {
-                dialog.selectedVoiceId = dialog.receipt.request.voice_id || "";
+                dialog.selectedVoiceId = request.voice_id || "";
                 dialog.voiceSearch = "";
             }
             input.text=dialog.receipt.input_text || "";
@@ -156,11 +160,10 @@ Popup {
             if(dialog.previewOwned&&candidatePlayer.errorText)
                 dialog.playbackError=qsTr("This candidate could not be played. Generate it again.");
         }
-    }
-    Timer {
-        interval: 100; repeat: true; running: dialog.previewOwned && candidatePlayer.playing && !dialog.reviewed
-        onTriggered: {
-            if(candidatePlayer.position<=0||!dialog.selectedCandidateId||dialog.previewPath!==dialog.controller.audioPath)return;
+        function onPositionChanged() {
+            if (!dialog.previewOwned || dialog.reviewed || candidatePlayer.position <= 0
+                || candidatePlayer.errorText || !dialog.selectedCandidateId || dialog.previewPath !== dialog.controller.audioPath)
+                return;
             const heard=Object.assign({},dialog.heardCandidates);
             heard[dialog.selectedCandidateId]=true; dialog.heardCandidates=heard; dialog.reviewed=true;
         }

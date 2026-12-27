@@ -171,10 +171,12 @@ pub(crate) const MEMORY_INFO_PREDECESSOR: CatalogSchemaRevision =
     CatalogSchemaRevision::new(20_260_922, 3);
 pub(crate) const PRE_MIXER_SCHEMA_VERSION: CatalogSchemaRevision =
     CatalogSchemaRevision::new(20_260_922, 4);
-pub(crate) const SCHEMA_VERSION: CatalogSchemaRevision = CatalogSchemaRevision::new(20_261_224, 1);
+pub(crate) const PRE_CLIP_CAPACITY_SCHEMA_VERSION: CatalogSchemaRevision =
+    CatalogSchemaRevision::new(20_261_224, 1);
+pub(crate) const SCHEMA_VERSION: CatalogSchemaRevision = CatalogSchemaRevision::new(20_261_227, 1);
 
 pub(crate) const PRE_MIXER_SCHEMA_IDENTITY: &str = "echo-catalog-20260922.4-memory-info";
-pub(crate) const SCHEMA_IDENTITY: &str = "echo-catalog-20261224.1-assembly-mixer";
+pub(crate) const SCHEMA_IDENTITY: &str = "echo-catalog-20261227.1-assembly-capacity";
 
 macro_rules! assembly_revision_table {
     ($name:literal) => {
@@ -189,7 +191,7 @@ macro_rules! assembly_revision_table {
     document_json         TEXT NOT NULL CHECK (json_valid(document_json)),
     duration_millis       INTEGER NOT NULL CHECK (duration_millis > 0),
     track_count           INTEGER NOT NULL CHECK (track_count BETWEEN 1 AND 32),
-    clip_count            INTEGER NOT NULL CHECK (clip_count BETWEEN 1 AND 256),
+    clip_count            INTEGER NOT NULL CHECK (clip_count BETWEEN 1 AND 1024),
     created_at_millis     INTEGER NOT NULL CHECK (created_at_millis >= 0),
     UNIQUE (assembly_id, revision_number)
 );"

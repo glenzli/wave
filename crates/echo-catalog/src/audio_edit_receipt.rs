@@ -93,6 +93,7 @@ pub fn record_audio_edit_receipt(
         .and_then(Value::as_u64)
         .ok_or_else(|| error("invalid audio edit range"))?;
     let geometry = &receipt["geometry"];
+    let edge = &receipt["edge_transition"];
     if receipt["schema"] != "wave.audio-edit-source/1"
         || receipt["output_blake3"] != content
         || content.parse::<ContentHash>().is_err()
@@ -105,6 +106,13 @@ pub fn record_audio_edit_receipt(
         || geometry["sample_rate_hz"] != 48000
         || geometry["channels"] != 2
         || geometry["frames"].as_u64() != Some((end - start) * 48)
+        || (!edge.is_null()
+            && (kind != "denoise"
+                || !receipt["target"].is_object()
+                || !hash(&edge["model_output_sha256"])
+                || edge["frames_per_edge"].as_u64().is_none_or(|frames| {
+                    frames == 0 || frames > 720 || frames * 2 >= (end - start) * 48
+                })))
         || job["app_id"] != "wave"
         || job["intent"] != intent
         || job["state"] != "succeeded"

@@ -1,4 +1,5 @@
 .pragma library
+.import "SoundAutomation.js" as Automation
 
 // Projected context uses source-time evidence and native parameters. Paths,
 // media bytes, source metadata and runtime credentials stay in the editor.
@@ -33,7 +34,7 @@ function sourceEnvelope(levels, duration, selection) {
     return {kind:"original_mono_peak_envelope", samplePeakDbfs:Math.round(20*Math.log10(Math.max(0.000001,maximum))*10)/10, windows:peaks};
 }
 
-function context(shell, editor, assembly, scope, includeTranscript, fingerprint) {
+function context(shell, editor, assembly, scope, includeTranscript, fingerprint, expectedBase) {
     if (shell.multitrack && assembly.hasDocument) {
         const document = assembly.document;
         const selectedTracks = assembly.selectedTrackIndex >= 0 && assembly.selectedTrackIndex < document.tracks.length
@@ -43,18 +44,35 @@ function context(shell, editor, assembly, scope, includeTranscript, fingerprint)
                 selectedTracks.push(track.id);
         if (scope === "selection" && !assembly.selectionCount && !selectedTracks.length) return null;
         const tracks = document.tracks.map(track => ({id:track.id, name:track.name, gainCentibels:track.gainCentibels,
+            volumeAutomation: volumeContext(track.volumeAutomation),
             panPercent:track.panPercent, muted:track.muted, solo:track.solo,
+            outputBusId:track.outputBusId || null, sends:track.sends || [], inserts:track.inserts || [],
             clips:track.clips.map(c => ({id:c.id,assetId:c.assetId,sourceStartMillis:c.sourceStartMillis,
                 sourceEndMillis:c.sourceEndMillis,timelineStartMillis:c.timelineStartMillis,gainCentibels:c.gainCentibels,
                 panPercent:c.panPercent,fadeInMillis:c.fadeInMillis,fadeOutMillis:c.fadeOutMillis,muted:c.muted}))}));
-        const range = assembly.selectionBounds;
-        const timelineSelection = shell.externalMcpContext ? shell.externalMcpContext.selection : null;
+        const buses = (document.buses || []).map(bus => ({id:bus.id, name:bus.name,
+            gainCentibels:bus.gainCentibels, panPercent:bus.panPercent, muted:bus.muted, inserts:bus.inserts || [],
+            volumeAutomation:volumeContext(bus.volumeAutomation)}));
+        const range = assembly.editingRange;
+        const timelineSelection = assembly.timelineEditSelection;
+        const project = ["multitrack", document.id, document.revisionId, assembly.authoredJson(document), scope];
+        const targets = [timelineSelection, selectedTracks, assembly.selectedClipIds];
+        const playhead = Math.round(assembly.playheadMillis);
+        let base = fingerprint(JSON.stringify([...project, range, ...targets]));
+        // Earlier projects keyed proposals to the transport. Honor those keys
+        // when the original project, selection and cursor still match.
+        if (expectedBase && expectedBase !== base && !assembly.timeSelection) {
+            const legacy = fingerprint(JSON.stringify([...project, assembly.selectionBounds, ...targets, playhead]));
+            if (expectedBase === legacy)
+                base = legacy;
+        }
         return {
             mode:"multitrack", scope:scope, durationMs:Math.round(assembly.durationMillis),
             selection:range ? {startMs:Math.round(range.start),endMs:Math.round(range.end)} : null,
             selectedTracks:selectedTracks, selectedClips:assembly.selectedClipIds.slice(), transcript:[],
-            state:{tracks:tracks,timelineSelection:timelineSelection,playheadMillis:Math.round(assembly.playheadMillis),master:document.master},
-            base:fingerprint(JSON.stringify(["multitrack",document.id,document.revisionId,assembly.authoredJson(document),scope,range,timelineSelection,selectedTracks,assembly.selectedClipIds,Math.round(assembly.playheadMillis)]))
+            state:{tracks:tracks,buses:buses,timelineSelection:timelineSelection,timeSelection:assembly.selectedTimeRange,
+                playheadMillis:playhead,master:document.master},
+            base:base
         };
     }
     if (!editor.hasAsset) {
@@ -85,6 +103,7 @@ function context(shell, editor, assembly, scope, includeTranscript, fingerprint)
         selectedTracks:[], selectedClips:[], transcript:transcript,
         base:fingerprint(JSON.stringify(["waveform",editor.asset.id,shell.clipId,d.baseAdjustmentRevision,d.snapshot(),scope,selection])),
         state:{
+            editingPinnedClip: !!shell.clipId,
             trimStartMillis:d.trimStartMillis,trimEndMillis:d.trimEndMillis,gainCentibels:d.gainCentibels,
             lowCutHertz:d.lowCutHertz,fadeInMillis:d.fadeInMillis,fadeOutMillis:d.fadeOutMillis,
             sampleRate:editor.asset.sampleRate,channelCount:editor.asset.channelCount,
@@ -213,38 +232,57 @@ function applySource(editor, edits) {
     }
 }
 
-function applyAssembly(assembly, edits) {
-    if (!edits.length) return true;
-    if (!assembly.hasDocument || assembly.revisionConflict) return false;
-    const next = assembly.clone(assembly.document);
+function volumeContext(lane) {
+    if (!lane) return null;
+    return {enabled: lane.enabled, pointCount: lane.points.length, points: lane.points.slice(0, 40)};
+}
+
+function projectAssembly(assembly, edits) {
+    if (!assembly.hasDocument || assembly.revisionConflict) return null;
+    const next = assembly.copyAssembly(assembly.document);
     for (const op of edits) {
         if (op.track_id) {
             const track = next.tracks.find(t=>t.id===op.track_id);
-            if (!track) return false;
+            if (!track) return null;
             if (op.operation === "track_gain") track.gainCentibels=op.value;
             else if (op.operation === "track_pan") track.panPercent=op.value;
             else if (op.operation === "track_mute") track.muted=op.enabled;
-            else return false;
+            else if (op.operation === "track_volume_point") {
+                if (!Number.isInteger(op.start_ms) || !Number.isInteger(op.value)
+                    || op.start_ms < 0 || op.start_ms > assembly.durationMillis
+                    || op.value < -9600 || op.value > 1200) return null;
+                const current = track.volumeAutomation ? track.volumeAutomation.points : [];
+                const points = Automation.setVolumePoint(current, op.start_ms, op.value, assembly.volumeAutomationPointLimit);
+                if (!points) return null;
+                track.volumeAutomation = {enabled: true, points: points};
+            } else return null;
         } else if (op.clip_id) {
             let clip = null;
             for (const track of next.tracks) {
                 clip=track.clips.find(c=>c.id===op.clip_id);
                 if (clip) break;
             }
-            if (!clip) return false;
+            if (!clip) return null;
             if (op.operation === "clip_gain") clip.gainCentibels=op.value;
             else if (op.operation === "clip_pan") clip.panPercent=op.value;
             else if (op.operation === "clip_mute") clip.muted=op.enabled;
             else if (op.operation === "clip_fades") {
-                if (op.fade_in_ms + op.fade_out_ms > clip.sourceEndMillis - clip.sourceStartMillis) return false;
+                if (op.fade_in_ms + op.fade_out_ms > clip.sourceEndMillis - clip.sourceStartMillis) return null;
                 clip.fadeInMillis=op.fade_in_ms;
                 clip.fadeOutMillis=op.fade_out_ms;
             } else if (op.operation === "move_clip") {
-                if (op.start_ms < 0 || op.start_ms + clip.sourceEndMillis - clip.sourceStartMillis > 14400000) return false;
+                if (op.start_ms < 0 || op.start_ms + clip.sourceEndMillis - clip.sourceStartMillis > 14400000) return null;
                 clip.timelineStartMillis=op.start_ms;
-            } else return false;
-        } else return false;
+            } else return null;
+        } else return null;
     }
+    return next;
+}
+
+function applyAssembly(assembly, edits) {
+    if (!edits.length) return true;
+    const next = projectAssembly(assembly, edits);
+    if (!next) return false;
     // All approved operations publish as one native undo entry.
     assembly.mutate(value=>value.tracks=next.tracks);
     return true;

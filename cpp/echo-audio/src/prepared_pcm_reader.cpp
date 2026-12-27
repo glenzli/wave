@@ -1,12 +1,16 @@
 #include "prepared_pcm_reader.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cstring>
+#include <filesystem>
 #include <stdexcept>
 #include <utility>
 
 namespace echo::audio {
 namespace {
+constexpr unsigned kHeaderBytes = 44;
+
 std::uint32_t little(const unsigned char* value, unsigned size) {
     std::uint32_t result = 0;
     for (unsigned i = 0; i < size; ++i)
@@ -15,9 +19,74 @@ std::uint32_t little(const unsigned char* value, unsigned size) {
 }
 } // namespace
 
-std::unique_ptr<PreparedPcmReader> PreparedPcmReader::open(const std::string& path) {
-    std::ifstream input(path, std::ios::binary);
-    std::array<unsigned char, 44> header{};
+PreparedPcmSource::PreparedPcmSource(std::string staging_path) :
+    staging_path_(std::move(staging_path)) {}
+
+PreparedPcmSource::~PreparedPcmSource() {
+    std::error_code ignored;
+    std::filesystem::remove(staging_path_, ignored);
+}
+
+void PreparedPcmSource::publish_bytes(std::uint64_t size) {
+    {
+        std::lock_guard lock(mutex_);
+        if (size <= available_bytes_)
+            return;
+        available_bytes_ = size;
+    }
+    changed_.notify_all();
+}
+
+void PreparedPcmSource::finish(std::string cached_path) {
+    {
+        std::lock_guard lock(mutex_);
+        cached_path_ = std::move(cached_path);
+        finished_ = true;
+    }
+    changed_.notify_all();
+}
+
+void PreparedPcmSource::fail() {
+    {
+        std::lock_guard lock(mutex_);
+        if (finished_)
+            return;
+        failed_ = true;
+        finished_ = true;
+    }
+    changed_.notify_all();
+}
+
+std::string PreparedPcmSource::read_path(const OfflineRenderCallbacks& callbacks) const {
+    wait_for_bytes(kHeaderBytes, callbacks);
+    std::lock_guard lock(mutex_);
+    return cached_path_.empty() ? staging_path_ : cached_path_;
+}
+
+void PreparedPcmSource::wait_for_bytes(
+    std::uint64_t size,
+    const OfflineRenderCallbacks& callbacks
+) const {
+    std::unique_lock lock(mutex_);
+    const auto cancelled = [&] { return callbacks.cancelled && callbacks.cancelled(); };
+    while (available_bytes_ < size && !finished_ && !cancelled())
+        changed_.wait_for(lock, std::chrono::milliseconds(10));
+    if (cancelled())
+        throw OfflineRenderCancelled();
+    if (failed_ || (available_bytes_ < size && cached_path_.empty()))
+        throw std::runtime_error("prepared audio source did not reach the requested frame");
+}
+
+std::unique_ptr<PreparedPcmReader> PreparedPcmReader::open(
+    const std::string& path,
+    std::shared_ptr<const PreparedPcmSource> preparing_source,
+    const OfflineRenderCallbacks& callbacks
+) {
+    const auto resolved_path = preparing_source ? preparing_source->read_path(callbacks) : path;
+    if (preparing_source && resolved_path != preparing_source->staging_path())
+        preparing_source.reset();
+    std::ifstream input(resolved_path, std::ios::binary);
+    std::array<unsigned char, kHeaderBytes> header{};
     if (!input.read(
             reinterpret_cast<char*>(header.data()),
             static_cast<std::streamsize>(header.size())
@@ -37,39 +106,51 @@ std::unique_ptr<PreparedPcmReader> PreparedPcmReader::open(const std::string& pa
     if (little(h + 28, 4) != 48000 * 2 * sample_bytes || little(h + 32, 2) != 2 * sample_bytes
         || bytes % (2 * sample_bytes) || riff_bytes < 36ULL + bytes)
         throw std::runtime_error("invalid prepared PCM header");
-    input.seekg(0, std::ios::end);
-    if (!input || input.tellg() < static_cast<std::streamoff>(44ULL + bytes))
-        throw std::runtime_error("truncated prepared PCM source");
+    if (!preparing_source) {
+        input.seekg(0, std::ios::end);
+        if (!input
+            || input.tellg() < static_cast<std::streamoff>(kHeaderBytes + std::uint64_t{bytes}))
+            throw std::runtime_error("truncated prepared PCM source");
+    }
     // Valid delivery WAVs may carry metadata after PCM. Only our exact cache layout
     // belongs to this fast path; let the general decoder interpret extra RIFF chunks.
     if (riff_bytes != 36ULL + bytes)
         return nullptr;
     return std::unique_ptr<PreparedPcmReader>(
-        new PreparedPcmReader(std::move(input), bytes, sample_bytes)
+        new PreparedPcmReader(std::move(input), bytes, sample_bytes, std::move(preparing_source))
     );
 }
 
 PreparedPcmReader::PreparedPcmReader(
     std::ifstream input,
     std::uint32_t bytes,
-    unsigned sample_bytes
-) : input_(std::move(input)), frames_(bytes / (2 * sample_bytes)), sample_bytes_(sample_bytes) {
+    unsigned sample_bytes,
+    std::shared_ptr<const PreparedPcmSource> preparing_source
+) :
+    preparing_source_(std::move(preparing_source)), input_(std::move(input)),
+    frames_(bytes / (2 * sample_bytes)), sample_bytes_(sample_bytes) {
     seek(0);
 }
 
 void PreparedPcmReader::seek(std::uint64_t frame) {
     cursor_ = std::min(frame, frames_);
     input_.clear();
-    input_.seekg(static_cast<std::streamoff>(44 + cursor_ * 2 * sample_bytes_));
+    input_.seekg(static_cast<std::streamoff>(kHeaderBytes + cursor_ * 2 * sample_bytes_));
     if (!input_)
         throw std::runtime_error("cannot seek prepared PCM source");
 }
 
-std::size_t PreparedPcmReader::read(std::span<float> stereo) {
+std::size_t
+PreparedPcmReader::read(std::span<float> stereo, const OfflineRenderCallbacks& callbacks) {
     const auto frames = static_cast<std::size_t>(
         std::min<std::uint64_t>({frames_ - cursor_, stereo.size() / 2, 4096})
     );
     const auto count = frames * 2 * sample_bytes_;
+    if (preparing_source_ && count > 0)
+        preparing_source_->wait_for_bytes(
+            kHeaderBytes + (cursor_ + frames) * 2 * sample_bytes_,
+            callbacks
+        );
     if (!input_.read(reinterpret_cast<char*>(bytes_.data()), static_cast<std::streamsize>(count)))
         throw std::runtime_error("cannot read prepared PCM source");
     const std::uint32_t sign = 1U << (sample_bytes_ * 8 - 1);

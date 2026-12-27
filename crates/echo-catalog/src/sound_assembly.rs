@@ -6,6 +6,7 @@
 //! adjustment revisions are never rewritten.
 
 use std::{
+    collections::{HashMap, hash_map::Entry},
     path::{Path, PathBuf},
     str::FromStr,
 };
@@ -382,33 +383,41 @@ fn validate_clip_sources(
     transaction: &Transaction<'_>,
     assembly: &SoundAssembly,
 ) -> Result<(), CatalogError> {
+    let mut durations = HashMap::new();
     for clip in assembly
         .tracks()
         .iter()
         .flat_map(echo_domain::AssemblyTrack::clips)
     {
-        let source_duration = if clip.adjustment_revision_id() == 0 {
-            transaction
-                .query_row(
-                    "SELECT duration_millis FROM assets WHERE id = ?1",
-                    [clip.asset_id().to_string()],
-                    |row| row.get::<_, Option<i64>>(0),
-                )
-                .optional()?
-                .flatten()
-                .map(|duration| stored_u64(duration, "asset duration"))
-                .transpose()?
-                .ok_or_else(|| assembly_error("clip asset is missing or has no known duration"))?
-        } else {
-            adjustment_graph_at_revision(
-                transaction,
-                clip.asset_id(),
-                clip.adjustment_revision_id(),
-            )?
-            .ok_or_else(|| assembly_error("clip adjustment revision does not belong to its asset"))?
-            .graph
-            .edit_timeline()
-            .output_duration_millis()
+        let source_key = (clip.asset_id(), clip.adjustment_revision_id());
+        let source_duration = match durations.entry(source_key) {
+            Entry::Occupied(source) => *source.get(),
+            Entry::Vacant(source) => {
+                let duration = if source_key.1 == 0 {
+                    transaction
+                        .query_row(
+                            "SELECT duration_millis FROM assets WHERE id = ?1",
+                            [source_key.0.to_string()],
+                            |row| row.get::<_, Option<i64>>(0),
+                        )
+                        .optional()?
+                        .flatten()
+                        .map(|duration| stored_u64(duration, "asset duration"))
+                        .transpose()?
+                        .ok_or_else(|| {
+                            assembly_error("clip asset is missing or has no known duration")
+                        })?
+                } else {
+                    adjustment_graph_at_revision(transaction, source_key.0, source_key.1)?
+                        .ok_or_else(|| {
+                            assembly_error("clip adjustment revision does not belong to its asset")
+                        })?
+                        .graph
+                        .edit_timeline()
+                        .output_duration_millis()
+                };
+                *source.insert(duration)
+            }
         };
         if clip.source_end_millis() > source_duration {
             return Err(assembly_error(

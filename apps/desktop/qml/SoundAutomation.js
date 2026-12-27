@@ -1,14 +1,22 @@
 .pragma library
 
 // Source-time dB automation shared by the editor and deterministic ducking.
-function gainAt(points, time) {
+function gainAt(points, time, timeKey = "sourceMillis") {
     if (!points.length) return 0;
     let low = 0, high = points.length;
-    while (low < high) { const mid = (low + high) >>> 1; if (points[mid].sourceMillis <= time) low = mid + 1; else high = mid; }
+    while (low < high) { const mid = (low + high) >>> 1; if (points[mid][timeKey] <= time) low = mid + 1; else high = mid; }
     if (!low) return points[0].gainCentibels;
     if (low === points.length) return points[low - 1].gainCentibels;
     const a = points[low - 1], b = points[low];
-    return a.gainCentibels + (b.gainCentibels - a.gainCentibels) * (time - a.sourceMillis) / (b.sourceMillis - a.sourceMillis);
+    return a.gainCentibels + (b.gainCentibels - a.gainCentibels) * (time - a[timeKey]) / (b[timeKey] - a[timeKey]);
+}
+
+function setVolumePoint(points, time, gain, limit, oldTime = time) {
+    const next = points.filter(point => point.timelineMillis !== oldTime && point.timelineMillis !== time);
+    if (next.length >= limit) return null;
+    next.push({timelineMillis: time, gainCentibels: gain});
+    next.sort((left, right) => left.timelineMillis - right.timelineMillis);
+    return next;
 }
 function setPoint(points, time, gain) {
     const result = points.filter(point => point.sourceMillis !== Math.round(time));

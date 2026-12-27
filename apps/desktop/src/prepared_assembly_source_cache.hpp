@@ -2,6 +2,7 @@
 #pragma once
 #include "echo/audio/adjustment.hpp"
 #include "echo/audio/offline_render.hpp"
+#include "echo/audio/prepared_pcm_source.hpp"
 #include <QSet>
 #include <QString>
 #include <QVariantMap>
@@ -13,12 +14,16 @@ class PreparedAssemblySourceCache {
         QString path;
         bool reused = false;
     };
+    // Cache hits and committed entries are complete. An optional private source
+    // lets a single preview read the same PCM while its writer is still active.
     Result prepare(
         const QString& source,
         QVariantMap identity,
         const echo::audio::PlaybackAdjustment& adjustment,
-        const echo::audio::OfflineRenderCallbacks& callbacks
-    );
+        const echo::audio::OfflineRenderCallbacks& callbacks,
+        quint64 maximumFrames = 0,
+        echo::audio::PreparedPcmSource* preparingSource = nullptr
+    ) const;
     // Pinned sources may still be read by a streaming preview, including later clips.
     void trim(
         quint64 maximumBytes = 4ULL * 1024ULL * 1024ULL * 1024ULL,

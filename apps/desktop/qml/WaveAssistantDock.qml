@@ -4,6 +4,8 @@ import QtQuick.Controls
 import QtQuick.Effects
 import QtQuick.Layouts
 import EchoDesktop
+import "Timecode.js" as Timecode
+import "SoundAssemblyEditing.js" as AssemblyEditing
 
 Rectangle {
     id: dock
@@ -11,10 +13,29 @@ Rectangle {
     required property var shell
     required property var editor
     required property var assembly
-    property bool wholeProject: shell.multitrack ? assembly.selectionCount === 0 : !editor.timeline.hasTimeSelection
+    property bool wholeProject: shell.multitrack ? !assembly.editingRange : !editor.timeline.hasTimeSelection
     property bool includeTranscript: false
     property string notice: ""
     property string sendingText: ""
+    readonly property var editSurface: shell.multitrack ? assembly : editor
+    readonly property bool choosingRangeTarget: shell.multitrack && !wholeProject && !!assembly.selectedTimeRange
+    readonly property var rangeTargets: {
+        if (!choosingRangeTarget)
+            return [];
+        const range = assembly.selectedTimeRange;
+        const targets = [];
+        for (let trackIndex = 0; trackIndex < assembly.tracks.length; ++trackIndex) {
+            const track = assembly.tracks[trackIndex];
+            for (const clip of track.clips) {
+                if (clip.timelineStartMillis > range.start || AssemblyEditing.end(clip) < range.end)
+                    continue;
+                const asset = assembly.sourceAsset(clip);
+                targets.push({trackIndex: trackIndex, clipId: clip.id,
+                    label: asset ? track.name + " / " + SoundSemantics.sourceTitle(asset) : track.name});
+            }
+        }
+        return targets;
+    }
     signal closeRequested
     color: Theme.panelRaised
     implicitWidth: Theme.editorInspectorWidth
@@ -104,6 +125,8 @@ Rectangle {
             return qsTr("Limiter %1").arg(db(op.value));
         case "track_gain":
             return qsTr("Track gain %1").arg(db(op.value));
+        case "track_volume_point":
+            return qsTr("Volume point · %1 · %2").arg(Timecode.format(op.start_ms)).arg(db(op.value));
         case "track_pan":
             return qsTr("Track pan %1%").arg(op.value);
         case "track_mute":
@@ -292,6 +315,15 @@ Rectangle {
                             font.weight: Font.DemiBold
                             color: Theme.textPrimary
                         }
+                        Text {
+                            readonly property var plan: entry.modelData.proposal ? entry.modelData.proposal.timeline_plan : null
+                            Layout.fillWidth: true
+                            visible: !!plan
+                            text: plan ? qsTr("Edit range %1").arg(Timecode.format(plan.start_ms) + " – " + Timecode.format(plan.end_ms)) : ""
+                            font.pixelSize: Theme.fontMeta
+                            color: Theme.textMuted
+                            wrapMode: Text.Wrap
+                        }
                         Repeater {
                             model: entry.modelData.proposal ? (entry.modelData.proposal.timeline_plan ? entry.modelData.proposal.timeline_plan.operations : entry.modelData.proposal.edits) : []
                             delegate: Text {
@@ -335,7 +367,9 @@ Rectangle {
                             }
                             EchoButton {
                                 objectName: "applyAssistantTurn"
-                                text: entry.modelData.proposal && entry.modelData.proposal.timeline_plan ? qsTr("Prepare audition") : qsTr("Apply")
+                                text: shell.assistantUsesTimelineReview(entry.modelData.proposal)
+                                    || shell.assistantUsesVolumeReview(entry.modelData.proposal) ? qsTr("Prepare audition")
+                                    : entry.modelData.proposal && entry.modelData.proposal.action ? qsTr("Start workflow") : qsTr("Apply")
                                 compact: true
                                 enabled: !shell.processing && !waveAssistant.busy
                                 onClicked: {
@@ -345,7 +379,8 @@ Rectangle {
                         }
                         Text {
                             visible: !!entry.modelData.resolution
-                            text: entry.modelData.resolution === "applied" ? qsTr("Applied") : qsTr("Dismissed")
+                            text: entry.modelData.resolution === "applied" ? qsTr("Applied")
+                                : entry.modelData.resolution === "started" ? qsTr("Workflow started") : qsTr("Dismissed")
                             color: Theme.textMuted
                             font.pixelSize: Theme.fontMeta
                         }
@@ -383,6 +418,50 @@ Rectangle {
             Layout.rightMargin: Theme.spaceMd
             Layout.bottomMargin: Theme.spaceMd
             spacing: Theme.spaceXs
+            RowLayout {
+                Layout.fillWidth: true
+                visible: shell.hasProject
+                spacing: Theme.spaceXs
+                Text {
+                    Layout.fillWidth: true
+                    text: shell.projectDirty ? qsTr("Unsaved changes") : qsTr("Saved")
+                    color: shell.projectDirty ? Theme.warningText : Theme.textMuted
+                    font.pixelSize: Theme.fontMeta
+                    elide: Text.ElideRight
+                }
+                EchoIconButton {
+                    objectName: "undoAssistantProject"
+                    source: "qrc:/EchoDesktop/icons/undo.svg"
+                    toolTipText: qsTr("Undo")
+                    focusPolicy: Qt.TabFocus
+                    enabled: dock.editSurface.canUndo && !shell.processing
+                    onClicked: dock.editSurface.undo()
+                }
+                EchoIconButton {
+                    objectName: "redoAssistantProject"
+                    source: "qrc:/EchoDesktop/icons/redo.svg"
+                    toolTipText: qsTr("Redo")
+                    focusPolicy: Qt.TabFocus
+                    enabled: dock.editSurface.canRedo && !shell.processing
+                    onClicked: dock.editSurface.redo()
+                }
+                EchoIconButton {
+                    objectName: "saveAssistantProject"
+                    source: "qrc:/EchoDesktop/icons/save.svg"
+                    toolTipText: qsTr("Save project")
+                    focusPolicy: Qt.TabFocus
+                    enabled: !shell.processing
+                    onClicked: shell.saveProject(false)
+                }
+                EchoIconButton {
+                    objectName: "openAssistantProject"
+                    source: "qrc:/EchoDesktop/icons/folder.svg"
+                    toolTipText: qsTr("Open project…")
+                    focusPolicy: Qt.TabFocus
+                    enabled: !shell.processing
+                    onClicked: shell.openExistingProject()
+                }
+            }
             Text {
                 Layout.fillWidth: true
                 visible: !!dock.notice || !!waveAssistant.error
@@ -432,13 +511,48 @@ Rectangle {
                             Layout.fillWidth: true
                             visible: dock.editor.hasAsset || shell.multitrack
                             text: shell.multitrack
-                                ? qsTr("%1 tracks · %2 selected clips").arg(assembly.tracks.length).arg(assembly.selectionCount)
+                                ? (assembly.selectedTimeRange
+                                    ? Timecode.format(assembly.selectedTimeRange.start) + " – " + Timecode.format(assembly.selectedTimeRange.end)
+                                    : qsTr("%1 tracks · %2 selected clips").arg(assembly.tracks.length).arg(assembly.selectionCount))
                                 : (editor.hasAsset ? SoundSemantics.sourceTitle(editor.asset) : "")
                                     + (editor.timeline.hasTimeSelection ? " · " + (editor.timeline.selectionStartMillis / 1000).toFixed(2) + "–" + (editor.timeline.selectionEndMillis / 1000).toFixed(2) + " s" : "")
                             elide: Text.ElideMiddle
                             color: Theme.textMuted
                             font.pixelSize: Theme.fontMeta
                             textFormat: Text.PlainText
+                        }
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        visible: dock.choosingRangeTarget
+                        spacing: Theme.spaceXs
+                        Text {
+                            text: qsTr("Edit target")
+                            color: Theme.textMuted
+                            font.pixelSize: Theme.fontMeta
+                        }
+                        EchoComboBox {
+                            objectName: "assistantRangeTarget"
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            model: dock.rangeTargets
+                            textRole: "label"
+                            selectionIndex: assembly.timelineEditSelection
+                                ? dock.rangeTargets.findIndex(target => target.clipId === assembly.timelineEditSelection.clip_id) : -1
+                            enabled: dock.rangeTargets.length > 0 && !shell.processing
+                            displayText: {
+                                const target = dock.rangeTargets[selectionIndex];
+                                return target ? target.label : dock.rangeTargets.length
+                                    ? qsTr("Choose a clip") : qsTr("No clip covers this range");
+                            }
+                            Accessible.name: qsTr("Edit target")
+                            Accessible.description: displayText
+                            onActivated: index => {
+                                const target = dock.rangeTargets[index];
+                                if (target)
+                                    assembly.selectClip(target.trackIndex, target.clipId, 0, false);
+                            }
                         }
                     }
 

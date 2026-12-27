@@ -27,6 +27,9 @@ fn edited_output_receipt_retains_disclosure_and_is_read_only() {
                 "capability_contract":"infer.audio.editing@20261224.1","constraints":{"placement":"local_only","offline_required":true,"fallback":"none","max_cost_usd":0.0}}}});
         let mut invalid=receipt.clone();invalid["geometry"]["frames"]=json!(123);
         assert!(record_audio_edit_receipt(tx,output.id,&invalid).is_err());
+        invalid = receipt.clone();
+        invalid["edge_transition"] = json!({"frames_per_edge": 720, "model_output_sha256": "b".repeat(64)});
+        assert!(record_audio_edit_receipt(tx, output.id, &invalid).is_err());
         record_audio_edit_receipt(tx,output.id,&receipt)?;
         let summary=crate::asset_source_disclosure(tx,output.id)?;
         assert!(summary.has_ai_processed_source() && summary.has_generated_source());

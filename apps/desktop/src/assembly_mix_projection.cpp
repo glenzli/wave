@@ -2,6 +2,8 @@
 
 #include <QHash>
 
+#include <cmath>
+
 using namespace echo::audio;
 
 namespace {
@@ -60,6 +62,33 @@ bool project_inserts(const QVariantMap& strip, std::vector<AssemblyInsert>& resu
 
 } // namespace
 
+bool projectAssemblyVolumeAutomation(const QVariantMap& value, AssemblyVolumeAutomation& result) {
+    const auto points = value.value(QStringLiteral("points")).toList();
+    if (static_cast<std::size_t>(points.size()) > kMaximumVolumeAutomationPoints)
+        return false;
+    result.enabled = value.value(QStringLiteral("enabled")).toBool();
+    result.points.reserve(static_cast<std::size_t>(points.size()));
+    for (const auto& item : points) {
+        const auto point = item.toMap();
+        bool time_ok = false;
+        bool gain_ok = false;
+        const double time = point.value(QStringLiteral("timelineMillis")).toDouble(&time_ok);
+        const double gain = point.value(QStringLiteral("gainCentibels")).toDouble(&gain_ok);
+        if (!time_ok || !gain_ok || !(time >= 0 && time <= kMaximumAssemblyDurationMillis)
+            || !(
+                gain >= kMinimumVolumeAutomationCentibels
+                && gain <= kMaximumVolumeAutomationCentibels
+            )
+            || std::trunc(time) != time || std::trunc(gain) != gain
+            || (!result.points.empty() && time <= result.points.back().timeline_millis))
+            return false;
+        result.points.push_back(
+            {static_cast<std::uint64_t>(time), static_cast<std::int16_t>(gain)}
+        );
+    }
+    return true;
+}
+
 bool projectAssemblyRouting(const QVariantMap& revision, AssemblyMixPlan& plan) {
     const auto buses = revision.value(QStringLiteral("buses")).toList();
     const auto tracks = revision.value(QStringLiteral("tracks")).toList();
@@ -77,14 +106,22 @@ bool projectAssemblyRouting(const QVariantMap& revision, AssemblyMixPlan& plan) 
         bus.gain_centibels = number<std::int16_t>(value, "gainCentibels");
         bus.pan_percent = number<std::int16_t>(value, "panPercent");
         bus.muted = value.value(QStringLiteral("muted")).toBool();
-        if (!project_inserts(value, bus.inserts))
+        if (!project_inserts(value, bus.inserts)
+            || !projectAssemblyVolumeAutomation(
+                value.value(QStringLiteral("volumeAutomation")).toMap(),
+                bus.volume_automation
+            ))
             return false;
         plan.buses.push_back(std::move(bus));
     }
     for (qsizetype i = 0; i < tracks.size(); ++i) {
         const auto value = tracks[i].toMap();
         auto& track = plan.tracks[static_cast<std::size_t>(i)];
-        if (!project_inserts(value, track.inserts))
+        if (!project_inserts(value, track.inserts)
+            || !projectAssemblyVolumeAutomation(
+                value.value(QStringLiteral("volumeAutomation")).toMap(),
+                track.volume_automation
+            ))
             return false;
         const auto output = value.value(QStringLiteral("outputBusId")).toString();
         if (!output.isEmpty()) {

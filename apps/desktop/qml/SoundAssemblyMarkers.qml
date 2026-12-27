@@ -43,7 +43,7 @@ Rectangle {
                 text: qsTr("From selection")
                 compact: true
                 ghost: true
-                enabled: panel.workspace.markers.length < 256 && panel.workspace.selectionBounds !== null
+                enabled: panel.workspace.markers.length < 256 && !!panel.workspace.editingRange
                 onClicked: panel.workspace.addMarker(true)
                 ToolTip.visible: hovered
                 ToolTip.text: qsTr("Name selection range (Shift+M)")

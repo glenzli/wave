@@ -76,8 +76,14 @@ Item {
             }
             facts.originalSourceCount = shell.assets.length;
             const start = timeline ? 1000 : 500;
-            require(repairDialog.present(kind, start, start + duration), "native audio repair dialog unavailable");
+            if (timeline) {
+                assembly.selectTimeRange(start, start + duration);
+                require(shell.openAudioRepair(kind), "could not open repair for the timeline selection");
+            } else {
+                require(repairDialog.present(kind, start, start + duration), "native audio repair dialog unavailable");
+            }
             require(repairDialog.validRange, "selection not valid");
+            require(repairDialog.start === start && repairDialog.end === start + duration, "repair opened with a different range");
             repairDialog.generate();
             stage = 2;
             break;
@@ -93,13 +99,21 @@ Item {
             require(shell.assets.length === facts.originalSourceCount, "candidate entered the project before review");
             facts.execution = result;
             auditionIndex = 0;
-            repairDialog.audition(result.artifacts[0].path);
+            repairDialog.audition(result.input_path);
             stage = 3;
             break;
         case 3:
             {
                 require(!materialPlayer.errorText, materialPlayer.errorText);
+                if (!repairDialog.heard.original)
+                    return;
                 const candidates = repairDialog.artifacts;
+                if (!repairDialog.heard[candidates[auditionIndex].role] && repairDialog.activePath !== candidates[auditionIndex].path) {
+                    repairDialog.audition(candidates[auditionIndex].path);
+                    require(repairDialog.auditionStartMillis > 0, "switching takes restarted the selection");
+                    facts.comparisonPositionMillis = repairDialog.auditionStartMillis;
+                    return;
+                }
                 if (!repairDialog.heard[candidates[auditionIndex].role])
                     return;
                 materialPlayer.stop();

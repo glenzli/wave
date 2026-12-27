@@ -1,5 +1,5 @@
 //! Playback controller over Qt 6.11's callback-based QAudioSink API.
-//! The audio thread fills its span from the engine ring (memcpy only); the
+//! The audio thread fills its span from the engine ring; the
 //! position timer (main thread) observes end-of-stream and drives UI state.
 
 #include "playback_controller.hpp"
@@ -7,6 +7,7 @@
 #include "noise_profile_projection.hpp"
 
 #include <QAudioFormat>
+#include <QDateTime>
 #include <QDebug>
 #include <QMediaDevices>
 #include <QSpan>
@@ -42,8 +43,11 @@ PlaybackController::~PlaybackController() {
     (void)callback_sessions_.publish(nullptr);
 }
 
-void PlaybackController::play(const QString& path) {
-    startSession(path, {});
+void PlaybackController::play(const QString& path, qint64 startMillis, qint64 endMillis) {
+    echo::audio::PlaybackAdjustment adjustment;
+    if (endMillis > 0)
+        adjustment.trim_end_millis = static_cast<std::uint64_t>(endMillis);
+    startSession(path, adjustment, startMillis);
 }
 
 void PlaybackController::playNoiseResidue(
@@ -403,22 +407,31 @@ bool PlaybackController::updateLimiter(bool enabled, int ceilingCentibels, int r
 
 void PlaybackController::startSession(
     const QString& path,
-    const echo::audio::PlaybackAdjustment& adjustment
+    const echo::audio::PlaybackAdjustment& adjustment,
+    qint64 startMillis
 ) {
     std::shared_ptr<echo::audio::PlaybackSession> session;
     try {
         session = std::make_shared<echo::audio::PlaybackSession>(path.toStdString(), adjustment);
     } catch (const std::exception& error) {
         qWarning("cannot open %s: %s", qPrintable(path), error.what());
+        error_text_ = tr("Could not play this audio. Check that its source is available.");
+        stop();
         return;
     }
 
-    startStream(std::move(session));
+    startStream(std::move(session), startMillis);
 }
 
-bool PlaybackController::playAssembly(const echo::audio::AssemblyMixPlan& plan) {
+bool PlaybackController::playAssembly(
+    const echo::audio::AssemblyMixPlan& plan,
+    qint64 startMillis
+) {
     try {
-        return startStream(std::make_shared<echo::audio::AssemblyPlaybackSession>(plan));
+        return startStream(
+            std::make_shared<echo::audio::AssemblyPlaybackSession>(plan),
+            startMillis
+        );
     } catch (const std::exception& error) {
         qWarning("cannot start assembly playback: %s", error.what());
         error_text_ = tr("Could not play the mix. Check that its sources are available.");
@@ -433,9 +446,15 @@ bool PlaybackController::updateAssemblyMix(const echo::audio::AssemblyMixControl
     return assembly && assembly->update_mix(controls);
 }
 
-bool PlaybackController::startStream(std::shared_ptr<echo::audio::PlaybackStream> session) {
+bool PlaybackController::startStream(
+    std::shared_ptr<echo::audio::PlaybackStream> session,
+    qint64 startMillis
+) {
     assembly_track_peaks_.clear();
     error_text_.clear();
+    // Set the destination before the audio callback can borrow the new session.
+    if (startMillis > 0)
+        session->seek(static_cast<std::uint64_t>(startMillis));
     // Stop its producer before publication. The handoff preserves an old
     // session only while an in-flight callback might still read from it.
     if (current_session_ != nullptr) {
@@ -498,7 +517,15 @@ void PlaybackController::fillBuffer(QSpan<float> buffer) {
     // frame budget is samples / channels. Passing the sample count as the
     // frame count overflows the span by `channels` (heap corruption).
     const std::size_t channels = static_cast<std::size_t>(session->channel_count());
+    auto timing = first_device_read_wall_millis_.load(std::memory_order_relaxed);
     const std::size_t frames = session->read(buffer.data(), count / channels);
+    if (timing < 0 && frames != 0) {
+        first_device_read_wall_millis_.compare_exchange_strong(
+            timing,
+            QDateTime::currentMSecsSinceEpoch(),
+            std::memory_order_relaxed
+        );
+    }
     std::fill(buffer.begin() + static_cast<qint64>(frames * channels), buffer.end(), 0.0F);
 }
 
@@ -543,6 +570,18 @@ void PlaybackController::seek(qint64 millis) {
     }
     session->seek(static_cast<std::uint64_t>(millis));
     emit positionChanged();
+}
+
+void PlaybackController::armFirstDeviceReadTiming() {
+    if (current_session_ == nullptr)
+        first_device_read_wall_millis_.store(
+            -QDateTime::currentMSecsSinceEpoch(),
+            std::memory_order_relaxed
+        );
+}
+
+qint64 PlaybackController::firstDeviceReadWallMillis() const {
+    return std::max<qint64>(0, first_device_read_wall_millis_.load(std::memory_order_relaxed));
 }
 
 bool PlaybackController::isPlaying() const {
@@ -602,8 +641,10 @@ void PlaybackController::setVolume(qreal volume) {
 void PlaybackController::pumpPosition() {
     const auto session = current_session_;
     if (session && !session->error().empty()) {
-        qWarning("assembly playback failed: %s", session->error().c_str());
-        error_text_ = tr("Could not play the mix. Check that its sources are available.");
+        qWarning("audio playback failed: %s", session->error().c_str());
+        error_text_ = std::dynamic_pointer_cast<echo::audio::AssemblyPlaybackSession>(session)
+                          ? tr("Could not play the mix. Check that its sources are available.")
+                          : tr("Could not play this audio. Check that its source is available.");
         stop();
         return;
     }
@@ -639,6 +680,8 @@ void PlaybackController::pumpPosition() {
     if (session != nullptr && session->is_ended() && session->buffered_frames() == 0 && !ended_) {
         ended_ = true;
         position_timer_.stop();
+        // An entire short take can play before the first UI timer tick.
+        emit positionChanged();
         emit stateChanged();
         return;
     }

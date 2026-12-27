@@ -1,5 +1,6 @@
 //! Bounded editable context. Providers can propose operations, never write audio.
 use crate::timeline_plan::{self, Plan};
+use echo_domain::{MAX_VOLUME_AUTOMATION_CENTIBELS, MIN_VOLUME_AUTOMATION_CENTIBELS};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -71,6 +72,11 @@ pub enum Edit {
     },
     TrackGain {
         track_id: String,
+        value: i32,
+    },
+    TrackVolumePoint {
+        track_id: String,
+        start_ms: u64,
         value: i32,
     },
     TrackPan {
@@ -183,9 +189,9 @@ pub fn tools() -> Vec<Value> {
         ),
         spec(
             "wave_stage_edit",
-            "Stage one operation. Waveform: gain, low_cut (Hz or 0), fades, trim, hide/mute/restore/segment_gain (original ms), noise_reduction, dehum (50 or 60 Hz), limiter, equalizer_band (index 0–5, filter_kind 0–3, frequency_hz, q_hundredths, value, enabled), compressor (threshold, ratio_tenths, attack_ms, release_ms, makeup), declick (repair_percent), deesser (frequency_hz, threshold, value). All gains, levels and thresholds are integer centibels. Multitrack: track_gain/pan/mute by exact track_id; clip_gain/pan/mute/fades/move_clip by exact clip_id. Supply only arguments for the selected operation. All edits are reviewed. Selection-scoped waveform edits allow hide/mute/restore/segment_gain only.",
+            "Stage one operation. Waveform: gain, low_cut (Hz or 0), fades, trim, hide/mute/restore/segment_gain (original ms), noise_reduction, dehum (50 or 60 Hz), limiter, equalizer_band (index 0–5, filter_kind 0–3, frequency_hz, q_hundredths, value, enabled), compressor (threshold, ratio_tenths, attack_ms, release_ms, makeup), declick (repair_percent), deesser (frequency_hz, threshold, value). All gains, levels and thresholds are integer centibels. Multitrack: track_gain/pan/mute by exact track_id; clip_gain/pan/mute/fades/move_clip by exact clip_id. In Project scope, track_volume_point uses track_id, start_ms (project time), and value (fader offset, -9600 to 1200). It enables the lane and sets a keyframe. Points interpolate in dB and hold their end values, so use boundary points to keep a duck local. Stage volume points separately from other edits. In Selection scope with a multitrack time range, use wave_stage_timeline_edit for interval edits. Supply only arguments for the selected operation. All edits are reviewed. Selection-scoped waveform edits allow hide/mute/restore/segment_gain only.",
             json!({
-                "operation":{"type":"string","enum":["gain","low_cut","fades","trim","hide","mute","restore","segment_gain","equalizer_band","compressor","declick","deesser","noise_reduction","dehum","limiter","track_gain","track_pan","track_mute","clip_gain","clip_pan","clip_mute","clip_fades","move_clip"]},
+                "operation":{"type":"string","enum":["gain","low_cut","fades","trim","hide","mute","restore","segment_gain","equalizer_band","compressor","declick","deesser","noise_reduction","dehum","limiter","track_gain","track_volume_point","track_pan","track_mute","clip_gain","clip_pan","clip_mute","clip_fades","move_clip"]},
                 "value":{"type":"integer"},"start_ms":{"type":"integer","minimum":0},"end_ms":{"type":"integer","minimum":0},"fade_in_ms":{"type":"integer","minimum":0},"fade_out_ms":{"type":"integer","minimum":0},"hz":{"type":"integer"},"track_id":{"type":"string"},"clip_id":{"type":"string"},"enabled":{"type":"boolean"},"index":{"type":"integer"},"filter_kind":{"type":"integer"},"frequency_hz":{"type":"integer"},"q_hundredths":{"type":"integer"},"threshold":{"type":"integer"},"ratio_tenths":{"type":"integer"},"attack_ms":{"type":"integer"},"release_ms":{"type":"integer"},"makeup":{"type":"integer"},"repair_percent":{"type":"integer"}
             }),
             &["operation"],
@@ -297,6 +303,19 @@ impl Draft {
                 if self.edits.len() >= 24 || self.action.is_some() || self.timeline_plan.is_some() {
                     return Err(invalid());
                 }
+                let volume_point = matches!(edit, Edit::TrackVolumePoint { .. });
+                if self.edits.iter().any(|other| {
+                    matches!(other, Edit::TrackVolumePoint { .. }) != volume_point
+                        || matches!(
+                            (&edit, other),
+                            (
+                                Edit::TrackVolumePoint { track_id, start_ms, .. },
+                                Edit::TrackVolumePoint { track_id: other_track, start_ms: other_time, .. }
+                            ) if track_id == other_track && start_ms == other_time
+                        )
+                }) {
+                    return Err(invalid());
+                }
                 self.edits.push(edit);
                 Ok(json!({"staged":true,"edits":self.edits}))
             }
@@ -305,18 +324,13 @@ impl Draft {
                     || self.action.is_some()
                     || !self.edits.is_empty()
                     || self.context.mode != "multitrack"
-                    || self.context.selected_clips.len() != 1
                 {
                     return Err(invalid());
                 }
                 let plan: Plan = serde_json::from_value(args).map_err(|_| invalid())?;
                 let compiled = plan.compile().map_err(str::to_owned)?;
-                let selected = &self.context.state["timelineSelection"];
-                if selected["clip_id"].as_str()
-                    != self.context.selected_clips.first().map(String::as_str)
-                    || plan.start_ms < integer(selected, "start_ms")?
-                    || plan.end_ms > integer(selected, "end_ms")?
-                {
+                let selected = self.selected_timeline_range()?;
+                if plan.start_ms < selected.start_ms || plan.end_ms > selected.end_ms {
                     return Err(invalid());
                 }
                 if let Some(id) = compiled.placement.and_then(|place| place.track_id) {
@@ -505,10 +519,26 @@ impl Draft {
                 _ => Err(invalid()),
             }
         } else {
+            if self.context.scope == "selection" && self.context.state["timeSelection"].is_object()
+            {
+                return Err(invalid());
+            }
             match edit {
                 TrackGain { track_id, value } => {
                     self.track(track_id)?;
                     between(*value, -2400, 1200)
+                }
+                TrackVolumePoint {
+                    track_id,
+                    start_ms,
+                    value,
+                } if self.context.scope == "project" && *start_ms <= self.context.duration_ms => {
+                    self.track(track_id)?;
+                    between(
+                        *value,
+                        i32::from(MIN_VOLUME_AUTOMATION_CENTIBELS),
+                        i32::from(MAX_VOLUME_AUTOMATION_CENTIBELS),
+                    )
                 }
                 TrackPan { track_id, value } => {
                     self.track(track_id)?;
@@ -559,17 +589,43 @@ impl Draft {
         }
     }
 
+    fn selected_timeline_range(&self) -> Result<Range, String> {
+        let selected = &self.context.state["timelineSelection"];
+        let clip = selected["clip_id"].as_str().ok_or_else(invalid)?;
+        if !self.context.selected_clips.iter().any(|id| id == clip) {
+            return Err(invalid());
+        }
+        let start_ms = integer(selected, "start_ms")?;
+        let end_ms = integer(selected, "end_ms")?;
+        if start_ms >= end_ms || end_ms > self.context.duration_ms {
+            return Err(invalid());
+        }
+        Ok(Range { start_ms, end_ms })
+    }
+
     fn validate_action(&self, action: Action) -> Result<(), String> {
+        let editing_pinned_clip = self.context.state["editingPinnedClip"].as_bool() == Some(true);
         match action {
             Action::GenerateNarration | Action::GenerateSound | Action::GenerateMusic => Ok(()),
-            Action::Export if self.context.mode != "empty" => Ok(()),
+            Action::Export if self.context.mode != "empty" && !editing_pinned_clip => Ok(()),
             Action::AnalyzeOutput if self.context.mode == "waveform" => Ok(()),
-            Action::NeuralDenoise | Action::SpeechRestore | Action::SeparateVocals
-                if self.context.mode == "waveform"
-                    || (self.context.mode == "multitrack"
-                        && self.context.selected_clips.len() == 1) =>
-            {
-                Ok(())
+            Action::NeuralDenoise | Action::SpeechRestore | Action::SeparateVocals => {
+                let range = match self.context.mode.as_str() {
+                    "multitrack" => self.selected_timeline_range()?,
+                    "waveform" if !editing_pinned_clip => match self.context.selection {
+                        Some(range) => range,
+                        None => Range {
+                            start_ms: integer(&self.context.state, "trimStartMillis")?,
+                            end_ms: integer(&self.context.state, "trimEndMillis")?,
+                        },
+                    },
+                    _ => return Err(invalid()),
+                };
+                if (1..=60_000).contains(&range.end_ms.saturating_sub(range.start_ms)) {
+                    Ok(())
+                } else {
+                    Err(invalid())
+                }
             }
             Action::VoxDubbing if self.context.mode == "multitrack" => Ok(()),
             Action::Transcribe if self.context.mode == "waveform" => {

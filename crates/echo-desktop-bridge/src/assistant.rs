@@ -197,7 +197,7 @@ impl WaveAssistant {
 
     fn resolve(&self, id: &str, status: &str) -> Result<String, String> {
         let _busy = self.begin()?;
-        if !matches!(status, "applied" | "dismissed") {
+        if !matches!(status, "applied" | "dismissed" | "started") {
             return Err("invalid_editor_operation".into());
         }
         let mut history = store::read(&self.catalog)?;
@@ -207,7 +207,9 @@ impl WaveAssistant {
             .find(|e| {
                 e.id == id
                     && e.status == "completed"
-                    && e.proposal.is_some()
+                    && e.proposal
+                        .as_ref()
+                        .is_some_and(|proposal| status != "started" || proposal.action.is_some())
                     && e.resolution.is_empty()
             })
             .ok_or("invalid_editor_operation")?;

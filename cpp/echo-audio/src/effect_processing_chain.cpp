@@ -26,6 +26,7 @@
 #include "echo/audio/transform_vfx_processor.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <limits>
 #include <stdexcept>
@@ -36,6 +37,14 @@ namespace {
 
 constexpr std::size_t kMaximumProcessingFrames = 4096;
 
+void sanitize_samples(float* samples, std::size_t count) {
+    if (count == 0)
+        return;
+    std::transform(samples, samples + count, samples, [](float sample) {
+        return std::isfinite(sample) ? sample : 0.0F;
+    });
+}
+
 } // namespace
 
 class EffectProcessingChain::Impl {
@@ -44,7 +53,8 @@ class EffectProcessingChain::Impl {
         const PreparedAdjustment& adjustment,
         std::uint32_t sample_rate,
         std::size_t channel_count,
-        const EffectMaskPlan* mask_plan
+        const EffectMaskPlan* mask_plan,
+        bool fixed_settings
     ) :
         sample_rate_(sample_rate), channel_count_(channel_count), nodes_(adjustment.effect_chain()),
         node_count_(adjustment.effect_chain_count()),
@@ -95,8 +105,8 @@ class EffectProcessingChain::Impl {
         freeze_capture_source_frame_(
             adjustment.creative_vfx().freeze.capture_source_millis * sample_rate / 1000U
         ),
-        restoration_enabled_(adjustment.restoration().enabled), mask_plan_(mask_plan),
-        dry_samples_(kMaximumProcessingFrames * channel_count, 0.0F),
+        restoration_settings_(adjustment.restoration()), fixed_settings_(fixed_settings),
+        mask_plan_(mask_plan), dry_samples_(kMaximumProcessingFrames * channel_count, 0.0F),
         de_click_dry_delay_(de_click_.latency_frames() * channel_count, 0.0F) {
         if (sample_rate_ == 0 || channel_count_ == 0) {
             throw std::invalid_argument("effect chain requires a valid audio layout");
@@ -222,7 +232,7 @@ class EffectProcessingChain::Impl {
         de_plosive_.update(adjustment.de_plosive);
         noise_reducer_.update(adjustment.noise_reduction);
         de_esser_.update(adjustment.de_esser);
-        restoration_enabled_ = adjustment.enabled;
+        restoration_settings_ = adjustment;
     }
 
     void update_de_hum(DeHumAdjustment adjustment) {
@@ -399,10 +409,15 @@ class EffectProcessingChain::Impl {
             }
             switch (node) {
             case EffectNodeKind::Restoration:
-                if (restoration_enabled_) {
-                    de_plosive_.process_interleaved(samples, frame_count, channel_count_);
-                    noise_reducer_.process_interleaved(samples, frame_count, channel_count_);
-                    de_esser_.process_interleaved(samples, frame_count, channel_count_);
+                if (restoration_settings_.enabled) {
+                    if (fixed_settings_ && !restoration_settings_.de_plosive.enabled)
+                        sanitize_samples(samples, frame_count * channel_count_);
+                    else
+                        de_plosive_.process_interleaved(samples, frame_count, channel_count_);
+                    if (!fixed_settings_ || restoration_settings_.noise_reduction.enabled)
+                        noise_reducer_.process_interleaved(samples, frame_count, channel_count_);
+                    de_esser_
+                        .process_interleaved(samples, frame_count, channel_count_, fixed_settings_);
                 }
                 break;
             case EffectNodeKind::DeHum:
@@ -430,6 +445,8 @@ class EffectProcessingChain::Impl {
                 channel_repair_.process_interleaved(samples, frame_count, channel_count_);
                 break;
             case EffectNodeKind::Equalizer:
+                if (equalizer_.is_bypassed())
+                    break;
                 for (std::size_t frame = 0; frame < frame_count; ++frame) {
                     for (std::size_t channel = 0; channel < channel_count_; ++channel) {
                         const std::size_t sample_index = frame * channel_count_ + channel;
@@ -439,10 +456,18 @@ class EffectProcessingChain::Impl {
                 }
                 break;
             case EffectNodeKind::Dynamics:
-                dynamics_.process_interleaved(samples, frame_count, channel_count_);
+                if (!fixed_settings_ || dynamics_.adjustment().enabled)
+                    dynamics_.process_interleaved(samples, frame_count, channel_count_);
                 break;
             case EffectNodeKind::Space:
-                space_.process_interleaved(samples, frame_count, channel_count_);
+                if (fixed_settings_ && space_adjustment_.mode == SpaceMode::Algorithmic
+                    && space_adjustment_.algorithmic.character == ReverbCharacter::Room
+                    && !space_adjustment_.algorithmic.enabled
+                    && !space_adjustment_.algorithmic.ducking.enabled) {
+                    sanitize_samples(samples, frame_count * channel_count_);
+                } else {
+                    space_.process_interleaved(samples, frame_count, channel_count_);
+                }
                 break;
             case EffectNodeKind::SceneVfx:
                 scene_vfx_.process_interleaved(samples, frame_count, channel_count_);
@@ -645,7 +670,8 @@ class EffectProcessingChain::Impl {
     bool freeze_capture_configured_ = false;
     bool freeze_capture_handled_ = false;
     bool freeze_node_active_ = false;
-    bool restoration_enabled_ = true;
+    RestorationAdjustment restoration_settings_;
+    const bool fixed_settings_;
     const EffectMaskPlan* mask_plan_ = nullptr;
     bool has_local_masks_ = false;
     std::vector<float> dry_samples_;
@@ -664,8 +690,12 @@ EffectProcessingChain::EffectProcessingChain(
     const PreparedAdjustment& adjustment,
     std::uint32_t sample_rate,
     std::size_t channel_count,
-    const EffectMaskPlan* mask_plan
-) : impl_(std::make_unique<Impl>(adjustment, sample_rate, channel_count, mask_plan)) {}
+    const EffectMaskPlan* mask_plan,
+    bool fixed_settings
+) :
+    impl_(
+        std::make_unique<Impl>(adjustment, sample_rate, channel_count, mask_plan, fixed_settings)
+    ) {}
 
 EffectProcessingChain::~EffectProcessingChain() = default;
 

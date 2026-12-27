@@ -1,10 +1,23 @@
 use rusqlite::Connection;
 
-use super::{CatalogError, PRE_MIXER_SCHEMA_VERSION, SCHEMA_IDENTITY, SCHEMA_VERSION};
+use super::{
+    CatalogError, PRE_CLIP_CAPACITY_SCHEMA_VERSION, PRE_MIXER_SCHEMA_VERSION, SCHEMA_IDENTITY,
+    SCHEMA_VERSION,
+};
 use crate::open_catalog;
+use crate::schema::CatalogSchemaRevision;
 
 #[test]
 fn upgrading_eight_track_catalog_preserves_revisions_and_exports() {
+    check_upgrade(8, PRE_MIXER_SCHEMA_VERSION);
+}
+
+#[test]
+fn upgrading_256_clip_catalog_preserves_revisions_and_exports() {
+    check_upgrade(32, PRE_CLIP_CAPACITY_SCHEMA_VERSION);
+}
+
+fn check_upgrade(track_limit: u32, version: CatalogSchemaRevision) {
     let root = std::env::temp_dir().join(format!("wave-mixer-migration-{}", uuid::Uuid::now_v7()));
     let path = root.join("catalog.sqlite");
     drop(open_catalog(&path).expect("initialize catalog"));
@@ -12,10 +25,15 @@ fn upgrading_eight_track_catalog_preserves_revisions_and_exports() {
     connection
         .pragma_update(None, "foreign_keys", false)
         .expect("restore the old revision table");
-    let legacy_table = assembly_revision_table!("sound_assembly_revisions_legacy").replace(
-        "track_count BETWEEN 1 AND 32",
-        "track_count BETWEEN 1 AND 8",
-    );
+    let legacy_table = assembly_revision_table!("sound_assembly_revisions_legacy")
+        .replace(
+            "track_count BETWEEN 1 AND 32",
+            &format!("track_count BETWEEN 1 AND {track_limit}"),
+        )
+        .replace(
+            "clip_count BETWEEN 1 AND 1024",
+            "clip_count BETWEEN 1 AND 256",
+        );
     connection
         .execute_batch(&legacy_table)
         .expect("create the eight-track table");
@@ -37,7 +55,7 @@ fn upgrading_eight_track_catalog_preserves_revisions_and_exports() {
     connection
         .execute(
             "UPDATE catalog_meta SET value = ?1 WHERE key = 'schema_version'",
-            [PRE_MIXER_SCHEMA_VERSION.to_string()],
+            [version.to_string()],
         )
         .expect("set predecessor version");
     drop(connection);
@@ -65,15 +83,20 @@ fn upgrading_eight_track_catalog_preserves_revisions_and_exports() {
             assert_eq!(output, "/legacy/mix.wav");
 
             let max_tracks = u32::try_from(echo_domain::MAX_ASSEMBLY_TRACKS).expect("track limit");
+            let max_clips = u32::try_from(echo_domain::MAX_ASSEMBLY_CLIPS).expect("clip limit");
             tx.execute(
                 "INSERT INTO sound_assembly_revisions VALUES
-                 (NULL, 'mix', 2, 'Expanded mix', '{}', 900, ?1, ?1, 3)",
-                [max_tracks],
+                 (NULL, 'mix', 2, 'Expanded mix', '{}', 900, ?1, ?2, 3)",
+                [max_tracks, max_clips],
             )?;
             assert_eq!(tx.last_insert_rowid(), 32);
             assert!(tx.execute(
                 "UPDATE sound_assembly_revisions SET track_count = ?1 WHERE id = 32",
                 [max_tracks + 1],
+            ).is_err());
+            assert!(tx.execute(
+                "UPDATE sound_assembly_revisions SET clip_count = ?1 WHERE id = 32",
+                [max_clips + 1],
             ).is_err());
             let violations: i64 = tx.query_row(
                 "SELECT count(*) FROM pragma_foreign_key_check",

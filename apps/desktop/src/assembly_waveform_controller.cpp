@@ -87,14 +87,20 @@ void AssemblyWaveformController::setSources(const QStringList& assetIds) {
             wanted.insert(id);
     if (wanted == wanted_)
         return;
+    const auto removed_sources = wanted_ - wanted;
     wanted_ = std::move(wanted);
     bool removed = false;
-    for (auto it = waveforms_.begin(); it != waveforms_.end();) {
-        if (!wanted_.contains(it.key())) {
-            it = waveforms_.erase(it);
+    for (const auto& id : removed_sources) {
+        if (source_waveforms_.value(id).isValid()) {
+            source_waveforms_.clear(id);
             removed = true;
-        } else
-            ++it;
+        }
+    }
+    for (const auto& id : wanted_) {
+        // Predeclare the QML binding. An invalid value is still awaiting its
+        // artifact; an empty list is a completed lookup with no waveform.
+        if (!source_waveforms_.contains(id))
+            source_waveforms_.insert(id, QVariant{});
     }
     if (removed)
         emit waveformsChanged();
@@ -102,19 +108,19 @@ void AssemblyWaveformController::setSources(const QStringList& assetIds) {
 }
 
 void AssemblyWaveformController::requestNext() {
-    if (!pending_.isEmpty())
+    if (loading_)
         return;
     for (const auto& id : wanted_) {
-        if (waveforms_.contains(id) || pending_.contains(id))
+        if (source_waveforms_.value(id).isValid())
             continue;
-        pending_.insert(id);
+        loading_ = true;
         auto* watcher = new QFutureWatcher<QVariantList>(this);
         connect(watcher, &QFutureWatcher<QVariantList>::finished, this, [this, watcher, id] {
             const auto levels = watcher->result();
             watcher->deleteLater();
-            pending_.remove(id);
+            loading_ = false;
             if (wanted_.contains(id)) {
-                waveforms_.insert(id, levels);
+                source_waveforms_.insert(id, levels);
                 emit waveformsChanged();
             }
             requestNext();
@@ -129,5 +135,11 @@ void AssemblyWaveformController::requestNext() {
 }
 
 QVariantMap AssemblyWaveformController::waveforms() const {
-    return waveforms_;
+    QVariantMap snapshot;
+    for (const auto& id : wanted_) {
+        const auto levels = source_waveforms_.value(id);
+        if (levels.isValid())
+            snapshot.insert(id, levels);
+    }
+    return snapshot;
 }

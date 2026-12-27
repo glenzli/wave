@@ -1,4 +1,66 @@
 use super::*;
+
+#[test]
+fn volume_points_are_project_scoped_and_reviewed_as_a_single_kind_of_edit() {
+    let context: Context = serde_json::from_value(json!({
+        "mode": "multitrack", "base": "current", "scope": "project", "durationMs": 9000,
+        "selection": null, "state": {"tracks": [{"id": "room"}]}
+    }))
+    .unwrap();
+    let mut draft = Draft::new(context.clone()).unwrap();
+    let point = |track: &str, time, value| {
+        json!({
+            "operation": "track_volume_point", "track_id": track, "start_ms": time, "value": value
+        })
+    };
+    assert!(
+        draft
+            .execute("wave_stage_edit", point("missing", 5000, 0))
+            .is_err()
+    );
+    assert!(
+        draft
+            .execute("wave_stage_edit", point("room", 9001, 0))
+            .is_err()
+    );
+    assert!(
+        draft
+            .execute("wave_stage_edit", point("room", 5000, -9601))
+            .is_err()
+    );
+    draft
+        .execute("wave_stage_edit", point("room", 5000, -600))
+        .unwrap();
+    assert!(
+        draft
+            .execute("wave_stage_edit", point("room", 5000, -300))
+            .is_err()
+    );
+    assert!(
+        draft
+            .execute(
+                "wave_stage_edit",
+                json!({"operation":"track_gain", "track_id":"room", "value":0})
+            )
+            .is_err()
+    );
+    draft
+        .execute("wave_stage_edit", point("room", 8500, 0))
+        .unwrap();
+    assert_eq!(draft.proposal().unwrap().edits.len(), 2);
+
+    let mut selection = Context {
+        scope: "selection".into(),
+        ..context
+    };
+    selection.selected_tracks.push("room".into());
+    let mut selection = Draft::new(selection).unwrap();
+    assert!(
+        selection
+            .execute("wave_stage_edit", point("room", 5000, 0))
+            .is_err()
+    );
+}
 #[test]
 fn scoped_proposals_only_admit_selected_ranges_and_preserve_base() {
     let context:Context=serde_json::from_value(json!({"mode":"waveform","base":"frozen","scope":"selection","durationMs":4000,"selection":{"startMs":1000,"endMs":2000},"state":{"trimStartMillis":0,"trimEndMillis":4000}})).unwrap();
@@ -76,7 +138,7 @@ fn track_scope_and_duration_budgets_are_enforced() {
 fn the_native_chat_stages_the_same_composable_operations_as_mcp() {
     let draft_context = serde_json::from_value(json!({
         "mode":"multitrack","scope":"selection","base":"pinned","durationMs":5000,
-        "selectedClips":["clip"],"selection":{"startMs":1000,"endMs":4000},
+        "selectedClips":["clip","adjacent"],"selection":{"startMs":1000,"endMs":4000},
         "state":{"timelineSelection":{"clip_id":"clip","start_ms":1250,"end_ms":3500},"tracks":[]}
     }))
     .unwrap();
@@ -94,4 +156,56 @@ fn the_native_chat_stages_the_same_composable_operations_as_mcp() {
             .execute("wave_prepare_action", json!({"action":"export"}))
             .is_err()
     );
+}
+
+#[test]
+fn explicit_time_selection_cannot_become_a_whole_clip_edit() {
+    let context = serde_json::from_value(json!({
+        "mode":"multitrack","scope":"selection","base":"pinned","durationMs":5000,
+        "selectedClips":["clip"],"selection":{"startMs":1500,"endMs":2500},
+        "state":{
+            "timeSelection":{"start":1500,"end":2500},
+            "timelineSelection":{"clip_id":"clip","start_ms":1500,"end_ms":2500},
+            "tracks":[{"id":"track","clips":[{"id":"clip","sourceStartMillis":0,"sourceEndMillis":5000}]}]
+        }
+    })).unwrap();
+    let mut draft = Draft::new(context).unwrap();
+    assert!(
+        draft
+            .execute(
+                "wave_stage_edit",
+                json!({"operation":"clip_gain","clip_id":"clip","value":300})
+            )
+            .is_err()
+    );
+    draft.execute(
+        timeline_plan::TOOL,
+        json!({"start_ms":1500,"end_ms":2500,"operations":[{"operation":"gain","delta_centibels":300}]}),
+    ).unwrap();
+}
+
+#[test]
+fn local_repair_requires_one_bounded_clip_range() {
+    let context = json!({
+        "mode":"multitrack","scope":"selection","base":"pinned","durationMs":70000,
+        "selectedClips":["clip","adjacent"],"selection":{"startMs":1000,"endMs":61000},
+        "state":{"timelineSelection":{"clip_id":"clip","start_ms":1000,"end_ms":61000}}
+    });
+    let action = json!({"action":"speech_restore"});
+    let try_stage = |value| {
+        let context = serde_json::from_value(value).unwrap();
+        Draft::new(context)
+            .unwrap()
+            .execute("wave_prepare_action", action.clone())
+    };
+    assert!(try_stage(context.clone()).is_ok());
+    let mut too_long = context.clone();
+    too_long["state"]["timelineSelection"]["end_ms"] = json!(61001);
+    assert!(try_stage(too_long).is_err());
+    let mut unselected_clip = context.clone();
+    unselected_clip["state"]["timelineSelection"]["clip_id"] = json!("unselected");
+    assert!(try_stage(unselected_clip).is_err());
+    let mut outside_clip = context;
+    outside_clip["state"]["timelineSelection"] = Value::Null;
+    assert!(try_stage(outside_clip).is_err());
 }

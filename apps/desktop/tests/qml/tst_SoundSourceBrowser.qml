@@ -17,6 +17,11 @@ TestCase {
     }
     QtObject { id: player; property bool playing: false; function togglePause() { playing=false; } }
     QtObject {
+        id: candidatePlayer
+        property real position: 0
+        signal stateChanged()
+    }
+    QtObject {
         id: materialPlayer
         property bool active: false; property bool playing: false
         function stop() { active=false; playing=false; }

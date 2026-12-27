@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Run real Wave native AI workflows on non-user synthetic fixtures.
 
-The selected Codex/Gemini CLI must already be signed in. Infer Runtime
-must authorize Wave for the chosen actual local operation. Never substitutes
-a fake provider; no microphone access is requested by this script.
+Model cases require the selected CLI or an authorized Infer Runtime.
+The timeline-review and clipboard cases exercise local editing without
+a model or microphone.
 """
 import argparse
 import hashlib
@@ -24,6 +24,9 @@ CASES = {
     "provider-switch": ("codex", "provider-switch"),
     "restore-controls": ("codex", "restoration"),
     "multitrack": ("agy", "multitrack"),
+    "volume-automation": ("codex", "volume-automation"),
+    "timeline-review": ("fixture", "timeline-review"),
+    "denoise-mix": ("fixture", "denoise-mix"),
     "clipboard": ("clipboard", ""),
     "narration": ("agy", "narration"),
     "sound": ("codex", "sound"),
@@ -70,9 +73,64 @@ def verify_subscription_files(project: Path) -> dict:
                 "paired_hashes_verified": True}
 
 
+def verify_dialogue_mix(root: Path) -> dict:
+    def pcm(name):
+        with wave.open(str(root / name), "rb") as audio:
+            assert (audio.getframerate(), audio.getnchannels(), audio.getsampwidth()) == (48000, 2, 3)
+            return audio.readframes(audio.getnframes())
+
+    original = pcm("original-mix.wav")
+    proposal = pcm("proposal-mix.wav")
+    accepted = pcm("accepted-mix.wav")
+    assert len(original) == len(accepted) and proposal == accepted, "reopened mix differs from the audition"
+    edit_start = 2150 * 48 * 6
+    edit_end = 6200 * 48 * 6
+    assert original[:edit_start] == accepted[:edit_start], "the mix changed before the edit starts"
+    assert original[edit_start:edit_end] != accepted[edit_start:edit_end], "no denoise effect in the edited mix"
+    assert pcm("room-tone-before.wav") == pcm("room-tone-after.wav"), "the unedited stem changed"
+    return {"reopened_mix_matches_proposal": True, "other_track_samples_unchanged": True}
+
+
+def verify_volume_mix(root: Path, stems: Path) -> dict:
+    def pcm(path):
+        with wave.open(str(path), "rb") as audio:
+            assert (audio.getframerate(), audio.getnchannels(), audio.getsampwidth()) == (48000, 2, 3)
+            assert audio.getnframes() == 384000
+            return audio.readframes(audio.getnframes())
+
+    original = pcm(root / "volume-original.wav")
+    proposed = pcm(root / "volume-proposed.wav")
+    assert proposed == pcm(root / "volume-reopened.wav"), "saved mix differs from the audition"
+    start, end = 1000 * 48 * 6, 4500 * 48 * 6
+    assert original[:start] == proposed[:start] and original[end:] == proposed[end:]
+    assert original[start:end] != proposed[start:end], "rendered signal did not follow the curve"
+    manifest = json.loads((stems / "stems.json").read_text())
+    assert {entry["type"] for entry in manifest["files"]} == {"track", "bus"}
+    stem_data = {entry["type"]: pcm(stems / entry["file"]) for entry in manifest["files"]}
+
+    def level(buffer, offset):
+        return int.from_bytes(buffer[offset:offset + 3], "little", signed=True)
+
+    # Stems use individual dither. Read the plateau and both transitions.
+    error = max(abs(level(proposed, offset) - sum(level(data, offset) for data in stem_data.values()))
+                for offset in range(0, len(proposed), 993))
+    assert error <= 4, error
+    plateau_steps = range(3600 * 48 * 6, 3900 * 48 * 6, 42)
+    original_energy = sum((level(original, offset) - level(stem_data["track"], offset)) ** 2
+                          for offset in plateau_steps)
+    processed_energy = sum(level(stem_data["bus"], offset) ** 2 for offset in plateau_steps)
+    assert original_energy > 0 and processed_energy > 0, "the late plateau must contain background audio"
+    measured_db = 10 * math.log10(processed_energy / original_energy)
+    assert abs(measured_db + 9) < 0.05, measured_db
+    return {"reopened_mix_matches_proposal": True, "outside_range_sample_equal": True,
+            "largest_stem_sum_difference_pcm24": error, "duck_plateau_db": round(measured_db, 3)}
+
+
 def exercise(args, name: str) -> dict:
     root = args.root / name
     root.mkdir(exist_ok=False)
+    if name == "volume-automation":
+        (root / "stems").mkdir()
     inputs = []
     environment = {key: val for key, val in os.environ.items() if not key.startswith(("ECHO_DEBUG_", "WAVE_DEBUG_"))}
     environment.update(
@@ -102,13 +160,24 @@ def exercise(args, name: str) -> dict:
             environment["WAVE_DEBUG_ASSISTANT_EFFORT"] = args.codex_effort
         if provider == "agy" and args.gemini_model:
             environment["WAVE_DEBUG_ASSISTANT_MODEL"] = args.gemini_model
-        if case not in ("sound", "music", "narration", *GENERATION_SWITCHES):
+        if case == "denoise-mix":
+            if not args.speech:
+                raise ValueError("pass a noisy synthetic dialogue WAV longer than 6.7 seconds")
+            dialogue = root / "Interview dialogue.wav"
+            room = root / "Room tone.wav"
+            shutil.copy2(args.speech, dialogue)
+            if args.room_tone:
+                shutil.copy2(args.room_tone, room)
+            else:
+                tone(room, 8, 570)
+            inputs.extend((dialogue, room))
+        elif case not in ("sound", "music", "narration", *GENERATION_SWITCHES):
             source = root / "source.wav"
             tone(source, 8, 310)
             inputs.append(source)
-        if name in ("multitrack", "clipboard"):
+        if name in ("multitrack", "clipboard", "volume-automation"):
             extra = root / "other.wav"
-            tone(extra, 3, 570)
+            tone(extra, 8 if name == "volume-automation" else 3, 570)
             inputs.append(extra)
     before = {path: digest(path) for path in inputs}
     project = root / ("processed.wave" if runtime_edit else "assistant.wave")
@@ -135,6 +204,14 @@ def exercise(args, name: str) -> dict:
     evidence = {"case": name, "ok": True, "process": result, "reopen": reopened}
     if name in GENERATION_SWITCHES:
         evidence["packed_subscription"] = verify_subscription_files(project)
+    if name == "denoise-mix":
+        for source, output in [(root / "reference.wave", "original-mix.wav"), (project, "accepted-mix.wav")]:
+            with (root / f"{output}.log").open("wb") as log:
+                subprocess.run([str(args.binary), "--editor-stdio", "--render-listening", str(source), str(root / output)],
+                               env=environment, stdout=log, stderr=subprocess.STDOUT, check=True, timeout=60)
+        evidence["sample_comparison"] = verify_dialogue_mix(root)
+    if name == "volume-automation":
+        evidence["sample_comparison"] = verify_volume_mix(root, Path(result["facts"]["stemsPath"]))
     return evidence
 
 
@@ -144,6 +221,7 @@ def main():
     parser.add_argument("cases", nargs="+", choices=(*CASES, *RUNTIME_EDITS))
     parser.add_argument("--binary", type=Path, default=DEFAULT_BINARY)
     parser.add_argument("--speech", type=Path)
+    parser.add_argument("--room-tone", type=Path)
     parser.add_argument("--platform", choices=("offscreen", "cocoa"), default="offscreen")
     parser.add_argument("--codex-model", default="gpt-6.2-sol")
     parser.add_argument("--codex-effort", default="max")

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "echo/audio/prepared_pcm_source.hpp"
+
 #include <array>
 #include <cstdint>
 #include <fstream>
@@ -12,12 +14,22 @@ namespace echo::audio {
 // Other layouts return nullptr and retain the general decoder path.
 class PreparedPcmReader {
   public:
-    static std::unique_ptr<PreparedPcmReader> open(const std::string& path);
+    static std::unique_ptr<PreparedPcmReader> open(
+        const std::string& path,
+        std::shared_ptr<const PreparedPcmSource> preparing_source,
+        const OfflineRenderCallbacks& callbacks
+    );
     void seek(std::uint64_t frame);
-    std::size_t read(std::span<float> stereo);
+    std::size_t read(std::span<float> stereo, const OfflineRenderCallbacks& callbacks);
 
   private:
-    PreparedPcmReader(std::ifstream input, std::uint32_t bytes, unsigned sample_bytes);
+    PreparedPcmReader(
+        std::ifstream input,
+        std::uint32_t bytes,
+        unsigned sample_bytes,
+        std::shared_ptr<const PreparedPcmSource> preparing_source
+    );
+    std::shared_ptr<const PreparedPcmSource> preparing_source_;
     std::ifstream input_;
     std::uint64_t frames_;
     std::uint64_t cursor_ = 0;

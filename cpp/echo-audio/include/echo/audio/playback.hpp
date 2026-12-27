@@ -17,6 +17,9 @@ namespace echo::audio {
 struct PlaybackPipelineOptions {
     bool apply_output_guard = true;
     bool collect_metering = true;
+    bool offline_buffering = false;
+    // A source render can omit detector warm-up for permanently bypassed inserts.
+    bool fixed_adjustment = false;
 };
 
 /// Streaming playback session over one source.
@@ -46,6 +49,10 @@ class PlaybackSession : public PlaybackStream {
     /// `output`, returning the number copied. Returns 0 when paused (after
     /// the ring drains), after stop, or at end of stream.
     std::size_t read(float* output, std::size_t max_frames) override;
+
+    /// Off-device consumer using the larger offline buffer. May wait briefly
+    /// for input so the caller can check cancellation between chunks.
+    std::size_t read_for_render(float* output, std::size_t max_frames);
 
     void pause() override;
     void resume() override;

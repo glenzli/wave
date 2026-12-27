@@ -13,6 +13,7 @@
 #include <QVariantList>
 #include <QVariantMap>
 
+#include <atomic>
 #include <memory>
 
 #include "echo/audio/assembly.hpp"
@@ -38,8 +39,8 @@ class PlaybackController : public QObject {
     explicit PlaybackController(QObject* parent = nullptr);
     ~PlaybackController() override;
 
-    Q_INVOKABLE void play(const QString& path);
-    bool playAssembly(const echo::audio::AssemblyMixPlan& plan);
+    Q_INVOKABLE void play(const QString& path, qint64 startMillis = 0, qint64 endMillis = 0);
+    bool playAssembly(const echo::audio::AssemblyMixPlan& plan, qint64 startMillis = 0);
     bool updateAssemblyMix(const echo::audio::AssemblyMixControls& controls);
     QVariantList assemblyTrackPeaks() const {
         return assembly_track_peaks_;
@@ -145,6 +146,9 @@ class PlaybackController : public QObject {
     Q_INVOKABLE void togglePause();
     Q_INVOKABLE void stop();
     Q_INVOKABLE void seek(qint64 millis);
+    // Opt-in validation of the first non-empty read by the audio device.
+    Q_INVOKABLE void armFirstDeviceReadTiming();
+    Q_INVOKABLE qint64 firstDeviceReadWallMillis() const;
 
     bool isPlaying() const;
     bool isPaused() const;
@@ -165,16 +169,21 @@ class PlaybackController : public QObject {
     void meterChanged();
 
   private:
-    void startSession(const QString& path, const echo::audio::PlaybackAdjustment& adjustment);
+    void startSession(
+        const QString& path,
+        const echo::audio::PlaybackAdjustment& adjustment,
+        qint64 startMillis = 0
+    );
     void pumpPosition();
     void fillBuffer(QSpan<float> buffer);
     void publishSession(std::shared_ptr<echo::audio::PlaybackStream> session);
-    bool startStream(std::shared_ptr<echo::audio::PlaybackStream> session);
+    bool startStream(std::shared_ptr<echo::audio::PlaybackStream> session, qint64 startMillis);
 
     std::shared_ptr<echo::audio::PlaybackStream> current_session_;
     QString error_text_;
     PlaybackSessionHandoff callback_sessions_;
     std::unique_ptr<QAudioSink> sink_;
+    std::atomic<qint64> first_device_read_wall_millis_{0};
     QTimer position_timer_;
     QTimer session_cleanup_timer_;
     qreal volume_ = 0.8;

@@ -23,7 +23,8 @@ class EffectProcessingChain {
         const PreparedAdjustment& adjustment,
         std::uint32_t sample_rate,
         std::size_t channel_count,
-        const EffectMaskPlan* mask_plan = nullptr
+        const EffectMaskPlan* mask_plan = nullptr,
+        bool fixed_settings = false
     );
     ~EffectProcessingChain();
 

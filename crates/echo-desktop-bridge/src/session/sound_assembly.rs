@@ -4,7 +4,11 @@
 //! resolves exact adjustment revisions for the native preparation pipeline.
 //! It does not render audio or expose `SQLite` details to Qt.
 
-use std::{collections::BTreeSet, path::Path, str::FromStr};
+use std::{
+    collections::{BTreeSet, HashMap, hash_map::Entry},
+    path::Path,
+    str::FromStr,
+};
 
 use echo_catalog::{
     AssetLookup, RecordSoundAssemblyExport, SoundAssemblyExportFormat, SoundAssemblyRevision,
@@ -24,6 +28,8 @@ use crate::ffi::{
     RenderExportWire, SoundAssemblyClipSourceWire, SoundAssemblyRevisionWire,
     SoundAssemblySummaryWire,
 };
+
+mod clip_speed;
 
 impl LibrarySession {
     pub(crate) fn sound_assemblies(&self) -> Result<Vec<SoundAssemblySummaryWire>, SessionError> {
@@ -461,59 +467,71 @@ impl LibrarySession {
         &self,
         revision: &SoundAssemblyRevision,
     ) -> Result<SoundAssemblyRevisionWire, SessionError> {
-        let mut clip_sources = Vec::with_capacity(revision.assembly.clip_count());
-        for clip in revision
-            .assembly
-            .tracks()
-            .iter()
-            .flat_map(AssemblyTrack::clips)
-        {
-            let (asset, adjustment) = self.catalog.with_transaction(|transaction| {
-                let asset = match find_by_id(transaction, clip.asset_id())? {
-                    AssetLookup::Found(asset) => asset,
-                    AssetLookup::NotFound => {
-                        return Err(echo_catalog::CatalogError::new(
-                            echo_catalog::CatalogErrorKind::Other,
-                            "assembly source asset does not exist",
-                        ));
+        let clip_sources = self.catalog.with_transaction(|transaction| {
+            let mut sources = HashMap::new();
+            let mut clip_sources = Vec::with_capacity(revision.assembly.clip_count());
+            for clip in revision
+                .assembly
+                .tracks()
+                .iter()
+                .flat_map(AssemblyTrack::clips)
+            {
+                let source_key = (clip.asset_id(), clip.adjustment_revision_id());
+                let (path, duration, adjustment) = match sources.entry(source_key) {
+                    Entry::Occupied(source) => source.into_mut(),
+                    Entry::Vacant(source) => {
+                        let asset = match find_by_id(transaction, source_key.0)? {
+                            AssetLookup::Found(asset) => asset,
+                            AssetLookup::NotFound => {
+                                return Err(echo_catalog::CatalogError::new(
+                                    echo_catalog::CatalogErrorKind::Other,
+                                    "assembly source asset does not exist",
+                                ));
+                            }
+                        };
+                        let adjustment = if source_key.1 == 0 {
+                            None
+                        } else {
+                            Some(
+                                adjustment_graph_at_revision(
+                                    transaction,
+                                    source_key.0,
+                                    source_key.1,
+                                )?
+                                .ok_or_else(|| {
+                                    echo_catalog::CatalogError::new(
+                                        echo_catalog::CatalogErrorKind::Other,
+                                        "assembly source adjustment revision no longer resolves",
+                                    )
+                                })?,
+                            )
+                        };
+                        source.insert((
+                            asset.original.path.to_string_lossy().into_owned(),
+                            asset.original.duration_millis,
+                            adjustment,
+                        ))
                     }
                 };
-                let adjustment = if clip.adjustment_revision_id() == 0 {
-                    None
-                } else {
-                    Some(
-                        adjustment_graph_at_revision(
-                            transaction,
-                            clip.asset_id(),
-                            clip.adjustment_revision_id(),
-                        )?
-                        .ok_or_else(|| {
-                            echo_catalog::CatalogError::new(
-                                echo_catalog::CatalogErrorKind::Other,
-                                "assembly source adjustment revision no longer resolves",
-                            )
-                        })?,
-                    )
-                };
-                Ok((asset, adjustment))
-            })?;
-            let fields = adjustment_wire_fields(adjustment, asset.original.duration_millis);
-            let prepared_path =
-                echo_domain::ContentHash::from_str(&fields.impulse_response_prepared_hash)
-                    .map(|hash| {
-                        echo_cache::blob_path(&self.cache_root, &hash)
-                            .to_string_lossy()
-                            .into_owned()
-                    })
-                    .unwrap_or_default();
-            clip_sources.push(SoundAssemblyClipSourceWire {
-                clip_id: clip.id().to_string(),
-                path: asset.original.path.to_string_lossy().into_owned(),
-                adjustment_revision_id: fields.revision,
-                impulse_response_prepared_path: prepared_path,
-                adjustment: asset_adjustment_wire(fields),
-            });
-        }
+                let fields = adjustment_wire_fields(adjustment.clone(), *duration);
+                let prepared_path =
+                    echo_domain::ContentHash::from_str(&fields.impulse_response_prepared_hash)
+                        .map(|hash| {
+                            echo_cache::blob_path(&self.cache_root, &hash)
+                                .to_string_lossy()
+                                .into_owned()
+                        })
+                        .unwrap_or_default();
+                clip_sources.push(SoundAssemblyClipSourceWire {
+                    clip_id: clip.id().to_string(),
+                    path: path.clone(),
+                    adjustment_revision_id: fields.revision,
+                    impulse_response_prepared_path: prepared_path,
+                    adjustment: asset_adjustment_wire(fields),
+                });
+            }
+            Ok(clip_sources)
+        })?;
         let document_json = serde_json::to_string(&revision.assembly)
             .map_err(|error| session_error(format!("assembly cannot be encoded: {error}")))?;
         Ok(SoundAssemblyRevisionWire {

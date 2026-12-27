@@ -77,8 +77,9 @@ pub use assembly::{
     GainEnvelopePoint, MAX_ASSEMBLY_BUSES, MAX_ASSEMBLY_CLIPS, MAX_ASSEMBLY_DURATION_MILLIS,
     MAX_ASSEMBLY_MARKERS, MAX_ASSEMBLY_NAME_CHARACTERS, MAX_ASSEMBLY_PAN_PERCENT,
     MAX_ASSEMBLY_TRACK_NAME_CHARACTERS, MAX_ASSEMBLY_TRACKS, MAX_GAIN_ENVELOPE_POINTS,
-    MIN_ASSEMBLY_PAN_PERCENT, ProcessedAssembly, SoundAssembly, SoundAssemblyError,
-    apply_audio_edit, dub_assembly,
+    MAX_VOLUME_AUTOMATION_CENTIBELS, MAX_VOLUME_AUTOMATION_POINTS, MIN_ASSEMBLY_PAN_PERCENT,
+    MIN_VOLUME_AUTOMATION_CENTIBELS, ProcessedAssembly, SoundAssembly, SoundAssemblyError,
+    VolumeAutomation, VolumeAutomationPoint, apply_audio_edit, dub_assembly,
 };
 pub use audio_asset::AudioAsset;
 pub use creative_vfx::{

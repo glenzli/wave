@@ -27,7 +27,13 @@ Popup {
     ]
     readonly property string actionMode: modes[Math.max(0,modePicker.currentIndex)].key
     readonly property var targetTrack: workspace.tracks[trackPicker.currentIndex] || null
-    readonly property var trackClip: targetTrack ? targetTrack.clips.find(c => c.id === workspace.selectedClipId) || null : null
+    readonly property var trackClip: {
+        if (!targetTrack)
+            return null;
+        const selection = workspace.timelineEditSelection;
+        const clipId = selection && selection.track_id === targetTrack.id ? selection.clip_id : workspace.selectedClipId;
+        return targetTrack.clips.find(clip => clip.id === clipId) || null;
+    }
     readonly property var startValue: Timecode.parse(startInput.text)
     readonly property var endValue: actionMode === "insert" ? startValue : Timecode.parse(endInput.text)
     readonly property bool rangeValid: !!targetTrack && startValue !== null && endValue !== null
@@ -59,19 +65,21 @@ Popup {
     function stopPreview() { preview.stop(); preview.source = ""; }
     function clearReview() { stopPreview(); reviewed = null; reviewedSelection = null; }
     function resetTarget() {
-        const track = Math.max(0,workspace.selectedTrackIndex);
+        const selection = workspace.timelineEditSelection;
+        const selectionTrack = selection ? workspace.tracks.findIndex(track => track.id === selection.track_id) : -1;
+        const track = Math.max(0, selectionTrack >= 0 ? selectionTrack : workspace.selectedTrackIndex);
         trackPicker.currentIndex = Math.min(track,workspace.tracks.length-1);
         modePicker.currentIndex = 0;
         const chosen = workspace.selectedClip;
-        const marker = workspace.markers.find(m=>m.id===workspace.selectedMarkerId && m.endMillis>m.startMillis);
-        let a = marker ? marker.startMillis : chosen ? chosen.timelineStartMillis : Math.round(workspace.playheadMillis);
-        let b = marker ? marker.endMillis : chosen ? chosen.timelineStartMillis+chosen.sourceEndMillis-chosen.sourceStartMillis : Math.min(workspace.durationMillis,a+1000);
+        const range = workspace.selectedTimeRange;
+        let a = range ? range.start : chosen ? chosen.timelineStartMillis : Math.round(workspace.playheadMillis);
+        let b = range ? range.end : chosen ? chosen.timelineStartMillis+chosen.sourceEndMillis-chosen.sourceStartMillis : Math.min(workspace.durationMillis,a+1000);
         if (a===b && b>0) a=Math.max(0,b-1000);
         startInput.text=Timecode.format(a); endInput.text=Timecode.format(b);
-        selectedOnly.checked = !!chosen && workspace.selectionCount === 1;
+        selectedOnly.checked = !!selection;
     }
-    function present(proposedText) {
-        if (!workspace.hasDocument || !shell.flushDrafts()) return;
+    function present(proposedText): bool {
+        if (!workspace.hasDocument || !shell.flushDrafts()) return false;
         standalone=false; standalonePath=""; errorText=""; notice=""; clearReview();
         workspace.stopPlayback(); materialPlayer.stop();
         resetTarget(); refreshTasks(false);
@@ -80,6 +88,7 @@ Popup {
             voiceText.text=proposedText; page=0;
         }
         open();
+        return true;
     }
     function presentStandalone(url) {
         standalone=true; standalonePath=voxDubbing.localPath(url);

@@ -56,12 +56,17 @@ void DeEsser::reset() {
 void DeEsser::process_interleaved(
     float* samples,
     std::size_t frame_count,
-    std::size_t channel_count
+    std::size_t channel_count,
+    bool fixed_settings
 ) {
     if (samples == nullptr || channel_count != channel_count_) {
         throw std::invalid_argument("de-esser channel layout changed");
     }
     const float parameter_coefficient = time_coefficient(45.0F, sample_rate_);
+    if (fixed_settings && !target_.enabled && reduction_centibels_ == 0.0F && gain_ == 1.0F) {
+        process_inactive_split(samples, frame_count, parameter_coefficient);
+        return;
+    }
     const float detector_attack = time_coefficient(1.5F, sample_rate_);
     const float detector_release = time_coefficient(65.0F, sample_rate_);
     const float gain_attack = time_coefficient(2.0F, sample_rate_);
@@ -107,6 +112,36 @@ void DeEsser::process_interleaved(
         for (std::size_t channel = 0; channel < channel_count_; ++channel) {
             const std::size_t index = frame * channel_count_ + channel;
             samples[index] = lowpass_state_[channel] + high_components_[channel] * gain_;
+        }
+    }
+}
+
+void DeEsser::process_inactive_split(
+    float* samples,
+    std::size_t frame_count,
+    float parameter_coefficient
+) {
+    // Keep the exact arithmetic of the dry split and recombination. The
+    // detector and gain stay inactive throughout this render.
+    float previous_frequency = 0.0F;
+    float lowpass_coefficient = 0.0F;
+    for (std::size_t frame = 0; frame < frame_count; ++frame) {
+        frequency_hertz_ =
+            parameter_coefficient * frequency_hertz_
+            + (1.0F - parameter_coefficient) * static_cast<float>(target_.frequency_hertz);
+        if (frequency_hertz_ != previous_frequency) {
+            lowpass_coefficient = std::exp(
+                -2.0F * std::numbers::pi_v<float>
+                * frequency_hertz_ / static_cast<float>(sample_rate_)
+            );
+            previous_frequency = frequency_hertz_;
+        }
+        for (std::size_t channel = 0; channel < channel_count_; ++channel) {
+            const auto index = frame * channel_count_ + channel;
+            const float input = samples[index];
+            auto& low = lowpass_state_[channel];
+            low = (1.0F - lowpass_coefficient) * input + lowpass_coefficient * low;
+            samples[index] = low + (input - low);
         }
     }
 }

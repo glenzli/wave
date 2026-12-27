@@ -4,7 +4,13 @@
 // Batch arrangement transforms. Selection is transient; every result preserves
 // pinned source revisions and is published by the workspace as one undo step.
 function clips(tracks, ids) {
-    return tracks.reduce((all, track) => all.concat(track.clips), []).filter(clip => ids.includes(clip.id));
+    const selected = new Set(ids);
+    const result = [];
+    for (const track of tracks)
+        for (const clip of track.clips)
+            if (selected.has(clip.id))
+                result.push(clip);
+    return result;
 }
 function bounds(tracks, ids) {
     const selected = clips(tracks, ids);
@@ -18,13 +24,14 @@ function moveLimits(tracks, ids) {
 function move(tracks, ids, delta) {
     const limit = moveLimits(tracks, ids);
     const offset = Math.round(Editing.clamp(delta, limit.minimum, limit.maximum));
-    return tracks.map(track => Object.assign({}, track, {clips: track.clips.map(clip => ids.includes(clip.id)
+    const selected = new Set(ids);
+    return tracks.map(track => Object.assign({}, track, {clips: track.clips.map(clip => selected.has(clip.id)
         ? Object.assign({}, clip, {timelineStartMillis: clip.timelineStartMillis + offset}) : clip)}));
 }
-function duplicate(tracks, ids, newId) {
+function duplicate(tracks, ids, newId, clipLimit) {
     const range = bounds(tracks, ids), selected = clips(tracks, ids);
     if (!range) return {error: "selection"};
-    if (tracks.reduce((sum, track) => sum + track.clips.length, 0) + selected.length > 256) return {error: "capacity"};
+    if (tracks.reduce((sum, track) => sum + track.clips.length, 0) + selected.length > clipLimit) return {error: "capacity"};
     const offset = range.end - range.start;
     if (range.end + offset > 14400000) return {error: "duration"};
     const copies = selected.map(clip => Object.assign({}, clip, {id: newId(), timelineStartMillis: clip.timelineStartMillis + offset}));
@@ -43,9 +50,9 @@ function copy(tracks, ids) {
                 entries.push({trackId: track.id, clip: JSON.parse(JSON.stringify(clip))});
     return {start: range.start, duration: range.end - range.start, entries: entries};
 }
-function paste(tracks, clipboard, position, newId) {
+function paste(tracks, clipboard, position, newId, clipLimit) {
     if (!clipboard || !clipboard.entries.length) return {error: "selection"};
-    if (tracks.reduce((sum, track) => sum + track.clips.length, 0) + clipboard.entries.length > 256)
+    if (tracks.reduce((sum, track) => sum + track.clips.length, 0) + clipboard.entries.length > clipLimit)
         return {error: "capacity"};
     const start = Math.round(position);
     if (start < 0 || start + clipboard.duration > 14400000) return {error: "duration"};
@@ -58,11 +65,11 @@ function paste(tracks, clipboard, position, newId) {
         clips: track.clips.concat(copies.filter(entry => entry.trackId === track.id).map(entry => entry.clip))
     })), ids: copies.map(entry => entry.clip.id)};
 }
-function split(tracks, ids, position, newId) {
+function split(tracks, ids, position, newId, clipLimit) {
     let added = 0;
     for (const clip of clips(tracks, ids)) if (Editing.split(clip, position)) ++added;
     if (!added) return {error: "split"};
-    if (tracks.reduce((sum, track) => sum + track.clips.length, 0) + added > 256) return {error: "capacity"};
+    if (tracks.reduce((sum, track) => sum + track.clips.length, 0) + added > clipLimit) return {error: "capacity"};
     const selected = [];
     const result = tracks.map(track => {
         const next = [];
@@ -111,7 +118,7 @@ function cutRange(clip, range, newId) {
         timelineStartMillis: range.start, fadeInMillis: 0})));
     return result;
 }
-function ripple(tracks, ids, allTracks, newId) {
+function ripple(tracks, ids, allTracks, newId, clipLimit) {
     const removed = ranges(tracks, ids);
     if (!removed.length) return {error: "selection"};
     const result = tracks.map(track => {
@@ -122,5 +129,5 @@ function ripple(tracks, ids, allTracks, newId) {
         return Object.assign({}, track, {clips: remaining});
     });
     const count = result.reduce((sum, track) => sum + track.clips.length, 0);
-    return count === 0 ? {error: "empty"} : count > 256 ? {error: "capacity"} : {tracks: result, ids: [], position: removed[0].start};
+    return count === 0 ? {error: "empty"} : count > clipLimit ? {error: "capacity"} : {tracks: result, ids: [], position: removed[0].start};
 }

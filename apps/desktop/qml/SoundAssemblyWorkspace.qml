@@ -16,6 +16,9 @@ Rectangle {
     property var document: ({})
     property var assemblies: []
     property var libraryAssets: []
+    property bool volumeAutomationVisible: false
+    property string volumeAutomationStripId: ""
+    property bool volumeAutomationIsBus: false
     property string selectedClipId: ""
     property var selectedClipIds: []
     property var clipClipboard: null
@@ -28,6 +31,30 @@ Rectangle {
     }
     onDocumentChanged: { groupMoveId = ""; groupMoveDelta = 0; }
     readonly property var selectionBounds: Selection.bounds(tracks, selectedClipIds)
+    property var timeSelection: null
+    readonly property var selectedTimeRange: selectedTimeRangeFor(document, durationMillis)
+    readonly property var editingRange: selectedTimeRange || selectionBounds
+    readonly property var timelineEditSelection: {
+        const range = timeSelection || markerRange(document, selectedMarkerId);
+        if (!range && selectionCount !== 1)
+            return null;
+        let target = null;
+        for (const track of tracks) {
+            for (const clip of track.clips) {
+                if (!selectedClipIds.includes(clip.id))
+                    continue;
+                const start = clip.timelineStartMillis;
+                const end = Editing.end(clip);
+                if (range && (range.end <= start || range.start >= end))
+                    continue;
+                if (target || (range && (range.start < start || range.end > end)))
+                    return null;
+                target = {clip_id: clip.id, track_id: track.id, asset_id: clip.assetId,
+                    start_ms: range ? range.start : start, end_ms: range ? range.end : end};
+            }
+        }
+        return target;
+    }
     readonly property int selectionCount: selectedClipIds.length
     property int selectedTrackIndex: -1
     property bool fitPending: false
@@ -43,7 +70,9 @@ Rectangle {
     property alias reloadDialog: reloadConfirmation
     property string errorText: ""
     property bool memorySavedNotice: false
-    readonly property string noticeText: memorySavedNotice ? qsTr("This version is now in your memory library.") : ""
+    readonly property string noticeText: memorySavedNotice ? qsTr("This version is now in your memory library.")
+        : soundAssemblyController.hasResult && soundAssemblyController.stemCount > 0
+            ? qsTr("Exported %1 stems to %2").arg(soundAssemblyController.stemCount).arg(soundAssemblyController.outputPath) : ""
     property bool sourcesVisible: false
     property bool inspectorVisible: true
     property bool inspectorSpaceAvailable: true
@@ -80,12 +109,14 @@ Rectangle {
     onPreviewKeyChanged: { if (playbackOwned && !publishingLiveMix) stopPlayback(); }
     property real previewStartMillis: 0
     readonly property bool previewCurrent: soundAssemblyController.hasPreview && previewDocumentJson === previewKey
+    readonly property bool transportBusy: soundAssemblyController.running && !soundAssemblyController.preparingPlayback
     readonly property real scrollPosition: timelineFlick.contentX
     readonly property real laneViewportWidth: Math.max(1, timelineFlick.width - trackHeaderWidth)
     signal editClipRequested(var asset, var revision, string clipId)
     signal memoryOpened(string assemblyId)
     signal voxDubbingRequested()
     signal audioRepairRequested()
+    signal clipSpeedRequested()
     signal recordSourceRequested()
     signal inspectorSpaceRequested()
 
@@ -95,8 +126,10 @@ Rectangle {
     readonly property var tracks: hasDocument ? document.tracks : []
     readonly property var buses: hasDocument ? document.buses || [] : []
     readonly property int trackLimit: soundAssemblyController.trackLimit
+    readonly property int clipLimit: soundAssemblyController.clipLimit
     readonly property int busLimit: soundAssemblyController.busLimit
     readonly property int insertLimit: soundAssemblyController.insertLimit
+    readonly property int volumeAutomationPointLimit: soundAssemblyController.volumeAutomationPointLimit
     readonly property real durationMillis: assemblyDuration(document)
     readonly property var markers: (document.markers || []).slice().sort((a, b) => a.startMillis - b.startMillis || a.id.localeCompare(b.id))
     readonly property real timelineWidth: Math.max(laneViewportWidth, laneXAtTime(durationMillis) + 100)
@@ -110,6 +143,18 @@ Rectangle {
 
     function clone(value: var): var {
         return JSON.parse(JSON.stringify(value));
+    }
+
+    function copyAssembly(value: var): var {
+        const authored = Object.assign({}, value);
+        const sources = authored.clipSources;
+        delete authored.clipSources;
+        const copy = clone(authored);
+        // Source pins describe an immutable catalog revision. Editing the
+        // timeline must copy its authored fields, but can share these pins.
+        if (sources !== undefined)
+            copy.clipSources = sources;
+        return copy;
     }
 
     function presentError(message: string): void {
@@ -157,6 +202,8 @@ Rectangle {
         stopPlayback();
         previewDocumentJson = "";
         pendingPreviewJson = "";
+        timeSelection = null;
+        previewSelection = false;
         previewMarkerId = "";
         selectedMarkerId = "";
         rememberRevisionBase(revision);
@@ -196,7 +243,7 @@ Rectangle {
     }
 
     function withSavedRevisionBase(value: var): var {
-        const next = clone(value);
+        const next = copyAssembly(value);
         for (const key of Object.keys(savedRevisionBase)) next[key] = savedRevisionBase[key];
         return next;
     }
@@ -220,7 +267,7 @@ Rectangle {
     }
 
     function historySnapshot(): var {
-        const content = clone(document);
+        const content = copyAssembly(document);
         for (const key of ["revisionId", "revisionNumber", "createdAtMillis"]) delete content[key];
         return {document: content, ids: selectedClipIds.slice(), primary: selectedClipId, marker: selectedMarkerId};
     }
@@ -244,7 +291,7 @@ Rectangle {
     function mutate(callback: var): void {
         if (!hasDocument || soundAssemblyController.running)
             return;
-        const next = clone(document);
+        const next = copyAssembly(document);
         callback(next);
         if (authoredJson(next) === authoredJson(document)) {
             // A drag can return to its starting value after transient audition.
@@ -270,26 +317,58 @@ Rectangle {
 
     function previewTrackValue(trackIndex: int, key: string, value: var): void {
         if (!previewCurrent || !playbackOwned || !player.active) return;
-        const next = clone(document);
+        const next = copyAssembly(document);
         next.tracks[trackIndex][key] = value;
         soundAssemblyController.updatePreviewMix(next, true);
     }
 
+    function markerRange(value: var, id: string): var {
+        const marker = (value.markers || []).find(item => item.id === id);
+        return marker && marker.endMillis > marker.startMillis
+            ? {start: marker.startMillis, end: marker.endMillis} : null;
+    }
+
+    function selectedTimeRangeFor(value: var, duration: real): var {
+        const range = timeSelection || markerRange(value, selectedMarkerId);
+        return range && range.end <= duration ? range : null;
+    }
+
+    function selectTimeRange(first: real, last: real): void {
+        const start = Editing.clamp(Math.round(Math.min(first, last)), 0, durationMillis);
+        const end = Editing.clamp(Math.round(Math.max(first, last)), 0, durationMillis);
+        if (!(end > start))
+            return;
+        selectedMarkerId = "";
+        previewMarkerId = "";
+        timeSelection = {start: start, end: end};
+        previewSelection = true;
+        seekTo(start);
+    }
+
+    function clearTimeSelection(): void {
+        if (!timeSelection)
+            return;
+        previewSelection = false;
+        timeSelection = null;
+    }
+
     function previewBoundsFor(value: var): var {
         const duration = assemblyDuration(value);
-        const marker = (value.markers || []).find(item => item.id === previewMarkerId);
-        if (marker && marker.endMillis > marker.startMillis && marker.endMillis <= duration)
-            return {start: marker.startMillis, end: marker.endMillis};
-        const selected = previewSelection ? Selection.bounds(value.tracks || [], selectedClipIds) : null;
-        return selected ? selected : {start: 0, end: duration};
+        const marker = markerRange(value, previewMarkerId);
+        if (marker && marker.end <= duration)
+            return marker;
+        const selected = previewSelection
+            ? (selectedTimeRangeFor(value, duration) || Selection.bounds(value.tracks || [], selectedClipIds)) : null;
+        return selected || {start: 0, end: duration};
     }
 
     function addMarker(useSelection: bool): void {
-        if (!hasDocument || soundAssemblyController.running || markers.length >= 256 || (useSelection && !selectionBounds)) return;
+        if (!hasDocument || soundAssemblyController.running || markers.length >= 256 || (useSelection && !editingRange)) return;
         const marker = {id: backend.newAssemblyObjectId(), name: (useSelection ? qsTr("Range %1") : qsTr("Marker %1")).arg(markers.length + 1),
-                        startMillis: Math.round(useSelection ? selectionBounds.start : playheadMillis)};
-        if (useSelection) marker.endMillis = Math.round(selectionBounds.end);
+                        startMillis: Math.round(useSelection ? editingRange.start : playheadMillis)};
+        if (useSelection) marker.endMillis = Math.round(editingRange.end);
         mutate(next => { next.markers = (next.markers || []).concat([marker]); });
+        if (useSelection) clearTimeSelection();
         selectedMarkerId = marker.id;
         markersVisible = true;
     }
@@ -309,6 +388,7 @@ Rectangle {
     function seekMarker(id: string): void {
         const marker = markers.find(item => item.id === id);
         if (!marker || marker.startMillis > durationMillis) return;
+        clearTimeSelection();
         selectedMarkerId = id;
         seekTo(marker.startMillis);
         timelineFlick.contentX = Math.max(0, Math.min(timelineFlick.contentWidth - timelineFlick.width, laneXAtTime(marker.startMillis) - 40));
@@ -324,6 +404,7 @@ Rectangle {
     function previewMarker(id: string): void {
         const marker = markers.find(item => item.id === id);
         if (!marker || !(marker.endMillis > marker.startMillis) || marker.endMillis > durationMillis) return;
+        clearTimeSelection();
         previewSelection = false;
         previewMarkerId = id;
         selectedMarkerId = id;
@@ -384,14 +465,16 @@ Rectangle {
     function checkpointRevision(): var {
         if (!hasDocument)
             return null;
-        const saved = backend.saveSoundAssembly(withSavedRevisionBase(document));
+        const authored = Object.assign({}, document, savedRevisionBase);
+        delete authored.clipSources;
+        const saved = backend.saveSoundAssembly(authored);
         if (!saved || saved.error) {
             if (saved && saved.errorCode === "assembly_revision_conflict") revisionConflict = true;
             presentError(saved && saved.error ? saved.error : qsTr("The assembly version could not be saved."));
             return null;
         }
         rememberRevisionBase(saved);
-        publishDocument(clone(saved));
+        publishDocument(copyAssembly(saved));
         savedDocumentJson = authoredJson(document);
         dirty = false;
         refreshAssemblies();
@@ -423,17 +506,21 @@ Rectangle {
             pendingPreviewJson = previewKey;
             previewStartMillis = playheadMillis < previewRangeStart || playheadMillis >= previewRangeEnd ? previewRangeStart : playheadMillis;
             playbackOwned = true;
-            soundAssemblyController.prepareRangePreview(revision, previewRangeStart, previewRangeEnd);
+            const fullTimeline = previewRangeStart === 0 && previewRangeEnd === durationMillis;
+            soundAssemblyController.prepareRangePreview(revision, previewRangeStart, previewRangeEnd,
+                fullTimeline ? previewStartMillis : -1);
         }
     }
 
-    function exportMix(): void {
+    function exportMix(range: var): bool {
         commitFocusedInput();
         const revision = dirty ? saveRevision() : document;
-        if (!revision)
-            return;
+        if (!hasDocument || !revision || soundAssemblyController.running)
+            return false;
         exportDialog.revision = clone(revision);
+        exportDialog.timeRange = range ? clone(range) : null;
         exportDialog.open();
+        return true;
     }
 
     function keepMemory(): void {
@@ -538,7 +625,7 @@ Rectangle {
     function applySelectionResult(result: var): bool {
         if (!hasDocument || soundAssemblyController.running) return false;
         if (result.error) {
-            const messages = {capacity: qsTr("This edit would exceed the 256-clip limit."),
+            const messages = {capacity: qsTr("This edit would exceed the %1-clip limit.").arg(clipLimit),
                 duration: qsTr("This edit would exceed the four-hour timeline."),
                 empty: qsTr("Keep at least one clip in the project."),
                 split: qsTr("Place the playhead inside a selected clip before splitting."),
@@ -558,6 +645,33 @@ Rectangle {
 
     function setTrackValue(trackIndex: int, key: string, value: var): void {
         mutate(next => next.tracks[trackIndex][key] = value);
+    }
+
+    function openVolumeAutomation(stripId: string, isBus: bool): void {
+        const track = tracks[Math.max(0, selectedTrackIndex)];
+        volumeAutomationStripId = stripId || (track ? track.id : "");
+        volumeAutomationIsBus = isBus;
+        volumeAutomationVisible = true;
+    }
+
+    function applyVolumeAutomation(stripId: string, lane: var, isBus: bool): void {
+        const index = (isBus ? buses : tracks).findIndex(strip => strip.id === stripId);
+        if (!hasDocument || soundAssemblyController.running || index < 0)
+            return;
+        const position = playheadMillis;
+        const resume = previewCurrent && playbackOwned && player.playing;
+        if (resume) stopPlayback();
+        mutate(next => {
+            const strip = (isBus ? next.buses : next.tracks)[index];
+            if (!lane.enabled && !lane.points.length)
+                delete strip.volumeAutomation;
+            else
+                strip.volumeAutomation = lane;
+        });
+        if (resume) {
+            seekTo(position);
+            togglePlayback();
+        }
     }
 
     function openTrackMixer(trackIndex: int): void {
@@ -682,17 +796,17 @@ Rectangle {
     function pasteClips(): void {
         commitFocusedInput();
         if (!canPasteClips) return;
-        applySelectionResult(Selection.paste(tracks, clipClipboard, playheadMillis, () => backend.newAssemblyObjectId()));
+        applySelectionResult(Selection.paste(tracks, clipClipboard, playheadMillis, () => backend.newAssemblyObjectId(), clipLimit));
     }
 
     function duplicateSelectedClip(): void {
         commitFocusedInput();
-        applySelectionResult(Selection.duplicate(tracks, selectedClipIds, () => backend.newAssemblyObjectId()));
+        applySelectionResult(Selection.duplicate(tracks, selectedClipIds, () => backend.newAssemblyObjectId(), clipLimit));
     }
 
     function splitSelectedClip(): void {
         commitFocusedInput();
-        applySelectionResult(Selection.split(tracks, selectedClipIds, playheadMillis, () => backend.newAssemblyObjectId()));
+        applySelectionResult(Selection.split(tracks, selectedClipIds, playheadMillis, () => backend.newAssemblyObjectId(), clipLimit));
     }
 
     function moveSelectedClipToTrack(delta: int): void {
@@ -738,7 +852,7 @@ Rectangle {
 
     function addLibraryAsset(asset: var, role: string): void {
         commitFocusedInput();
-        if (!asset || asset.assemblyId || totalClipCount() >= 256)
+        if (!asset || asset.assemblyId || totalClipCount() >= clipLimit)
             return;
         if (!hasDocument) {
             const created = backend.createSoundAssembly((independentMode ? qsTr("Untitled project") : qsTr("New memory")), [asset.id], "sequence");
@@ -860,7 +974,7 @@ Rectangle {
     }
     function rippleDelete(allTracks: bool): void {
         commitFocusedInput();
-        const result = Selection.ripple(tracks, selectedClipIds, !!allTracks, () => backend.newAssemblyObjectId());
+        const result = Selection.ripple(tracks, selectedClipIds, !!allTracks, () => backend.newAssemblyObjectId(), clipLimit);
         if (applySelectionResult(result)) seekTo(result.position);
     }
 
@@ -871,9 +985,9 @@ Rectangle {
     }
     function togglePlayback(): void {
         commitFocusedInput();
-        if (soundAssemblyController.running) {
-            soundAssemblyController.cancel();
+        if (transportBusy) {
             pendingPreviewJson = "";
+            soundAssemblyController.cancel();
             return;
         }
         if (!hasDocument)
@@ -897,6 +1011,8 @@ Rectangle {
     }
     function seekTo(position: real): void {
         playheadMillis = Editing.clamp(Math.round(position), 0, durationMillis);
+        if (pendingPreviewJson === previewKey && soundAssemblyController.running)
+            previewStartMillis = playheadMillis < previewRangeStart || playheadMillis >= previewRangeEnd ? previewRangeStart : playheadMillis;
         if (playbackOwned && previewCurrent && player.active)
             player.seek(Math.round(Editing.clamp(playheadMillis - previewRangeStart, 0, previewRangeEnd - previewRangeStart)));
     }
@@ -904,10 +1020,20 @@ Rectangle {
     TimeRangeDialog {
         id: projectTime
         rangeMode: false; maximumMillis: workspace.durationMillis
-        contextKey: workspace.document ? String(workspace.document.assemblyId || "") : ""
+        contextKey: workspace.hasDocument ? workspace.document.id : ""
         onRequested: (start,end) => {
             workspace.seekTo(start);
             timelineFlick.contentX = Editing.clamp(workspace.laneXAtTime(start) - workspace.laneViewportWidth / 2, 0, Math.max(0, workspace.timelineWidth - workspace.laneViewportWidth));
+            workspace.forceActiveFocus();
+        }
+    }
+    TimeRangeDialog {
+        id: exactRange
+        maximumMillis: workspace.durationMillis
+        contextKey: workspace.hasDocument ? workspace.document.id : ""
+        onRequested: (start, end) => {
+            workspace.selectTimeRange(start, end);
+            workspace.fitSelection();
             workspace.forceActiveFocus();
         }
     }
@@ -919,10 +1045,10 @@ Rectangle {
         timelineFlick.contentX = 0;
     }
     function fitSelection(): void {
-        if (!selectionBounds)
+        if (!editingRange)
             return;
-        pixelsPerSecond = Editing.clamp((laneViewportWidth - 80) * 1000 / Math.max(10, selectionBounds.end - selectionBounds.start), 0.02, 800);
-        Qt.callLater(() => { if (selectionBounds) timelineFlick.contentX = Math.max(0, laneXAtTime(selectionBounds.start) - 40); });
+        pixelsPerSecond = Editing.clamp((laneViewportWidth - 80) * 1000 / Math.max(10, editingRange.end - editingRange.start), 0.02, 800);
+        Qt.callLater(() => { if (editingRange) timelineFlick.contentX = Math.max(0, laneXAtTime(editingRange.start) - 40); });
     }
     function zoomBy(factor: real): void {
         const anchor = Math.max(0, laneXAtTime(playheadMillis) - timelineFlick.contentX);
@@ -938,6 +1064,16 @@ Rectangle {
         assemblyWaveforms.setSources(ids);
     }
     onTracksChanged: refreshWaveforms()
+    onDurationMillisChanged: {
+        if (timeSelection && timeSelection.end > durationMillis) {
+            if (timeSelection.start < durationMillis)
+                timeSelection = {start: timeSelection.start, end: durationMillis};
+            else
+                clearTimeSelection();
+        }
+        if (playheadMillis > durationMillis)
+            playheadMillis = durationMillis;
+    }
     onLaneViewportWidthChanged: if (fitPending && visible) Qt.callLater(fitProject)
     onVisibleChanged: {
         if (visible && fitPending) Qt.callLater(fitProject);
@@ -951,11 +1087,15 @@ Rectangle {
         }
     }
     Keys.onPressed: event => {
-        if (!hasDocument || soundAssemblyController.running)
+        if (!hasDocument)
             return;
         const command = event.modifiers & (Qt.ControlModifier | Qt.MetaModifier);
         if (event.key === Qt.Key_Space && event.modifiers === Qt.NoModifier)
             togglePlayback();
+        else if (soundAssemblyController.running)
+            return;
+        else if (event.key === Qt.Key_Escape && timeSelection)
+            clearTimeSelection();
         else if (event.key === Qt.Key_S && !command)
             splitSelectedClip();
         else if (event.key === Qt.Key_M && !command)
@@ -1185,7 +1325,7 @@ Rectangle {
                         objectName: "assemblyAddSound"
                         source: "qrc:/EchoDesktop/icons/plus.svg"
                         toolTipText: qsTr("Add sound")
-                        enabled: (workspace.hasDocument || workspace.independentMode) && workspace.totalClipCount() < 256
+                        enabled: (workspace.hasDocument || workspace.independentMode) && workspace.totalClipCount() < workspace.clipLimit
                         onClicked: {
                             if (!workspace.sourcesVisible)
                                 sourceBrowser.sourceTab = workspace.independentMode ? 0 : 2;
@@ -1213,7 +1353,7 @@ Rectangle {
                         visible: workspace.independentMode
                         source: "qrc:/EchoDesktop/icons/dynamics.svg"
                         toolTipText: qsTr("AI audio repair")
-                        enabled: workspace.selectionCount === 1 && workspace.waveActionsEnabled
+                        enabled: !!workspace.timelineEditSelection && workspace.waveActionsEnabled
                         onClicked: workspace.audioRepairRequested()
                     }
                     EchoIconButton {
@@ -1279,6 +1419,18 @@ Rectangle {
                     }
 
                     EchoIconButton {
+                        objectName: "assemblyVolumeAutomationButton"
+                        source: "qrc:/EchoDesktop/icons/fade-equal-power.svg"
+                        toolTipText: qsTr("Volume automation")
+                        selected: workspace.volumeAutomationVisible
+                        enabled: workspace.hasDocument
+                        onClicked: {
+                            if (selected) workspace.volumeAutomationVisible = false;
+                            else workspace.openVolumeAutomation("", false);
+                        }
+                    }
+
+                    EchoIconButton {
                         source: "qrc:/EchoDesktop/icons/more-horizontal.svg"
                         toolTipText: qsTr("Assembly actions")
                         enabled: workspace.hasDocument
@@ -1292,6 +1444,11 @@ Rectangle {
                         text: qsTr("Mixdown…")
                         enabled: workspace.hasDocument && !soundAssemblyController.running
                         onTriggered: workspace.exportMix()
+                    }
+                    MenuItem {
+                        text: qsTr("Export time selection…")
+                        enabled: !!workspace.selectedTimeRange && !soundAssemblyController.running
+                        onTriggered: workspace.exportMix(workspace.selectedTimeRange)
                     }
                     MenuItem {
                         text: qsTr("Archive assembly")
@@ -1332,62 +1489,23 @@ Rectangle {
                         onClicked: workspace.addTrack()
                     }
                 }
-                Item {
+                SoundAssemblyRuler {
+                    id: ruler
                     x: workspace.trackHeaderWidth
                     width: parent.width - x
                     height: parent.height
-                    clip: true
-                    Repeater {
-                        model: Math.ceil(parent.width / workspace.tickStepPixels) + 2
-                        delegate: Item {
-                            required property int index
-                            readonly property int tick: workspace.firstVisibleTick + index
-                            x: Theme.timelineEndPadding + tick * workspace.tickStepPixels - workspace.scrollPosition
-                            width: 1
-                            height: parent.height
-                            Rectangle {
-                                anchors.bottom: parent.bottom
-                                width: 1
-                                height: 9
-                                color: Theme.borderStrong
-                            }
-                            Text {
-                                x: parent.x + 5 + implicitWidth <= parent.parent.width - Theme.spaceXs
-                                    ? 5 : -implicitWidth - 5
-                                y: 6
-                                text: workspace.tickStepSeconds < 1 ? (tick * workspace.tickStepSeconds).toFixed(1) + " s" : workspace.formatTime(tick * workspace.tickStepSeconds * 1000)
-                                color: Theme.textMuted
-                                font.pixelSize: 9
-                                font.family: "Menlo"
-                            }
-                        }
-                    }
-                    Rectangle {
-                        x: workspace.laneXAtTime(workspace.playheadMillis) - workspace.scrollPosition - width / 2
-                        anchors.bottom: parent.bottom
-                        width: 8
-                        height: 8
-                        rotation: 45
-                        color: Theme.accent
-                    }
-                    MouseArea {
-                        anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
-                        onPressed: mouse => {
-                            workspace.forceActiveFocus();
-                            workspace.seekTo(workspace.timeAtLaneX(mouse.x + workspace.scrollPosition));
-                        }
-                        onPositionChanged: mouse => {
-                            if (pressed)
-                                workspace.seekTo(workspace.timeAtLaneX(mouse.x + workspace.scrollPosition));
-                        }
-                    }
+                    workspace: workspace
                 }
             }
             SoundAssemblyMarkerLane {
                 Layout.fillWidth: true
                 Layout.preferredHeight: 28
                 visible: workspace.markers.length > 0
+                workspace: workspace
+            }
+            AssemblyVolumeAutomation {
+                Layout.fillWidth: true
+                visible: workspace.volumeAutomationVisible && workspace.hasDocument
                 workspace: workspace
             }
             Item {
@@ -1416,7 +1534,7 @@ Rectangle {
                                 automationEditing: workspace.automationEditing
                                 sourceAssets: workspace.libraryAssets
                                 clipSources: workspace.document.clipSources || []
-                                waveforms: assemblyWaveforms.waveforms
+                                waveforms: assemblyWaveforms.sourceWaveforms
                                 snapPosition: workspace.snapPosition
                                 horizontalOffset: timelineFlick.contentX
                                 viewportWidth: timelineFlick.width
@@ -1451,6 +1569,7 @@ Rectangle {
                                     })
                                 onTrackDeleteRequested: workspace.deleteTrack(trackIndex)
                                 onTrackMixerRequested: workspace.openTrackMixer(trackIndex)
+                                onVolumeAutomationRequested: workspace.openVolumeAutomation(modelData.id, false)
                                 onClipSelected: (trackIndex, clipId, modifiers, preserve) => workspace.selectClip(trackIndex, clipId, modifiers, preserve)
                                 onClipPatchRequested: (clipId, patch, kind) => workspace.patchClip(clipId, patch, kind)
                                 onContextRequested: clipMenu.popup()
@@ -1474,6 +1593,14 @@ Rectangle {
                     width: parent.width - x
                     height: parent.height
                     clip: true
+                    Rectangle {
+                        visible: !!ruler.shownRange
+                        x: ruler.shownRange ? workspace.laneXAtTime(ruler.shownRange.start) - workspace.scrollPosition : 0
+                        width: ruler.shownRange ? workspace.laneXAtTime(ruler.shownRange.end) - workspace.laneXAtTime(ruler.shownRange.start) : 0
+                        height: parent.height
+                        color: Qt.alpha(Theme.accent, 0.14)
+                        border.color: Qt.alpha(Theme.accent, 0.5)
+                    }
                     Repeater {
                         model: Math.ceil(parent.width / workspace.tickStepPixels) + 2
                         delegate: Rectangle {
@@ -1516,8 +1643,8 @@ Rectangle {
                     spacing: 6
                     EchoIconButton {
                         objectName: "assemblyPreviewButton"
-                        text: soundAssemblyController.running ? qsTr("Cancel") : workspace.playbackOwned && player.playing ? qsTr("Pause") : qsTr("Preview")
-                        source: soundAssemblyController.running ? "qrc:/EchoDesktop/icons/stop.svg"
+                        text: workspace.transportBusy ? qsTr("Cancel") : workspace.playbackOwned && player.playing ? qsTr("Pause") : qsTr("Preview")
+                        source: workspace.transportBusy ? "qrc:/EchoDesktop/icons/stop.svg"
                               : workspace.playbackOwned && player.playing ? "qrc:/EchoDesktop/icons/pause.svg"
                               : "qrc:/EchoDesktop/icons/play.svg"
                         toolTipText: text
@@ -1540,8 +1667,27 @@ Rectangle {
                         objectName: "goToProjectTimeButton"
                         source: "qrc:/EchoDesktop/icons/clock.svg"
                         toolTipText: qsTr("Go to time")
-                        enabled: workspace.durationMillis > 0 && !soundAssemblyController.running
+                        enabled: workspace.durationMillis > 0 && !workspace.transportBusy
                         onClicked: projectTime.present(workspace.playheadMillis,workspace.playheadMillis)
+                    }
+                    EchoIconButton {
+                        objectName: "assemblyExactRangeButton"
+                        source: "qrc:/EchoDesktop/icons/crop.svg"
+                        toolTipText: qsTr("Select exact time range · Shift-drag the ruler")
+                        accessibleName: qsTr("Select exact time range")
+                        enabled: workspace.durationMillis > 0 && !soundAssemblyController.running
+                        onClicked: {
+                            const range = workspace.editingRange;
+                            const start = Math.min(workspace.playheadMillis, Math.max(0, workspace.durationMillis - 1000));
+                            exactRange.present(range ? range.start : start,
+                                range ? range.end : Math.min(workspace.durationMillis, start + 1000));
+                        }
+                    }
+                    EchoIconButton {
+                        source: "qrc:/EchoDesktop/icons/clear-selection.svg"
+                        toolTipText: qsTr("Clear time selection")
+                        visible: !!workspace.timeSelection
+                        onClicked: workspace.clearTimeSelection()
                     }
                     EchoIconButton {
                         source: "qrc:/EchoDesktop/icons/stop.svg"
@@ -1589,14 +1735,14 @@ Rectangle {
                     EchoIconButton {
                         source: "qrc:/EchoDesktop/icons/fit-selection.svg"
                         toolTipText: qsTr("Fit selection")
-                        enabled: workspace.selectedClip !== null
+                        enabled: !!workspace.editingRange
                         onClicked: workspace.fitSelection()
                     }
                     EchoIconButton {
                         source: "qrc:/EchoDesktop/icons/play.svg"
                         toolTipText: qsTr("Preview selection range")
                         selected: workspace.previewSelection || workspace.previewMarkerId.length > 0
-                        enabled: workspace.selectedClip !== null && !soundAssemblyController.running
+                        enabled: !!workspace.editingRange && !soundAssemblyController.running
                         onClicked: {
                             const wasRange = workspace.previewSelection || workspace.previewMarkerId.length > 0;
                             workspace.previewMarkerId = "";
@@ -1773,17 +1919,18 @@ Rectangle {
     Connections {
         target: soundAssemblyController
         function onStateChanged(): void {
-            if (!soundAssemblyController.running && workspace.pendingPreviewJson) {
-                if (soundAssemblyController.hasPreview && !soundAssemblyController.errorText) {
-                    workspace.previewDocumentJson = workspace.pendingPreviewJson;
-                    if (workspace.previewCurrent && workspace.visible) {
-                        workspace.playbackOwned = true;
-                        soundAssemblyController.playPreview(Math.round(workspace.previewStartMillis - workspace.previewRangeStart));
-                    } else
-                        workspace.stopPlayback();
-                }
-                workspace.pendingPreviewJson = "";
-            }
+            if (!workspace.pendingPreviewJson || workspace.transportBusy)
+                return;
+            const readyKey = workspace.pendingPreviewJson;
+            workspace.pendingPreviewJson = "";
+            if (!soundAssemblyController.hasPreview || soundAssemblyController.errorText)
+                return;
+            workspace.previewDocumentJson = readyKey;
+            if (workspace.previewCurrent && workspace.visible) {
+                workspace.playbackOwned = true;
+                soundAssemblyController.playPreview(Math.round(workspace.previewStartMillis - workspace.previewRangeStart));
+            } else
+                workspace.stopPlayback();
         }
         function onMemorySaved(assemblyId): void {
             workspace.memorySavedNotice = true;

@@ -1,5 +1,6 @@
 #include "echo/audio/low_cut_filter.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <numbers>
@@ -26,6 +27,23 @@ float measured_rms(std::uint16_t cutoff_hertz, float tone_hertz) {
     return static_cast<float>(std::sqrt(energy / static_cast<double>(measured)));
 }
 
+float residual_after_edit() {
+    constexpr std::uint32_t sample_rate = 48'000;
+    constexpr std::uint32_t edit_end = 6000;
+    echo::audio::LowCutFilter original(80, sample_rate, 1), edited(80, sample_rate, 1);
+    float peak = 0;
+    for (std::uint32_t frame = 0; frame < sample_rate; ++frame) {
+        const float time = static_cast<float>(frame);
+        const float dry = 0.14F * std::sin(0.011F * time) + 0.18F * std::sin(0.079F * time);
+        const float wet = frame < edit_end ? 0.08F * std::sin(0.079F * time) : dry;
+        const float difference = original.process_sample(dry, 0) - edited.process_sample(wet, 0);
+        if (frame >= edit_end + sample_rate / 10) {
+            peak = std::max(peak, std::abs(difference));
+        }
+    }
+    return peak;
+}
+
 } // namespace
 
 int main() {
@@ -43,6 +61,16 @@ int main() {
             "unexpected low-cut response: 20 Hz=%f, 1000 Hz=%f\n",
             below_cutoff,
             above_cutoff
+        );
+        return 1;
+    }
+
+    const float residual = residual_after_edit();
+    if (residual > 1.0e-7F) {
+        std::fprintf(
+            stderr,
+            "low-cut roundoff persisted after rejoining dry audio: %g\n",
+            static_cast<double>(residual)
         );
         return 1;
     }

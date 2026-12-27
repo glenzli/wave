@@ -129,6 +129,9 @@ class AssemblyPlaybackSession::Impl {
             std::array<std::uint64_t, AssemblyMixer::block_frames> positions{};
             while (!stopped_.load()) {
                 apply_mix();
+                // A seek can arrive between reposition() and a source read.
+                // Keep that read tied to the position it actually represents.
+                const auto generation = requested_.load();
                 if (reposition())
                     continue;
                 if (paused_.load() || ended_.load()) {
@@ -146,7 +149,6 @@ class AssemblyPlaybackSession::Impl {
                     });
                     continue;
                 }
-                const auto generation = requested_.load();
                 const auto first = mixer_.position_frames();
                 std::span<const float> block;
                 try {

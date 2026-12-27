@@ -7,6 +7,7 @@
 #include <QUrl>
 #include <QVariantMap>
 
+#include "assembly_stem_export.hpp"
 #include "echo/audio/assembly.hpp"
 #include <atomic>
 #include <cstdint>
@@ -21,16 +22,20 @@ class SoundAssemblyController : public QObject {
     Q_PROPERTY(QVariantMap exportOptions MEMBER export_options_)
     Q_PROPERTY(int reusedSourceCount READ reusedSourceCount NOTIFY stateChanged)
     Q_PROPERTY(bool running READ running NOTIFY stateChanged)
+    Q_PROPERTY(bool preparingPlayback READ preparingPlayback NOTIFY stateChanged)
     Q_PROPERTY(bool hasPreview READ hasPreview NOTIFY stateChanged)
     Q_PROPERTY(bool hasResult READ hasResult NOTIFY stateChanged)
     Q_PROPERTY(qreal progress READ progress NOTIFY progressChanged)
     Q_PROPERTY(QString outputPath READ outputPath NOTIFY stateChanged)
+    Q_PROPERTY(int stemCount READ stemCount NOTIFY stateChanged)
     Q_PROPERTY(qreal integratedLufs READ integratedLufs NOTIFY stateChanged)
     Q_PROPERTY(qreal truePeakDbtp READ truePeakDbtp NOTIFY stateChanged)
     Q_PROPERTY(QString errorText READ errorText NOTIFY stateChanged)
     Q_PROPERTY(int trackLimit READ trackLimit CONSTANT)
+    Q_PROPERTY(int clipLimit READ clipLimit CONSTANT)
     Q_PROPERTY(int busLimit READ busLimit CONSTANT)
     Q_PROPERTY(int insertLimit READ insertLimit CONSTANT)
+    Q_PROPERTY(int volumeAutomationPointLimit READ volumeAutomationPointLimit CONSTANT)
 
   public:
     explicit SoundAssemblyController(
@@ -41,9 +46,25 @@ class SoundAssemblyController : public QObject {
     ~SoundAssemblyController() override;
 
     Q_INVOKABLE void preparePreview(const QVariantMap& revision);
-    Q_INVOKABLE void
-    prepareRangePreview(const QVariantMap& revision, qint64 startMillis, qint64 endMillis);
-    Q_INVOKABLE void exportAssembly(const QVariantMap& revision, const QUrl& destination);
+    Q_INVOKABLE void prepareRangePreview(
+        const QVariantMap& revision,
+        qint64 startMillis,
+        qint64 endMillis,
+        qint64 firstPlayMillis = -1
+    );
+    Q_INVOKABLE void exportAssembly(
+        const QVariantMap& revision,
+        const QUrl& destination,
+        qint64 startMillis = 0,
+        qint64 endMillis = 0
+    );
+    Q_INVOKABLE void exportStems(
+        const QVariantMap& revision,
+        const QUrl& directory,
+        bool mixOutputs,
+        qint64 startMillis = 0,
+        qint64 endMillis = 0
+    );
     Q_INVOKABLE void saveToMemory(const QVariantMap& revision);
     Q_INVOKABLE void cancel();
     Q_INVOKABLE bool playPreview(qint64 startMillis = 0);
@@ -55,17 +76,29 @@ class SoundAssemblyController : public QObject {
     int trackLimit() const {
         return static_cast<int>(echo::audio::kMaximumAssemblyTracks);
     }
+    int clipLimit() const {
+        return static_cast<int>(echo::audio::kMaximumAssemblyClips);
+    }
     int busLimit() const {
         return static_cast<int>(echo::audio::kMaximumAssemblyBuses);
     }
     int insertLimit() const {
         return static_cast<int>(echo::audio::kMaximumAssemblyInserts);
     }
+    int volumeAutomationPointLimit() const {
+        return static_cast<int>(echo::audio::kMaximumVolumeAutomationPoints);
+    }
     [[nodiscard]] bool running() const;
+    bool preparingPlayback() const {
+        return preparing_playback_;
+    }
     [[nodiscard]] bool hasPreview() const;
     [[nodiscard]] bool hasResult() const;
     [[nodiscard]] qreal progress() const;
     [[nodiscard]] QString outputPath() const;
+    int stemCount() const {
+        return stem_count_;
+    }
     [[nodiscard]] qreal integratedLufs() const;
     [[nodiscard]] qreal truePeakDbtp() const;
     [[nodiscard]] QString errorText() const;
@@ -83,8 +116,11 @@ class SoundAssemblyController : public QObject {
         bool preview,
         bool preserveMemory = false,
         qint64 startMillis = 0,
-        qint64 endMillis = 0
+        qint64 endMillis = 0,
+        std::optional<AssemblyStemMode> stems = std::nullopt,
+        qint64 firstPlayMillis = -1
     );
+    void discardPreparingPlayback();
     void stopWorker();
     void reject(const QString& message);
 
@@ -95,8 +131,9 @@ class SoundAssemblyController : public QObject {
     std::atomic<std::uint64_t> generation_{0};
     int reused_source_count_ = 0;
     bool running_ = false;
-    bool has_preview_ = false;
+    bool preparing_playback_ = false;
     bool has_result_ = false;
+    int stem_count_ = 0;
     qreal progress_ = 0.0;
     std::optional<echo::audio::AssemblyMixPlan> preview_plan_;
     QVariantMap preview_revision_;

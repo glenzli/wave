@@ -611,6 +611,10 @@ mod ffi {
             job_id: &str,
         ) -> Result<Box<WaveTimelineEditCandidate>>;
         fn wave_timeline_edit_details(self: &WaveTimelineEditCandidate) -> Result<String>;
+        fn wave_timeline_edit_mix_source(
+            self: &WaveTimelineEditCandidate,
+            clip_id: &str,
+        ) -> Result<SoundAssemblyClipSourceWire>;
         fn audio_edit_timeline_accept(
             catalog_path: &str,
             candidate: &WaveTimelineEditCandidate,
@@ -831,6 +835,16 @@ mod ffi {
         fn session_sound_assembly(
             self: &LibrarySession,
             assembly_id: &str,
+        ) -> Result<SoundAssemblyRevisionWire>;
+        fn session_adopt_clip_speed(
+            self: &LibrarySession,
+            assembly_id: &str,
+            revision_id: i64,
+            clip_id: &str,
+            percent: u16,
+            path: &str,
+            sha256: &str,
+            title: &str,
         ) -> Result<SoundAssemblyRevisionWire>;
         /// Pages compact saved project history without resolving or rendering sources.
         fn session_sound_assembly_history(
@@ -1320,6 +1334,29 @@ impl LibrarySession {
     ) -> Result<ffi::SoundAssemblyRevisionWire, String> {
         self.sound_assembly(assembly_id)
             .map_err(|error| error.message)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn session_adopt_clip_speed(
+        &self,
+        assembly_id: &str,
+        revision_id: i64,
+        clip_id: &str,
+        percent: u16,
+        path: &str,
+        sha256: &str,
+        title: &str,
+    ) -> Result<ffi::SoundAssemblyRevisionWire, String> {
+        self.adopt_clip_speed(
+            assembly_id,
+            revision_id,
+            clip_id,
+            percent,
+            path,
+            sha256,
+            title,
+        )
+        .map_err(|error| error.message)
     }
 
     fn session_sound_assembly_history(

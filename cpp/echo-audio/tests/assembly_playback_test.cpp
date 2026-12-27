@@ -1,6 +1,9 @@
 #include "echo/audio/assembly_mixer.hpp"
 #include "echo/audio/assembly_playback.hpp"
 #include "echo/audio/offline_assembly_wav_renderer.hpp"
+#include "echo/audio/offline_wav_renderer.hpp"
+#include "echo/audio/prepared_pcm_source.hpp"
+#include <algorithm>
 #include <array>
 #include <cassert>
 #include <chrono>
@@ -122,6 +125,94 @@ void parity(const AssemblyMixPlan& plan) {
             );
     assert(stream.position_millis() == stream.duration_millis());
 }
+
+void growing_pcm(const std::filesystem::path& root) {
+    constexpr std::size_t header_bytes = 44;
+    constexpr std::size_t pcm_frame_bytes = 6;
+    const auto input_path = root / "two-levels.wav";
+    {
+        auto input = constant_wav(0.25F);
+        const auto split = header_bytes + (input.size() - header_bytes) / 2;
+        input.replace(split, std::string::npos, constant_wav(-0.5F), split);
+        std::ofstream(input_path, std::ios::binary) << input;
+    }
+    MemorySink pcm;
+    OfflineWavRenderer::prepare_mix_source(input_path.string(), {}, pcm, 0);
+    const auto full_path = root / "prepared.wav";
+    {
+        std::ofstream full(full_path, std::ios::binary);
+        full.write(
+            reinterpret_cast<const char*>(pcm.bytes_.data()),
+            static_cast<std::streamsize>(pcm.bytes_.size())
+        );
+    }
+    AssemblyMixPlan complete;
+    complete.limiter_enabled = false;
+    complete.tracks = {AssemblyTrackMix{
+        .clips = {{
+            .path = full_path.string(),
+            .source_end_millis = 1000,
+        }}
+    }};
+    AssemblyMixer reference(complete);
+
+    const auto staging_path = root / "growing.wav";
+    auto source = std::make_shared<PreparedPcmSource>(staging_path.string());
+    auto growing = complete;
+    auto& clip = growing.tracks[0].clips[0];
+    clip.path = staging_path.string();
+    clip.preparing_source = source;
+    std::ofstream out(staging_path, std::ios::binary);
+    std::size_t written = 0;
+    const auto publish = [&](std::size_t frames) {
+        const auto end = header_bytes + frames * pcm_frame_bytes;
+        out.write(
+            reinterpret_cast<const char*>(pcm.bytes_.data() + written),
+            static_cast<std::streamsize>(end - written)
+        );
+        out.flush();
+        assert(out.good());
+        written = end;
+        source->publish_bytes(end);
+    };
+
+    AssemblyPlaybackSession playback(growing, false);
+    std::array<float, 512> buffer{};
+    const auto compare = [&](std::uint64_t at) {
+        until([&] { return playback.buffered_frames() >= buffer.size() / 2; });
+        assert(playback.error().empty());
+        assert(playback.position_millis() == at);
+        assert(playback.read(buffer.data(), buffer.size() / 2) == buffer.size() / 2);
+        reference.seek(at);
+        const auto expected = reference.next();
+        assert(std::equal(buffer.begin(), buffer.end(), expected.begin()));
+    };
+    publish(8192);
+    compare(0);
+    playback.seek(800);
+    until([&] { return playback.position_millis() == 800; });
+    assert(playback.read(buffer.data(), buffer.size() / 2) == 0);
+    playback.seek(20);
+    until([&] { return playback.position_millis() == 20; });
+    compare(20);
+    playback.seek(960);
+    until([&] { return playback.position_millis() == 960; });
+    publish(48000);
+    out.close();
+    source->finish();
+    compare(960);
+    playback.stop();
+
+    // A failed writer must wake a producer whose first source never arrived.
+    const auto failed = std::make_shared<PreparedPcmSource>((root / "failed.wav").string());
+    clip.path = failed->staging_path();
+    clip.preparing_source = failed;
+    AssemblyPlaybackSession waiting(growing, false);
+    failed->fail();
+    until([&] { return !waiting.error().empty(); });
+    assert(waiting.read(buffer.data(), buffer.size() / 2) == 0);
+}
+
 void bus_routing(const AssemblyClipSource& input) {
     AssemblyMixPlan plan;
     plan.limiter_enabled = false;
@@ -154,6 +245,13 @@ void bus_routing(const AssemblyClipSource& input) {
     controls.bus_count = 0;
     assert(!mixer.update_mix(controls));
     parity(plan);
+
+    auto automated = plan;
+    automated.tracks[0].volume_automation = {true, {{0, 0}, {750, -900}, {1000, 0}}};
+    automated.buses[0].volume_automation = {true, {{0, -100}, {1000, -800}}};
+    automated.render_start_millis = 115;
+    automated.render_end_millis = 785;
+    parity(automated);
 
     // A high-pass rejects the DC fixture even after input from both routes.
     CompressorAdjustment compressor{.enabled = true, .threshold_centibels = -3000};
@@ -264,6 +362,14 @@ void repeated_boundary_recovery(AssemblyClipSource clip) {
             .clips = std::vector<AssemblyClipSource>(32, clip)
         }
     );
+    // Keep the overlapping test window and fill the rest of the capacity with
+    // earlier clips so the session also validates a complete maximum-size plan.
+    const auto overlapping_clips = plan.tracks.size() * plan.tracks.front().clips.size();
+    for (std::size_t index = overlapping_clips; index < kMaximumAssemblyClips; ++index) {
+        auto earlier = clip;
+        earlier.timeline_start_millis = index * 1000;
+        plan.tracks[index % plan.tracks.size()].clips.push_back(std::move(earlier));
+    }
     for (int cycle = 0; cycle < 12; ++cycle) {
         // Fail at different block boundaries, then retry with a fresh renderer/session.
         int blocks = 0;
@@ -301,8 +407,9 @@ void repeated_boundary_recovery(AssemblyClipSource clip) {
     } catch (const std::invalid_argument&) {
         rejected = true;
     }
-    assert(rejected); // The 257th clip must fail before opening any source.
-    std::cout << "12 cancellation/retry/seek/stop cycles at 4-hour/256-clip boundary passed\n";
+    assert(rejected); // The first clip beyond the capacity must fail before opening any source.
+    std::cout << "12 cancellation/retry/seek/stop cycles at 4 hours and " << kMaximumAssemblyClips
+              << " clips passed\n";
 }
 
 int main() {
@@ -316,6 +423,7 @@ int main() {
         file << constant_wav(0.3F);
     }
     AssemblyClipSource clip{.path = source.string(), .source_end_millis = 1000};
+    growing_pcm(root);
     live_mixing(clip, root);
     bus_routing(clip);
     repeated_boundary_recovery(clip);

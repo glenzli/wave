@@ -19,6 +19,7 @@ use std::{
 use uuid::Uuid;
 
 type Result<T> = std::result::Result<T, SessionError>;
+mod denoise_transition;
 pub(crate) mod timeline;
 
 fn error(message: impl std::fmt::Display) -> SessionError {
@@ -105,6 +106,8 @@ struct Artifact {
     path: PathBuf,
     sha256: String,
     blake3: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    edge_transition: Option<denoise_transition::Evidence>,
 }
 #[derive(Debug)]
 pub struct WaveAudioEditCandidate {
@@ -276,20 +279,38 @@ pub(crate) fn audio_edit_generate(
             if !request.roles().contains(&artifact.role.as_str()) {
                 return Err(error("unexpected audio edit role"));
             }
+            let (wav, sha256, edge_transition) =
+                if request.kind == "denoise" && request.target.is_some() {
+                    let (wav, frames_per_edge) = denoise_transition::blend(
+                        &input,
+                        &result.input_sha256,
+                        &artifact.wav,
+                        result.geometry.frames,
+                    )?;
+                    let sha256 = denoise_transition::sha256(&wav);
+                    let evidence = denoise_transition::Evidence {
+                        frames_per_edge,
+                        model_output_sha256: artifact.sha256,
+                    };
+                    (wav, sha256, Some(evidence))
+                } else {
+                    (artifact.wav, artifact.sha256, None)
+                };
             let path = directory.join(format!("{}.wav", artifact.role));
             let mut file = fs::OpenOptions::new()
                 .create_new(true)
                 .write(true)
                 .open(&path)
                 .map_err(error)?;
-            file.write_all(&artifact.wav).map_err(error)?;
+            file.write_all(&wav).map_err(error)?;
             file.sync_all().map_err(error)?;
-            let blake3 = blake3::hash(&artifact.wav).to_hex().to_string();
+            let blake3 = blake3::hash(&wav).to_hex().to_string();
             artifacts.push(Artifact {
                 role: artifact.role,
                 path,
-                sha256: artifact.sha256,
+                sha256,
                 blake3,
+                edge_transition,
             });
         }
         let job_id = result.runtime.job.id.clone();
@@ -453,7 +474,7 @@ fn owned_source(
         "range":{"start_ms":candidate.request.start_ms,"end_ms":candidate.request.end_ms},"target":candidate.request.target,
         "geometry":{"sample_rate_hz":48000,"channels":2,"frames":candidate.frames},
         "input_sha256":candidate.input_sha256,"output_sha256":artifact.sha256,"output_blake3":artifact.blake3,
-        "disclosure_kinds":kinds,"runtime":candidate.runtime});
+        "edge_transition":artifact.edge_transition,"disclosure_kinds":kinds,"runtime":candidate.runtime});
     echo_catalog::record_audio_edit_receipt(tx, id, &receipt)?;
     Ok(id)
 }

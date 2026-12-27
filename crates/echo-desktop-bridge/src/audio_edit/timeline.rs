@@ -4,6 +4,8 @@ use super::{
     Request, Result, Target, WaveAudioEditCandidate, admit_sources, audio_edit_generate, catalog,
     checked, error, now_millis, root_for, source_identity, target_revision,
 };
+use crate::ffi::SoundAssemblyClipSourceWire;
+use crate::session::unadjusted_assembly_source;
 use crate::timeline_plan::{Compiled, Plan, Sound};
 use echo_core::{
     CoreError, CoreErrorKind, GeneratedAudioCandidate, InferRuntimeConfig, SoundMaterialModel,
@@ -110,17 +112,46 @@ pub(crate) fn audio_edit_timeline_preflight(
         let request = pinned_request(request, &plan, &compiled)?;
         let catalog = catalog(catalog_path)?;
         let root = root_for(&catalog)?;
-        let (path, hash) = catalog.with_transaction(|tx| -> Result<_> {
-            let ids = source_identity(tx, &root, &request)?;
+        let target = target(&request)?;
+        let (path, hash, mix_preview) = catalog.with_transaction(|tx| -> Result<_> {
+            let (path, hash) = source_identity(tx, &root, &request)?;
             // Check fades, gain and destination capacity before spending a model job.
-            let target = target(&request)?;
             let base = target_revision(tx, target)?;
-            arrange(base.assembly, target, &compiled, compiled.denoise.then_some(request.asset_id), compiled.sound.as_ref().map(|_| request.asset_id), "Sound effects")?;
-            Ok(ids)
+            let (proposed, edited_ids) = arrange(
+                base.assembly,
+                target,
+                &compiled,
+                compiled.denoise.then(AssetId::new),
+                compiled.sound.as_ref().map(|_| request.asset_id),
+                "Sound effects",
+            )?;
+            let mix_preview =
+                if !compiled.trim && compiled.edits_selection() && compiled.sound.is_none() {
+                    proposed
+                    .tracks()
+                    .iter()
+                    .find(|track| track.id() == target.track_id)
+                    .map(|track| json!({
+                        "clips": track.clips(),
+                        "replacement_clip_id": edited_ids.first().filter(|_| compiled.denoise),
+                    }))
+                } else {
+                    None
+                };
+            Ok((path, hash, mix_preview))
         })?;
         let audition_end_ms = request.end_ms.min(request.start_ms + MAX_AUDITION_MILLIS);
-        serde_json::to_string(&json!({"path":path,"source_blake3":hash.to_string(),"prepare_audio":compiled.edits_selection(),"start_ms":request.start_ms,"end_ms":audition_end_ms})).map_err(error)
-    })().map_err(|e| e.message)
+        serde_json::to_string(&json!({
+            "path": path,
+            "source_blake3": hash.to_string(),
+            "prepare_audio": compiled.edits_selection(),
+            "start_ms": request.start_ms,
+            "end_ms": audition_end_ms,
+            "mix_preview": mix_preview,
+        }))
+        .map_err(error)
+    })()
+    .map_err(|e| e.message)
 }
 
 fn generate_sound(
@@ -218,6 +249,25 @@ impl WaveTimelineEditCandidate {
             "sound_path":self.sound.as_ref().map(|_| &self.sound_path),"sound_duration_ms":compiled.sound.map(|sound| u64::from(sound.duration_seconds)*1000),
             "placement":compiled.placement
         })).map_err(|e| e.to_string())
+    }
+
+    pub(crate) fn wave_timeline_edit_mix_source(
+        &self,
+        clip_id: &str,
+    ) -> std::result::Result<SoundAssemblyClipSourceWire, String> {
+        let candidate = self
+            .denoised
+            .as_ref()
+            .ok_or("denoised candidate is missing")?;
+        let artifact = candidate
+            .artifacts
+            .first()
+            .ok_or("denoised audio is missing")?;
+        Ok(unadjusted_assembly_source(
+            clip_id,
+            &artifact.path,
+            u64::from(candidate.frames) / 48,
+        ))
     }
 }
 

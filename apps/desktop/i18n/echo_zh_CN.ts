@@ -272,6 +272,38 @@
     <context>
         <name>AssemblyExportDialog</name>
         <message>
+            <source>Export multitrack audio</source>
+            <translation>导出多轨音频</translation>
+        </message>
+        <message>
+            <source>Output</source>
+            <translation>输出</translation>
+        </message>
+        <message>
+            <source>Mixdown</source>
+            <translation>混缩</translation>
+        </message>
+        <message>
+            <source>Separate tracks</source>
+            <translation>逐轨导出</translation>
+        </message>
+        <message>
+            <source>Buses and direct tracks</source>
+            <translation>总线和直出轨道</translation>
+        </message>
+        <message>
+            <source>Choose a folder for stems</source>
+            <translation>选择分轨导出文件夹</translation>
+        </message>
+        <message>
+            <source>Each track includes its inserts, fader and pan. All files start at the same time.</source>
+            <translation>每轨包含其插入效果、推子和声像。所有文件从同一时间开始。</translation>
+        </message>
+        <message>
+            <source>Bus stems include their routing and effects. Tracks routed to the main output get separate files.</source>
+            <translation>总线分轨保留路由和效果。直达主输出的轨道各自导出。</translation>
+        </message>
+        <message>
             <location filename="../qml/AssemblyExportDialog.qml" line="+17" />
             <source>Audio file (*.%1)</source>
             <translation>音频文件 (*.%1)</translation>
@@ -306,6 +338,10 @@
             <location line="+2" />
             <source>Source labels stay embedded in the delivered audio.</source>
             <translation>导出的音频会保留嵌入的来源标记。</translation>
+        </message>
+        <message>
+            <source>Time selection · %1 – %2</source>
+            <translation>时间选区 · %1 – %2</translation>
         </message>
     </context>
     <context>
@@ -3349,8 +3385,8 @@
             <translation>请先完成音频修复确认，再关闭窗口。</translation>
         </message>
         <message>
-            <source>Select one audio source or a single timeline clip first.</source>
-            <translation>请先选择一个音频素材或单个时间轴片段。</translation>
+            <source>Select an audio source or a range within one timeline clip.</source>
+            <translation>请选择音频素材，或选择单个时间轴片段内的一段时间。</translation>
         </message>
         <message>
             <source>Connect external Codex</source>
@@ -3375,6 +3411,10 @@
         <message>
             <source>Wave is connected. Open a new Codex conversation to use the selected timeline clip.</source>
             <translation>Wave 已连接。在新的 Codex 对话中可操作当前选中的时间轴片段。</translation>
+        </message>
+        <message>
+            <source>Export time selection…</source>
+            <translation>导出时间选区…</translation>
         </message>
     </context>
     <context>
@@ -3623,24 +3663,6 @@
             <location line="+84" />
             <source>Apply</source>
             <translation>应用</translation>
-        </message>
-    </context>
-    <context>
-        <name>Main</name>
-        <message>
-            <location filename="../qml/Main.qml" line="+19" />
-            <source>Echo</source>
-            <translation>Echo</translation>
-        </message>
-        <message>
-            <location line="+160" />
-            <source>Layered assembly</source>
-            <translation>分层编排</translation>
-        </message>
-        <message>
-            <location line="+0" />
-            <source>Sound sequence</source>
-            <translation>声音序列</translation>
         </message>
     </context>
     <context>
@@ -4309,6 +4331,10 @@
             <location line="-147" />
             <source>The audio output device does not support this format.</source>
             <translation>音频输出设备不支持此格式。</translation>
+        </message>
+        <message>
+            <source>Could not play this audio. Check that its source is available.</source>
+            <translation>无法播放此音频，请检查源音频是否可用。</translation>
         </message>
     </context>
     <context>
@@ -5502,6 +5528,10 @@
     <context>
         <name>SoundAssemblyController</name>
         <message>
+            <source>Choose a local folder for stems.</source>
+            <translation>请选择本地文件夹用于分轨导出。</translation>
+        </message>
+        <message>
             <location filename="../src/sound_assembly_controller.cpp" line="+249" />
             <source>The preview range is invalid.</source>
             <translation>试听范围无效。</translation>
@@ -5535,9 +5565,21 @@
             <source>The mixer routing or insert settings are invalid.</source>
             <translation>混音路由或插入效果设置无效。</translation>
         </message>
+        <message>
+            <source>The mixdown range is invalid.</source>
+            <translation>混音导出范围无效。</translation>
+        </message>
+        <message>
+            <source>The selected range extends beyond the mix.</source>
+            <translation>所选范围超出了混音时长。</translation>
+        </message>
     </context>
     <context>
         <name>SoundAssemblyInspector</name>
+        <message>
+            <source>Change clip speed…</source>
+            <translation>更改片段速度…</translation>
+        </message>
         <message>
             <location filename="../qml/SoundAssemblyInspector.qml" line="+81" />
             <source>Clip inspector</source>
@@ -5930,9 +5972,17 @@
             <source>Open track mixer</source>
             <translation>打开轨道混音器</translation>
         </message>
+        <message>
+            <source>Volume automation</source>
+            <translation>音量自动化</translation>
+        </message>
     </context>
     <context>
         <name>SoundAssemblyWorkspace</name>
+        <message>
+            <source>Exported %1 stems to %2</source>
+            <translation>已将 %1 个分轨文件导出到 %2</translation>
+        </message>
         <message>
             <location filename="../qml/SoundAssemblyWorkspace.qml" line="+1491" />
             <source>Reload the latest project version?</source>
@@ -6025,8 +6075,8 @@
         </message>
         <message>
             <location line="+84" />
-            <source>This edit would exceed the 256-clip limit.</source>
-            <translation>此操作将超出 256 个片段的上限。</translation>
+            <source>This edit would exceed the %1-clip limit.</source>
+            <translation>此操作将超出 %1 个片段的上限。</translation>
         </message>
         <message>
             <location line="+1" />
@@ -6274,6 +6324,26 @@
         <message>
             <source>Mixer</source>
             <translation>混音器</translation>
+        </message>
+        <message>
+            <source>Clear time selection</source>
+            <translation>清除时间选区</translation>
+        </message>
+        <message>
+            <source>Export time selection…</source>
+            <translation>导出时间选区…</translation>
+        </message>
+        <message>
+            <source>Select exact time range</source>
+            <translation>精确选择时间范围</translation>
+        </message>
+        <message>
+            <source>Select exact time range · Shift-drag the ruler</source>
+            <translation>精确选择时间范围 · 按住 Shift 拖动标尺</translation>
+        </message>
+        <message>
+            <source>Volume automation</source>
+            <translation>音量自动化</translation>
         </message>
     </context>
     <context>
@@ -9732,6 +9802,46 @@ Role: %6</source>
     <context>
         <name>WaveAssistantDock</name>
         <message>
+            <source>Edit target</source>
+            <translation>编辑目标</translation>
+        </message>
+        <message>
+            <source>Choose a clip</source>
+            <translation>选择一个片段</translation>
+        </message>
+        <message>
+            <source>No clip covers this range</source>
+            <translation>没有片段覆盖该区间</translation>
+        </message>
+        <message>
+            <source>Edit range %1</source>
+            <translation>编辑范围 %1</translation>
+        </message>
+        <message>
+            <source>Unsaved changes</source>
+            <translation>有未保存的更改</translation>
+        </message>
+        <message>
+            <source>Saved</source>
+            <translation>已保存</translation>
+        </message>
+        <message>
+            <source>Undo</source>
+            <translation>撤销</translation>
+        </message>
+        <message>
+            <source>Redo</source>
+            <translation>重做</translation>
+        </message>
+        <message>
+            <source>Save project</source>
+            <translation>保存工程</translation>
+        </message>
+        <message>
+            <source>Open project…</source>
+            <translation>打开工程…</translation>
+        </message>
+        <message>
             <source>AI conversation</source>
             <translation>AI 会话</translation>
         </message>
@@ -9999,6 +10109,18 @@ Role: %6</source>
             <source>Prepare audition</source>
             <translation>准备试听</translation>
         </message>
+        <message>
+            <source>Start workflow</source>
+            <translation>启动工作流</translation>
+        </message>
+        <message>
+            <source>Workflow started</source>
+            <translation>工作流已启动</translation>
+        </message>
+        <message>
+            <source>Volume point · %1 · %2</source>
+            <translation>音量点 · %1 · %2</translation>
+        </message>
     </context>
     <context>
         <name>WaveAssistantModelPicker</name>
@@ -10223,6 +10345,10 @@ Role: %6</source>
             <source>The saved clip processing could not be resolved.</source>
             <translation>无法读取片段已保存的处理设置。</translation>
         </message>
+        <message>
+            <source>The project mix could not be prepared for audition.</source>
+            <translation>无法准备工程混音试听。</translation>
+        </message>
     </context>
     <context>
         <name>WaveAudioEditDialog</name>
@@ -10350,6 +10476,10 @@ Role: %6</source>
             <source>Vocals replace the selected interval. Accompaniment is added on a new aligned track.</source>
             <translation>人声替换所选区间，伴奏添加至新的时间对齐轨道。</translation>
         </message>
+        <message>
+            <source>Switch takes during playback to compare at the same time.</source>
+            <translation>播放时切换试听版本，从同一时间位置对比。</translation>
+        </message>
     </context>
     <context>
         <name>WaveSourceRail</name>
@@ -10458,6 +10588,46 @@ Role: %6</source>
         <message>
             <source>Sound effects</source>
             <translation>音效</translation>
+        </message>
+        <message>
+            <source>Switch takes during playback to compare at the same time.</source>
+            <translation>播放时切换试听版本，从同一时间位置对比。</translation>
+        </message>
+        <message>
+            <source>Compare the edit with the other tracks and bus effects in place.</source>
+            <translation>保留其他轨道和总线效果，对比编辑前后的混音。</translation>
+        </message>
+        <message>
+            <source>Listening window %1</source>
+            <translation>试听范围 %1</translation>
+        </message>
+        <message>
+            <source>Isolated clip</source>
+            <translation>单独听片段</translation>
+        </message>
+        <message>
+            <source>Original mix</source>
+            <translation>原始混音</translation>
+        </message>
+        <message>
+            <source>Preparing the mix audition…</source>
+            <translation>正在准备混音试听…</translation>
+        </message>
+        <message>
+            <source>Project mix</source>
+            <translation>工程混音</translation>
+        </message>
+        <message>
+            <source>Proposed mix · %1</source>
+            <translation>提案混音 · %1</translation>
+        </message>
+        <message>
+            <source>Volume automation</source>
+            <translation>音量自动化</translation>
+        </message>
+        <message>
+            <source>The project changed. Ask again before applying the automation.</source>
+            <translation>工程已有变动，请根据当前工程重新请求自动化。</translation>
         </message>
     </context>
     <context>
@@ -10621,6 +10791,123 @@ Role: %6</source>
         <message>
             <source>Wet mix (%)</source>
             <translation>湿声比例（%）</translation>
+        </message>
+        <message>
+            <source>Volume automation</source>
+            <translation>音量自动化</translation>
+        </message>
+    </context>
+    <context>
+        <name>AssemblyVolumeAutomation</name>
+        <message>
+            <source>Volume automation</source>
+            <translation>音量自动化</translation>
+        </message>
+        <message>
+            <source>Bus · %1</source>
+            <translation>总线 · %1</translation>
+        </message>
+        <message>
+            <source>Automation target</source>
+            <translation>自动化对象</translation>
+        </message>
+        <message>
+            <source>Read automation</source>
+            <translation>读取自动化</translation>
+        </message>
+        <message>
+            <source>Volume point at %1</source>
+            <translation>%1 的音量点</translation>
+        </message>
+        <message>
+            <source>Add at playhead</source>
+            <translation>在播放头添加</translation>
+        </message>
+        <message>
+            <source>Time (s)</source>
+            <translation>时间（秒）</translation>
+        </message>
+        <message>
+            <source>Volume point time</source>
+            <translation>音量点时间</translation>
+        </message>
+        <message>
+            <source>Fader offset (dB)</source>
+            <translation>推子偏移（dB）</translation>
+        </message>
+        <message>
+            <source>Delete point</source>
+            <translation>删除音量点</translation>
+        </message>
+    </context>
+    <context>
+        <name>ClipSpeedController</name>
+        <message>
+            <source>This clip or project changed. Open the speed editor again.</source>
+            <translation>片段或工程已有改动。请重新打开变速窗口。</translation>
+        </message>
+        <message>
+            <source>Choose a speed from 50% to 200% and a resulting duration of one hour or less.</source>
+            <translation>请选择 50% 至 200% 的速度，变速后时长须在一小时以内。</translation>
+        </message>
+        <message>
+            <source>Could not create the clip speed preview.</source>
+            <translation>无法创建片段变速试听。</translation>
+        </message>
+        <message>
+            <source>Could not prepare the clip speed preview.</source>
+            <translation>无法准备片段变速试听。</translation>
+        </message>
+        <message>
+            <source>Could not apply the clip speed. Open the speed editor again.</source>
+            <translation>无法采用片段变速。请重新打开变速窗口。</translation>
+        </message>
+    </context>
+    <context>
+        <name>ClipSpeedDialog</name>
+        <message>
+            <source>%1 · %2% speed</source>
+            <translation>%1 · %2% 速度</translation>
+        </message>
+        <message>
+            <source>Clip speed</source>
+            <translation>片段变速</translation>
+        </message>
+        <message>
+            <source>Speed (%)</source>
+            <translation>速度（%）</translation>
+        </message>
+        <message>
+            <source>Keep pitch · %1 → %2</source>
+            <translation>保留音高 · %1 → %2</translation>
+        </message>
+        <message>
+            <source>The resulting clip must be one hour or less.</source>
+            <translation>变速后的片段须在一小时以内。</translation>
+        </message>
+        <message>
+            <source>Applying clip speed…</source>
+            <translation>正在应用片段变速…</translation>
+        </message>
+        <message>
+            <source>Preparing speed preview…</source>
+            <translation>正在准备变速试听…</translation>
+        </message>
+        <message>
+            <source>Stop preview</source>
+            <translation>停止试听</translation>
+        </message>
+        <message>
+            <source>Audition speed</source>
+            <translation>试听变速</translation>
+        </message>
+        <message>
+            <source>Cancel</source>
+            <translation>取消</translation>
+        </message>
+        <message>
+            <source>Apply speed</source>
+            <translation>采用变速</translation>
         </message>
     </context>
 </TS>

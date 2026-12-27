@@ -20,15 +20,15 @@ class LowCutFilter {
 
   private:
     struct ChannelState {
-        float delay_one = 0.0F;
-        float delay_two = 0.0F;
+        double delay_one = 0.0;
+        double delay_two = 0.0;
     };
 
-    float b_zero_ = 1.0F;
-    float b_one_ = 0.0F;
-    float b_two_ = 0.0F;
-    float a_one_ = 0.0F;
-    float a_two_ = 0.0F;
+    double b_zero_ = 1.0;
+    double b_one_ = 0.0;
+    double b_two_ = 0.0;
+    double a_one_ = 0.0;
+    double a_two_ = 0.0;
     bool enabled_ = false;
     std::vector<ChannelState> states_;
 };

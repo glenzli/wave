@@ -41,6 +41,7 @@ class WaveAudioEditController final : public QObject {
         const QVariantMap& request,
         const QVariantMap& savedSource,
         const QVariantMap& plan,
+        const QVariantMap& savedAssembly,
         const QString& jobId,
         const QString& endpoint
     );
@@ -56,6 +57,7 @@ class WaveAudioEditController final : public QObject {
         const QVariantMap& savedSource,
         const QString& endpoint,
         const QVariantMap& plan,
+        const QVariantMap& savedAssembly,
         const QString& jobId
     );
     struct Candidate;

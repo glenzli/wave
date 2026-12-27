@@ -24,8 +24,19 @@ ApplicationWindow {
     palette.highlight: Theme.accent
     palette.highlightedText: Theme.accentText
     readonly property bool mixerValidation: waveAssistantTestCase === "mixer-workflow"
-    readonly property string independentSmokeReport: mixerValidation ? mixerSmoke.reportJson : waveAudioEditValidation ? audioEditSmoke.reportJson : waveAssistantValidation ? assistantSmoke.reportJson : waveVoxValidationPhase ? voxSmoke.reportJson : independentHandoffValidation ? handoffSmoke.reportJson : independentDisclosureValidation ? disclosureSmoke.reportJson : independentClickValidation ? clickSmoke.reportJson : independentAiValidation ? aiSmoke.reportJson : smoke.reportJson
-    readonly property int independentSmokeStage: mixerValidation ? mixerSmoke.stage : waveAudioEditValidation ? audioEditSmoke.stage : waveAssistantValidation ? assistantSmoke.stage : waveVoxValidationPhase ? voxSmoke.stage : independentHandoffValidation ? handoffSmoke.stage : independentDisclosureValidation ? disclosureSmoke.stage : independentClickValidation ? clickSmoke.stage : independentAiValidation ? aiSmoke.stage : smoke.stage
+    readonly property bool interviewValidation: waveAssistantTestCase.startsWith("interview-")
+    readonly property bool speedValidation: waveAssistantTestCase.startsWith("clip-speed-")
+    readonly property string independentSmokeReport: speedValidation ? speedSmoke.reportJson : interviewValidation ? interviewSmoke.reportJson : mixerValidation ? mixerSmoke.reportJson : waveAudioEditValidation ? audioEditSmoke.reportJson : waveAssistantValidation ? assistantSmoke.reportJson : waveVoxValidationPhase ? voxSmoke.reportJson : independentHandoffValidation ? handoffSmoke.reportJson : independentDisclosureValidation ? disclosureSmoke.reportJson : independentClickValidation ? clickSmoke.reportJson : independentAiValidation ? aiSmoke.reportJson : smoke.reportJson
+    readonly property int independentSmokeStage: speedValidation ? speedSmoke.stage : interviewValidation ? interviewSmoke.stage : mixerValidation ? mixerSmoke.stage : waveAudioEditValidation ? audioEditSmoke.stage : waveAssistantValidation ? assistantSmoke.stage : waveVoxValidationPhase ? voxSmoke.stage : independentHandoffValidation ? handoffSmoke.stage : independentDisclosureValidation ? disclosureSmoke.stage : independentClickValidation ? clickSmoke.stage : independentAiValidation ? aiSmoke.stage : smoke.stage
+    IndependentClipSpeedSmoke {
+        id: speedSmoke
+        shell: window
+        assembly: assembly
+        dialog: clipSpeedDialog
+        fixtureRoot: window.speedValidation ? independentSmokeRoot : ""
+        phase: waveAssistantTestCase
+    }
+    IndependentInterviewSmoke { id: interviewSmoke; shell: window; assembly: assembly; fixtureRoot: window.interviewValidation ? independentSmokeRoot : ""; phase: waveAssistantTestCase }
     AssemblyMixerSmoke {
         id: mixerSmoke
         shell: window
@@ -33,16 +44,21 @@ ApplicationWindow {
         fixtureRoot: window.mixerValidation ? independentSmokeRoot : ""
         reopening: independentSmokeReopen
     }
-    IndependentEditorSmoke { id: smoke; shell: window; editor: editor; assembly: assembly; fixtureRoot: window.mixerValidation || waveAudioEditValidation || waveAssistantValidation || waveVoxValidationPhase || independentHandoffValidation || independentDisclosureValidation || independentAiValidation || independentClickValidation ? "" : independentSmokeRoot; reopening: independentSmokeReopen }
+    IndependentEditorSmoke { id: smoke; shell: window; editor: editor; assembly: assembly; fixtureRoot: window.speedValidation || window.interviewValidation || window.mixerValidation || waveAudioEditValidation || waveAssistantValidation || waveVoxValidationPhase || independentHandoffValidation || independentDisclosureValidation || independentAiValidation || independentClickValidation ? "" : independentSmokeRoot; reopening: independentSmokeReopen }
     IndependentAudioEditSmoke { id:audioEditSmoke; shell:window;editor:editor;assembly:assembly;repairDialog:audioEditDialog;fixtureRoot:waveAudioEditValidation?independentSmokeRoot:"";kind:waveAudioEditValidation;reopening:independentSmokeReopen }
-    IndependentAssistantSmoke { id: assistantSmoke; shell:window; editor:editor; assembly:assembly; generationMenu:emptyGenerationMenu; testCase:waveAssistantTestCase; fixtureRoot:waveAssistantValidation?independentSmokeRoot:""; provider:waveAssistantValidation; requestedModel:waveAssistantTestModel; requestedEffort:waveAssistantTestEffort; reopening:independentSmokeReopen }
+    IndependentAssistantSmoke { id: assistantSmoke; shell:window; editor:editor; assembly:assembly; generationMenu:emptyGenerationMenu; timelineReview:externalReview; testCase:waveAssistantTestCase; fixtureRoot:waveAssistantValidation?independentSmokeRoot:""; provider:waveAssistantValidation; requestedModel:waveAssistantTestModel; requestedEffort:waveAssistantTestEffort; reopening:independentSmokeReopen }
     IndependentAiSmoke { id: aiSmoke; shell: window; editor: editor; fixtureRoot: !independentHandoffValidation && independentAiValidation && !independentClickValidation && !independentDisclosureValidation ? independentSmokeRoot : ""; reopening: independentSmokeReopen }
     IndependentHandoffSmoke { id: handoffSmoke; shell: window; editor: editor; fixtureRoot: independentHandoffValidation ? independentSmokeRoot : ""; reopening: independentSmokeReopen }
     IndependentVoxDubbingSmoke {id:voxSmoke;shell:window;assembly:assembly;dubbing:dubbingDialog;fixtureRoot:independentSmokeRoot;mode:waveVoxValidationMode;phase:waveVoxValidationPhase}
     VoxDubbingDialog { id: dubbingDialog; workspace: assembly; shell: window }
-    function openAudioRepair(kind: string): bool {
-        if (audioEditDialog.present(kind)) { notice=""; return true; }
-        notice=qsTr("Select one audio source or a single timeline clip first.");
+    readonly property bool canRepairAudio: multitrack ? !!assembly.timelineEditSelection
+        : editor.hasAsset && !clipId && editor.asset.pathStatus !== "missing"
+    function openAudioRepair(kind: string, start: var, end: var): bool {
+        if (canRepairAudio && audioEditDialog.present(kind, start, end)) {
+            notice = "";
+            return true;
+        }
+        notice = qsTr("Select an audio source or a range within one timeline clip.");
         return false;
     }
     function openVoxResult(result: url): void {
@@ -86,34 +102,106 @@ ApplicationWindow {
     function openSettings(): void { settingsDialog.open(); }
     SourceDisclosureSmoke { id: disclosureSmoke; shell: window; editor: editor; fixtureRoot: !independentHandoffValidation && independentDisclosureValidation ? independentSmokeRoot : ""; reopening: independentSmokeReopen }
     ClickRepairSmoke { id: clickSmoke; shell: window; editor: editor; fixtureRoot: !independentHandoffValidation && independentClickValidation && !independentDisclosureValidation ? independentSmokeRoot : ""; reopening: independentSmokeReopen }
-    readonly property bool processing: externalReview.visible || waveExternalAudioEdit.running || waveExternalAudioEdit.accepting || waveAudioEdit.running || waveAudioEdit.accepting || waveRecording.recording || waveRecording.requesting || waveAssistant.busy || generatedNarration.accepting || generatedSoundMaterial.accepting || clickAnalysis.running || selectionTranscription.running || independentEditor.busy || renderExporter.running || renderedSpectralWorkingCopy.running || soundAssemblyController.running || noiseProfile.running
+    readonly property bool processing: clipSpeedDialog.visible || externalReview.visible || waveExternalAudioEdit.running || waveExternalAudioEdit.accepting || audioEditDialog.visible || waveAudioEdit.running || waveAudioEdit.accepting || waveRecording.recording || waveRecording.requesting || waveAssistant.busy || generatedNarration.accepting || generatedSoundMaterial.accepting || clickAnalysis.running || selectionTranscription.running || independentEditor.busy || renderExporter.running || renderedSpectralWorkingCopy.running || soundAssemblyController.running || noiseProfile.running
 
-    function assistantContext(scope: string, includeTranscript: bool): var {
-        return AssistantEdits.context(window,editor,assembly,scope,includeTranscript,value=>waveAssistant.fingerprint(value));
+    function assistantContext(scope: string, includeTranscript: bool, expectedBase: var): var {
+        return AssistantEdits.context(window, editor, assembly, scope, includeTranscript,
+            value => waveAssistant.fingerprint(value), expectedBase);
     }
-    function applyAssistantProposal(id: string, proposal: var): bool {
-        if (processing || !proposal) return false;
+    function assistantUsesTimelineReview(proposal: var): bool {
+        return !!proposal && (!!proposal.timeline_plan
+            || (proposal.mode === "multitrack" && proposal.action === "neural_denoise"));
+    }
+    function assistantUsesVolumeReview(proposal: var): bool {
+        return !!proposal && proposal.mode === "multitrack" && !!proposal.edits && proposal.edits.length > 0
+            && proposal.edits.every(edit => edit.operation === "track_volume_point");
+    }
+    function startAssistantWorkflow(proposal: var, context: var): bool {
+        switch (proposal.action) {
+        case "transcribe":
+            if (!editor.transcriptPanel.transcriptionRangeValid)
+                return false;
+            editor.transcriptFocus = true;
+            editor.transcriptPanel.requestTranscription();
+            return selectionTranscription.running;
+        case "noise_profile":
+            if (!context.selection)
+                return false;
+            editor.spectralFocus = true;
+            editor.captureNoise(context.selection.startMs, context.selection.endMs);
+            return noiseProfile.running;
+        case "vox_dubbing":
+            return dubbingDialog.present(proposal.action_text);
+        case "analyze_output":
+            if (loudnessAnalyzer.running)
+                return false;
+            editor.debugAnalyzeOutput();
+            return loudnessAnalyzer.running;
+        case "neural_denoise":
+        case "speech_restore":
+        case "separate_vocals": {
+            const kind = proposal.action === "neural_denoise" ? "denoise"
+                : proposal.action === "speech_restore" ? "restore" : "separate_vocals";
+            const range = context.selection;
+            return openAudioRepair(kind, range ? range.startMs : undefined, range ? range.endMs : undefined);
+        }
+        case "generate_narration":
+            if (generatedNarration.running)
+                return false;
+            emptyGenerationMenu.presentProposal(proposal.action, proposal.action_text, proposal.duration_seconds);
+            return emptyGenerationMenu.voiceDialog.visible;
+        case "generate_sound":
+        case "generate_music":
+            if (generatedSoundMaterial.running)
+                return false;
+            emptyGenerationMenu.presentProposal(proposal.action, proposal.action_text, proposal.duration_seconds);
+            return emptyGenerationMenu.soundMaterialDialog.visible;
+        case "export":
+            return exportAudio();
+        }
+        return false;
+    }
+    function assistantProposalIsCurrent(id: string, proposal: var): bool {
         const pending=waveAssistant.exchanges.find(e=>e.id===id&&e.status==="completed"&&!e.resolution&&e.proposal);
         if (!pending || JSON.stringify(pending.proposal)!==JSON.stringify(proposal)) return false;
-        const current=assistantContext(proposal.scope,false);
-        if (!current || current.base!==proposal.base || current.mode!==proposal.mode || draftConflict || !waveAssistant.validate(id,current)) return false;
-        if (proposal.timeline_plan) {
+        const current=assistantContext(proposal.scope, false, proposal.base);
+        return !!current && current.base === proposal.base && current.mode === proposal.mode
+            && !draftConflict && waveAssistant.validate(id, current);
+    }
+    function applyAssistantProposal(id: string, proposal: var): bool {
+        if (processing || !proposal || !flushDrafts() || !assistantProposalIsCurrent(id, proposal)) return false;
+        if (assistantUsesVolumeReview(proposal)) {
+            const candidate = AssistantEdits.projectAssembly(assembly, proposal.edits);
+            return !!candidate && externalReview.presentVolume(id, proposal, candidate);
+        }
+        if (assistantUsesTimelineReview(proposal)) {
             const context = window.externalMcpContext;
             if (!context || !context.selection)
                 return false;
+            const plan = proposal.timeline_plan || {
+                start_ms: context.selection.start_ms, end_ms: context.selection.end_ms,
+                operations: [{operation: "denoise"}]
+            };
             return externalReview.present({
                 job_id: id, assistant_id: id, project_id: context.project_id,
                 revision_id: context.revision_id, clip_id: context.selection.clip_id,
-                plan: proposal.timeline_plan
+                plan: plan
             });
         }
+        if (proposal.action) {
+            if (!startAssistantWorkflow(proposal, assistantContext(proposal.scope, false, proposal.base)))
+                return false;
+            waveAssistant.resolve(id, "started");
+            return true;
+        }
+        return commitAssistantEdits(id, proposal);
+    }
+    function adoptAssistantVolume(id: string, proposal: var): bool {
+        return assistantUsesVolumeReview(proposal) && assistantProposalIsCurrent(id, proposal)
+            && commitAssistantEdits(id, proposal);
+    }
+    function commitAssistantEdits(id: string, proposal: var): bool {
         const multitrackEdit=proposal.mode==="multitrack";
-        if (["neural_denoise","speech_restore","separate_vocals"].includes(proposal.action) &&
-            ((current.mode==="multitrack"&&assembly.selectionCount!==1)||window.clipId))return false;
-        if (proposal.action==="transcribe" && !editor.transcriptPanel.transcriptionRangeValid) return false;
-        if (proposal.action==="export" && window.clipId) return false;
-        if (proposal.action==="generate_narration" && generatedNarration.running) return false;
-        if ((proposal.action==="generate_sound" || proposal.action==="generate_music") && generatedSoundMaterial.running) return false;
         const before=multitrackEdit?assembly.authoredJson(assembly.document):JSON.stringify(editor.adjustment.snapshot());
         const saved=multitrackEdit?AssistantEdits.applyAssembly(assembly,proposal.edits):AssistantEdits.applySource(editor,proposal.edits);
         if (!saved) return false;
@@ -124,15 +212,6 @@ ApplicationWindow {
             }
             return false;
         }
-        if (proposal.action==="transcribe") { editor.transcriptFocus=true; editor.transcriptPanel.requestTranscription(); }
-        else if (proposal.action==="noise_profile" && current.selection) { editor.spectralFocus=true; editor.captureNoise(current.selection.startMs,current.selection.endMs); }
-        else if (proposal.action==="vox_dubbing") dubbingDialog.present(proposal.action_text);
-        else if (proposal.action==="analyze_output") editor.debugAnalyzeOutput();
-        else if (["neural_denoise","speech_restore","separate_vocals"].includes(proposal.action))
-            openAudioRepair(proposal.action==="neural_denoise"?"denoise":proposal.action==="speech_restore"?"restore":"separate_vocals");
-        else if (["generate_narration","generate_sound","generate_music"].includes(proposal.action))
-            emptyGenerationMenu.presentProposal(proposal.action,proposal.action_text,proposal.duration_seconds);
-        else if (proposal.action==="export") exportAudio();
         return true;
     }
     Connections { target: waveAssistant; function onProjectChanged(){if(window.ready)window.projectDirty=true;} }
@@ -140,24 +219,11 @@ ApplicationWindow {
     readonly property var externalMcpContext: {
         if (!window.ready || !window.multitrack || !assembly.hasDocument)
             return null;
-        const clip = assembly.selectionCount === 1 ? assembly.selectedClip : null;
-        const location = clip ? assembly.clipLocation(clip.id) : null;
-        const track = location ? assembly.tracks[location.trackIndex] : null;
-        let selection = null;
-        if (track) {
-            const end = clip.timelineStartMillis + clip.sourceEndMillis - clip.sourceStartMillis;
-            const marker = assembly.markers.find(item => item.id === assembly.selectedMarkerId && item.endMillis > item.startMillis);
-            if (!marker || (marker.startMillis >= clip.timelineStartMillis && marker.endMillis <= end)) {
-                selection = { clip_id: clip.id, track_id: track.id, asset_id: clip.assetId,
-                    start_ms: marker ? marker.startMillis : clip.timelineStartMillis,
-                    end_ms: marker ? marker.endMillis : end };
-            }
-        }
         return { project_id: assembly.document.id, revision_id: Number(assembly.document.revisionId),
-            title: assembly.document.name, selection: selection,
+            title: assembly.document.name, selection: assembly.timelineEditSelection,
             duration_ms: Math.round(assembly.durationMillis),
             tracks: assembly.tracks.map(track => ({ id: track.id, name: track.name })),
-            available: window.draftsRecoverable && !window.processing && !audioEditDialog.visible };
+            available: window.draftsRecoverable && !window.processing };
     }
     onExternalMcpContextChanged: waveExternalMcp.publishContext(externalMcpContext || ({}))
     Connections {
@@ -210,9 +276,19 @@ ApplicationWindow {
         else independentEditor.saveProject(independentEditor.projectUrl);
         return true;
     }
-    function exportAudio(): void {
-        if (processing) return;
-        if (multitrack) assembly.exportMix(); else editor.openExport();
+    function openExistingProject(): void {
+        if (!processing)
+            projectDialog.open();
+    }
+    function exportAudio(): bool {
+        if (processing || clipId)
+            return false;
+        if (multitrack)
+            return assembly.exportMix();
+        if (!editor.hasAsset || editor.asset.pathStatus === "missing")
+            return false;
+        editor.openExport();
+        return editor.exportDialog.visible;
     }
     function requestClose(returnHome: bool): void {
         if (allowClose || closeDialog.visible || closeAfterSave) return;
@@ -296,12 +372,17 @@ ApplicationWindow {
             MenuItem { text: qsTr("New editing window"); onTriggered: independentEditor.launchEditor([]) }
             MenuItem { text: qsTr("Open audio…"); enabled: !window.processing; onTriggered: audioDialog.open() }
             MenuItem { text: qsTr("Record audio…"); enabled: !window.processing; onTriggered: recordingDialog.present() }
-            MenuItem { text: qsTr("Open project…"); onTriggered: projectDialog.open() }
+            MenuItem { text: qsTr("Open project…"); enabled: !window.processing; onTriggered: window.openExistingProject() }
             MenuItem { text: qsTr("Import Vox clip…"); enabled: !window.processing; onTriggered: voxResultDialog.open() }
             MenuSeparator {}
             MenuItem { text: qsTr("Save project"); enabled: !window.processing; onTriggered: window.saveProject(false) }
             MenuItem { text: qsTr("Save project as…"); enabled: !window.processing; onTriggered: window.saveProject(true) }
             MenuItem { text: qsTr("Export audio…"); enabled: window.selectedAsset !== null && !window.processing; onTriggered: window.exportAudio() }
+            MenuItem {
+                text: qsTr("Export time selection…")
+                enabled: window.multitrack && !!assembly.selectedTimeRange && !window.processing
+                onTriggered: assembly.exportMix(assembly.selectedTimeRange)
+            }
             MenuSeparator {}
             MenuItem { text: qsTr("Close project"); enabled: window.hasProject && !window.processing; onTriggered: window.requestClose(true) }
             MenuItem { text: qsTr("Close window"); onTriggered: window.close() }
@@ -310,7 +391,7 @@ ApplicationWindow {
         }
         Menu {
             title: qsTr("Edit")
-            MenuItem { text: qsTr("AI audio repair…"); enabled:window.selectedAsset!==null&&!window.processing; onTriggered:window.openAudioRepair("denoise") }
+            MenuItem { text: qsTr("AI audio repair…"); enabled: window.canRepairAudio && !window.processing; onTriggered: window.openAudioRepair("denoise") }
             MenuItem {
                 objectName: "externalCodexMenuItem"
                 text: waveExternalMcp.connected ? qsTr("Disconnect external Codex") : qsTr("Connect external Codex…")
@@ -349,7 +430,7 @@ ApplicationWindow {
         onRedoRequested: activeEditor.redo()
         onWaveformRequested: if (window.flushDrafts()) { window.clipId = ""; window.multitrack = false; }
         onMultitrackRequested: window.showMultitrack()
-        onOpenProjectRequested: projectDialog.open()
+        onOpenProjectRequested: window.openExistingProject()
         onCloseProjectRequested: window.requestClose(true)
         onSaveRequested: window.saveProject(false)
         onExportRequested: window.exportAudio()
@@ -411,6 +492,7 @@ ApplicationWindow {
                     onInspectorSpaceRequested: window.assistantVisible = false
                     onRecordSourceRequested: recordingDialog.present()
                     onAudioRepairRequested: window.openAudioRepair("denoise")
+                    onClipSpeedRequested: if (!window.processing && window.flushDrafts()) clipSpeedDialog.present()
                     onVoxDubbingRequested: if (!window.processing) dubbingDialog.present()
                     onDirtyChanged: if (dirty) { window.projectDirty = true; recoveryTimer.restart(); }
                     onEditClipRequested: function(asset, revision, clipId) {
@@ -475,6 +557,7 @@ ApplicationWindow {
     }
     WaveRecordingDialog { id:recordingDialog; shell:window; assembly:assembly }
     WaveAudioEditDialog { id:audioEditDialog; shell:window; workspace:assembly; editor:editor }
+    ClipSpeedDialog { id: clipSpeedDialog; shell: window; workspace: assembly }
     WaveExternalReview { id: externalReview; shell: window; workspace: assembly }
     Dialog {
         id: externalConnection

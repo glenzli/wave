@@ -16,6 +16,7 @@ Item {
     property int auditionWaitTicks: 0
     property real auditionVolume: 0.8
     property int waveformPublications: 0
+    property bool repeatingMixExport: false
     property int originalClipGain: 0
     property string conflictClipId: ""
     property string conflictProjectName: ""
@@ -250,7 +251,9 @@ Item {
     }
     function checkWaveforms() {
         const counts = [];
-        for (const levels of Object.values(assemblyWaveforms.waveforms)) {
+        for (const [id, levels] of Object.entries(assemblyWaveforms.waveforms)) {
+            require(JSON.stringify(assemblyWaveforms.sourceWaveforms[id]) === JSON.stringify(levels),
+                "clip and inspector waveform data diverged");
             require(levels.length > 1 && levels[0].mins.length <= 8192, "source waveform pyramid missing or unbounded");
             counts.push(levels.map(level => level.mins.length));
             for (let l = 1; l < levels.length; ++l) {
@@ -544,9 +547,19 @@ Item {
             if(soundAssemblyController.running) return;
             require(soundAssemblyController.hasResult,soundAssemblyController.errorText || "mix export failed");
             if(Object.keys(assemblyWaveforms.waveforms).length!==2) return;
+            if (!reopening && !repeatingMixExport) {
+                facts.mixExport = soundAssemblyController.outputPath;
+                // A marker preview may only prepare source prefixes. Exercise
+                // reuse with two deliveries of the same complete mix.
+                repeatingMixExport = true;
+                soundAssemblyController.exportAssembly(assembly.document, 'file://' + fixtureRoot + '/reused-mix.wav');
+                return;
+            }
             facts.reusedSources=soundAssemblyController.reusedSourceCount;
-            if(!reopening) require(facts.reusedSources===2,"unchanged source preparation was not reused");
-            facts.mixExport=soundAssemblyController.outputPath;
+            if (reopening)
+                facts.mixExport = soundAssemblyController.outputPath;
+            else
+                require(facts.reusedSources === 2, "repeated full mix did not reuse both complete sources");
             facts.timelineScale=assembly.pixelsPerSecond;
             require(assembly.durationMillis*assembly.pixelsPerSecond/1000>200,"timeline was fitted before layout");
             require(Object.keys(assemblyWaveforms.waveforms).length===2,"project waveforms missing");

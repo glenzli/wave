@@ -1,11 +1,13 @@
 #include "wave_audio_edit_controller.hpp"
 
+#include "desktop_backend.hpp"
 #include "echo/audio/offline_wav_renderer.hpp"
 #include "echo/audio/playback.hpp"
 #include "playback_adjustment_projection.hpp"
 #include "qt_render_byte_sink.hpp"
 #include "rust/cxx.h"
 #include "wave_recording_controller.hpp"
+#include <algorithm>
 #include <chrono>
 #include <thread>
 #include <vector>
@@ -14,10 +16,12 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
+#include <QSet>
 #include <QTemporaryDir>
 #include <QtConcurrentRun>
 
 #include <stdexcept>
+#include <utility>
 #include <variant>
 
 namespace {
@@ -30,6 +34,72 @@ QVariantMap fromJson(const rust::String& value) {
 std::string toJson(const QVariantMap& value) {
     return QJsonDocument::fromVariant(value).toJson(QJsonDocument::Compact).toStdString();
 }
+
+QVariantMap proposedMix(
+    QVariantMap assembly,
+    const QVariantMap& request,
+    const QVariantList& clips,
+    const QVariantMap& replacement
+) {
+    const auto target = request.value("target").toMap();
+    if (assembly.value("id") != target.value("project_id")
+        || assembly.value("revisionId").toLongLong() != target.value("revision_id").toLongLong())
+        return {};
+
+    auto tracks = assembly.value("tracks").toList();
+    const auto trackId = target.value("track_id").toString();
+    const auto track = std::ranges::find_if(tracks, [&](const auto& entry) {
+        return entry.toMap().value("id").toString() == trackId;
+    });
+    if (track == tracks.end())
+        return {};
+
+    auto sources = assembly.value("clipSources").toList();
+    const auto editedClipId = target.value("clip_id").toString();
+    const auto replacementId = replacement.value("clipId").toString();
+    QVariantMap editedSource;
+    QSet<QString> sourceIds;
+    for (const auto& entry : std::as_const(sources)) {
+        const auto source = entry.toMap();
+        const auto id = source.value("clipId").toString();
+        sourceIds.insert(id);
+        if (id == editedClipId)
+            editedSource = source;
+    }
+    if (editedSource.isEmpty())
+        return {};
+
+    // Unaffected fragments retain the original pin. Only the processed clip uses the candidate.
+    for (const auto& entry : clips) {
+        const auto clip = entry.toMap();
+        const auto id = clip.value("id").toString();
+        if (!replacementId.isEmpty() && id == replacementId) {
+            // A whole-clip replacement retains its original clip ID.
+            sources.removeIf([&id](const auto& source) {
+                return source.toMap().value("clipId").toString() == id;
+            });
+            sources.append(replacement);
+            continue;
+        }
+        if (sourceIds.contains(id))
+            continue;
+        if (id.isEmpty() || clip.value("assetId") != request.value("asset_id")
+            || clip.value("adjustmentRevisionId").toLongLong()
+                   != request.value("adjustment_revision").toLongLong())
+            return {};
+        auto source = editedSource;
+        source.insert(QStringLiteral("clipId"), id);
+        sources.append(source);
+    }
+
+    auto strip = track->toMap();
+    strip.insert(QStringLiteral("clips"), clips);
+    *track = strip;
+    assembly.insert(QStringLiteral("tracks"), tracks);
+    assembly.insert(QStringLiteral("clipSources"), sources);
+    return assembly;
+}
+
 void renderRange(
     const QString& source,
     const QString& path,
@@ -164,17 +234,18 @@ void WaveAudioEditController::request(
     const QVariantMap& savedSource,
     const QString& endpoint
 ) {
-    startRequest(request, savedSource, endpoint, {}, {});
+    startRequest(request, savedSource, endpoint, {}, {}, {});
 }
 
 void WaveAudioEditController::requestPlan(
     const QVariantMap& request,
     const QVariantMap& savedSource,
     const QVariantMap& plan,
+    const QVariantMap& savedAssembly,
     const QString& jobId,
     const QString& endpoint
 ) {
-    startRequest(request, savedSource, endpoint, plan, jobId);
+    startRequest(request, savedSource, endpoint, plan, savedAssembly, jobId);
 }
 
 void WaveAudioEditController::startRequest(
@@ -182,6 +253,7 @@ void WaveAudioEditController::startRequest(
     const QVariantMap& savedSource,
     const QString& endpoint,
     const QVariantMap& plan,
+    const QVariantMap& savedAssembly,
     const QString& jobId
 ) {
     if (running_ || accepting_)
@@ -217,6 +289,7 @@ void WaveAudioEditController::startRequest(
                            timeline,
                            adjustment,
                            plan,
+                           savedAssembly,
                            jobId] {
             Result result;
             try {
@@ -263,6 +336,25 @@ void WaveAudioEditController::startRequest(
                         jobId.toStdString()
                     );
                     result.data = fromJson(handle->wave_timeline_edit_details());
+                    const auto mixPreview = check.value("mix_preview").toMap();
+                    const auto mixClips = mixPreview.value("clips").toList();
+                    if (!mixClips.isEmpty()) {
+                        QVariantMap replacement;
+                        const auto replacementId =
+                            mixPreview.value("replacement_clip_id").toString();
+                        if (!replacementId.isEmpty())
+                            replacement = DesktopBackend::assemblyClipSourceForQml(
+                                handle->wave_timeline_edit_mix_source(replacementId.toStdString())
+                            );
+                        auto mix = proposedMix(savedAssembly, request, mixClips, replacement);
+                        if (mix.isEmpty())
+                            result.data.insert(
+                                QStringLiteral("mix_audition_error"),
+                                tr("The project mix could not be prepared for audition.")
+                            );
+                        else
+                            result.data.insert(QStringLiteral("proposed_mix"), std::move(mix));
+                    }
                     const int gain = result.data.value("gain_delta").toInt();
                     if (gain != 0) {
                         const auto adjusted =

@@ -65,10 +65,21 @@ class DesktopBackend : public QObject {
     Q_INVOKABLE QVariantMap
     createSoundAssembly(const QString& name, const QVariantList& assetIds, const QString& layout);
     Q_INVOKABLE QVariantMap soundAssembly(const QString& assemblyId) const;
+    QVariantMap adoptClipSpeed(
+        const QString& assembly,
+        qint64 revision,
+        const QString& clip,
+        int percent,
+        const QString& path,
+        const QString& sha256,
+        const QString& title
+    ) const;
     Q_INVOKABLE QVariantMap
     soundAssemblyHistory(const QString& assemblyId, quint32 beforeRevisionNumber = 0) const;
     Q_INVOKABLE QVariantMap
     soundAssemblyAtRevision(const QString& assemblyId, qlonglong revisionId) const;
+    static QVariantMap
+    assemblyClipSourceForQml(const echo::desktop::SoundAssemblyClipSourceWire& source);
     Q_INVOKABLE QVariantMap saveSoundAssembly(const QVariantMap& document);
     Q_INVOKABLE bool archiveSoundAssembly(const QString& assemblyId);
     Q_INVOKABLE QString newAssemblyObjectId() const;

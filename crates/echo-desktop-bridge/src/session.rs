@@ -23,8 +23,8 @@ use crate::ffi::{
     AnalysisStatusWire, AssetListeningStateWire, AssetSummaryWire, EditSegmentWire, EffectMaskWire,
     EqualizerBandWire, ImpulseResponseWire, JobStatsWire, KeywordFacetWire, LongAudioChapterWire,
     RenderedSpectralWorkingCopyWire, RevisitSnapshotWire, ScanRootWire, SearchHitWire,
-    SmartAlbumWire, SpectrogramArtifactWire, TranscriptSegmentWire, TranscriptWire, UserAlbumWire,
-    WaveformArtifactWire, WaveformLevelWire,
+    SmartAlbumWire, SoundAssemblyClipSourceWire, SpectrogramArtifactWire, TranscriptSegmentWire,
+    TranscriptWire, UserAlbumWire, WaveformArtifactWire, WaveformLevelWire,
 };
 
 pub(crate) fn rendered_spectral_working_copy_wire(
@@ -941,6 +941,20 @@ struct AnalysisWireFields {
     error_code: String,
     progress: u8,
     attempts: u32,
+}
+
+pub(crate) fn unadjusted_assembly_source(
+    clip_id: &str,
+    path: &Path,
+    duration_millis: u64,
+) -> SoundAssemblyClipSourceWire {
+    SoundAssemblyClipSourceWire {
+        clip_id: clip_id.into(),
+        path: path.to_string_lossy().into_owned(),
+        adjustment_revision_id: 0,
+        impulse_response_prepared_path: String::new(),
+        adjustment: asset_adjustment_wire(adjustment_wire_fields(None, Some(duration_millis))),
+    }
 }
 
 fn analysis_wire_fields(status: Option<&echo_catalog::AssetAnalysisStatus>) -> AnalysisWireFields {

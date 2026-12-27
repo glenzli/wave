@@ -29,11 +29,11 @@ LowCutFilter::LowCutFilter(
     const double alpha = std::sin(omega) / (2.0 * kButterworthQ);
     const double a_zero = 1.0 + alpha;
 
-    b_zero_ = static_cast<float>(((1.0 + cosine) * 0.5) / a_zero);
-    b_one_ = static_cast<float>(-(1.0 + cosine) / a_zero);
+    b_zero_ = ((1.0 + cosine) * 0.5) / a_zero;
+    b_one_ = -(1.0 + cosine) / a_zero;
     b_two_ = b_zero_;
-    a_one_ = static_cast<float>((-2.0 * cosine) / a_zero);
-    a_two_ = static_cast<float>((1.0 - alpha) / a_zero);
+    a_one_ = (-2.0 * cosine) / a_zero;
+    a_two_ = (1.0 - alpha) / a_zero;
     enabled_ = true;
 }
 
@@ -45,10 +45,13 @@ float LowCutFilter::process_sample(float input, std::size_t channel) {
         throw std::out_of_range("low-cut channel is outside the prepared layout");
     }
     ChannelState& state = states_[channel];
-    const float output = b_zero_ * input + state.delay_one;
-    state.delay_one = b_one_ * input - a_one_ * output + state.delay_two;
-    state.delay_two = b_two_ * input - a_two_ * output;
-    return output;
+    // Round the output only. Single-precision delay states can preserve
+    // roundoff differences long after two input signals have rejoined.
+    const double sample = static_cast<double>(input);
+    const double output = b_zero_ * sample + state.delay_one;
+    state.delay_one = b_one_ * sample - a_one_ * output + state.delay_two;
+    state.delay_two = b_two_ * sample - a_two_ * output;
+    return static_cast<float>(output);
 }
 
 void LowCutFilter::reset() {

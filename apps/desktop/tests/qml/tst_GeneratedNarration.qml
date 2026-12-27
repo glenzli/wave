@@ -7,12 +7,23 @@ TestCase {
     QtObject { id: backend; property bool independentEditing: false; function refresh() {} }
     QtObject { id: player; property bool playing: false; function togglePause() {} }
     QtObject { id: materialPlayer; function stop() {} }
+    QtObject {
+        id: candidatePlayer
+        property bool active: false
+        property bool playing: false
+        property real position: 0
+        property string errorText: ""
+        signal stateChanged()
+        function play() { position = 0; active = true; playing = true; stateChanged(); }
+        function stop() { active = false; playing = false; position = 0; stateChanged(); }
+    }
     QtObject { id: inferencePrefs; property string runtimeEndpoint: "" }
     QtObject {
         id: generatedNarration
         property bool running: false; property bool accepting: false; property bool preparing: false; property bool stopping: false
         property string detailsJson: ""; property string errorText: ""; property url audioUrl: ""
         property var candidates: []; property string selectedCandidateId: ""; property var receipts: ({})
+        readonly property string audioPath: selectedCandidateId ? selectedCandidateId + ".wav" : ""
         signal accepted(string assetId)
         function stop() { stopping=true; }
         function discard() { preparing=false; stopping=false; detailsJson=""; errorText=""; candidates=[]; selectedCandidateId=""; receipts=({}); }
@@ -37,6 +48,19 @@ TestCase {
         verify(!findChild(dialog,"narrationAccept").enabled);dialog.reviewed=true;
         dialog.assemblyId="different-project";
         mouseClick(findChild(dialog,"narrationAccept"));compare(test.accepted.length,1);compare(test.accepted[0],["",true]);
+    }
+    function test_final_position_confirms_a_short_candidate() {
+        openDialog();
+        candidate();
+        dialog.auditionPreview();
+        verify(!dialog.reviewed);
+        candidatePlayer.active = false;
+        candidatePlayer.playing = false;
+        candidatePlayer.position = 20;
+        verify(dialog.reviewed);
+        candidate();
+        candidatePlayer.position = 20;
+        verify(!dialog.reviewed);
     }
     function test_private_project_never_collects_into_library() {
         backend.independentEditing=true;openDialog();candidate();dialog.reviewed=true;

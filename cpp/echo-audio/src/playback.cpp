@@ -31,6 +31,7 @@ namespace {
 
 constexpr int kCanonicalSampleRate = 48000;
 constexpr std::uint64_t kRingCapacityFrames = 4096; // 85 ms at 48 kHz
+constexpr std::uint64_t kOfflineRingCapacityFrames = 65'536;
 constexpr std::uint64_t kSeekWaitTimeoutMillis = 50;
 constexpr std::uint64_t kReadGateClosed = std::uint64_t{1} << 63U;
 constexpr std::uint64_t kReaderCountMask = ~kReadGateClosed;
@@ -216,7 +217,9 @@ class PlaybackSession::Impl {
             validate_freeze_source_anchor(pending_creative_vfx_.freeze);
         }
 
-        ring_ = std::make_unique<PlaybackFrameRing>(kRingCapacityFrames, channel_count_);
+        const auto buffer_frames =
+            options_.offline_buffering ? kOfflineRingCapacityFrames : kRingCapacityFrames;
+        ring_ = std::make_unique<PlaybackFrameRing>(buffer_frames, channel_count_);
         packet_.reset(av_packet_alloc());
         frame_.reset(av_frame_alloc());
         if (packet_ == nullptr || frame_ == nullptr) {
@@ -263,6 +266,19 @@ class PlaybackSession::Impl {
             std::fill_n(output, frames * channel_count_, 0.0F);
             return 0;
         }
+        return frames;
+    }
+
+    std::size_t read_for_render(float* output, std::size_t max_frames) {
+        if (!options_.offline_buffering)
+            throw std::logic_error("render reads require offline buffering");
+        std::unique_lock lock(control_mutex_);
+        control_cv_.wait_for(lock, std::chrono::milliseconds(10), [this] {
+            return buffered_frames() > 0 || is_ended() || is_stopped();
+        });
+        const auto frames = read(output, max_frames);
+        if (frames != 0)
+            control_cv_.notify_one();
         return frames;
     }
 
@@ -684,7 +700,13 @@ class PlaybackSession::Impl {
                 return writable;
             }
             std::unique_lock<std::mutex> lock(control_mutex_);
-            control_cv_.wait_for(lock, std::chrono::milliseconds(1));
+            if (options_.offline_buffering) {
+                control_cv_.wait(lock, [this] {
+                    return ring_->writable() != 0 || stopped_ || seek_requested_;
+                });
+            } else {
+                control_cv_.wait_for(lock, std::chrono::milliseconds(1));
+            }
             if (stopped_ || seek_requested_) {
                 return 0;
             }
@@ -817,6 +839,10 @@ class PlaybackSession::Impl {
         const std::size_t pushed = ring_->write(samples, source_frames, frame_count);
         if (pushed != frame_count) {
             throw std::logic_error("effect output exceeded reserved playback ring capacity");
+        }
+        if (options_.offline_buffering && pushed != 0) {
+            std::lock_guard lock(control_mutex_);
+            control_cv_.notify_one();
         }
     }
 
@@ -1098,7 +1124,8 @@ class PlaybackSession::Impl {
                 *adjustment_,
                 kCanonicalSampleRate,
                 channel_count_,
-                effect_mask_plan_.get()
+                effect_mask_plan_.get(),
+                options_.fixed_adjustment
             );
             if (!perform_seek(adjustment_->trim_start_millis(), true)) {
                 stopped_.store(true, std::memory_order_release);
@@ -1289,6 +1316,10 @@ PlaybackSession::~PlaybackSession() = default;
 
 std::size_t PlaybackSession::read(float* output, std::size_t max_frames) {
     return impl_->read(output, max_frames);
+}
+
+std::size_t PlaybackSession::read_for_render(float* output, std::size_t max_frames) {
+    return impl_->read_for_render(output, max_frames);
 }
 
 void PlaybackSession::pause() {

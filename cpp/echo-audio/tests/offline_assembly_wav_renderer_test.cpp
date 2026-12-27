@@ -220,6 +220,42 @@ int main() {
     }
     assert(rejected);
 
+    auto strip_mix = plan;
+    strip_mix.tracks[0].volume_automation = {true, {{0, 0}, {500, -1200}, {1000, 0}}};
+    strip_mix.tracks[0].output_bus_index = 0;
+    strip_mix.tracks[0].sends = {{1, -600}};
+    strip_mix.buses.resize(2);
+    strip_mix.buses[0].volume_automation = {true, {{0, -600}, {1000, -600}}};
+    MemorySink strip_sink;
+    (void)echo::audio::OfflineAssemblyWavRenderer::render(strip_mix, strip_sink);
+    const float gain6 = std::pow(10.0F, -6.0F / 20.0F);
+    expect_close(pcm24(strip_sink.bytes_, 12000, 0), 0.2F * gain6 * gain6 * 2);
+    expect_close(pcm24(strip_sink.bytes_, 24000, 1), 0.2F * gain6 * gain6 * gain6 * 2 + 0.1F);
+    expect_close(pcm24(strip_sink.bytes_, 60000, 0), 0.1F);
+
+    auto window = strip_mix;
+    window.render_start_millis = 225;
+    window.render_end_millis = 925;
+    MemorySink strip_range;
+    (void)echo::audio::OfflineAssemblyWavRenderer::render(window, strip_range);
+    for (std::size_t frame = 0; frame < 700 * 48; frame += 137)
+        assert(
+            std::abs(
+                pcm24(strip_range.bytes_, frame, 0) - pcm24(strip_sink.bytes_, frame + 225 * 48, 0)
+            )
+            < 0.0000005F
+        );
+
+    strip_mix.render_bus_index = 0;
+    MemorySink bus_tap;
+    (void)echo::audio::OfflineAssemblyWavRenderer::render(strip_mix, bus_tap);
+    expect_close(pcm24(bus_tap.bytes_, 12000, 0), 0.2F * gain6 * gain6);
+    expect_close(pcm24(bus_tap.bytes_, 60000, 0), 0.0F);
+    strip_mix.tracks[0].volume_automation.enabled = false;
+    MemorySink bypassed_track;
+    (void)echo::audio::OfflineAssemblyWavRenderer::render(strip_mix, bypassed_track);
+    expect_close(pcm24(bypassed_track.bytes_, 24000, 0), 0.2F * gain6);
+
     // A near-four-hour, 256-clip session prepares only the selected output window.
     echo::audio::AssemblyMixPlan large;
     large.limiter_enabled = false;

@@ -2,11 +2,14 @@
 
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 
-use super::{PRE_MIXER_SCHEMA_VERSION, SCHEMA_IDENTITY, SCHEMA_VERSION};
+use super::{
+    PRE_CLIP_CAPACITY_SCHEMA_VERSION, PRE_MIXER_SCHEMA_VERSION, SCHEMA_IDENTITY, SCHEMA_VERSION,
+};
 use crate::{CatalogError, CatalogErrorKind};
 
 const LEGACY_TRACK_CONSTRAINT: &str = "CHECK (track_count BETWEEN 1 AND 8)";
-const EXPAND_TRACK_CAPACITY: &str = concat!(
+const LEGACY_CLIP_CONSTRAINT: &str = "CHECK (clip_count BETWEEN 1 AND 256)";
+const EXPAND_CAPACITY: &str = concat!(
     assembly_revision_table!("sound_assembly_revisions_expanded"),
     r"
 INSERT INTO sound_assembly_revisions_expanded
@@ -34,16 +37,20 @@ fn migration_state(connection: &Connection) -> Result<(bool, bool), CatalogError
         [],
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
-    let needs_capacity = sql.contains(LEGACY_TRACK_CONSTRAINT);
-    if !needs_capacity && !sql.contains("CHECK (track_count BETWEEN 1 AND 32)") {
+    let legacy_tracks = sql.contains(LEGACY_TRACK_CONSTRAINT);
+    let legacy_clips = sql.contains(LEGACY_CLIP_CONSTRAINT);
+    if (!legacy_tracks && !sql.contains("CHECK (track_count BETWEEN 1 AND 32)"))
+        || (!legacy_clips && !sql.contains("CHECK (clip_count BETWEEN 1 AND 1024)"))
+    {
         return Err(CatalogError::new(
             CatalogErrorKind::SchemaMismatch,
-            "unknown assembly track-count constraint",
+            "unknown assembly capacity constraint",
         ));
     }
     Ok((
-        needs_capacity,
-        version == PRE_MIXER_SCHEMA_VERSION.to_string(),
+        legacy_tracks || legacy_clips,
+        version == PRE_MIXER_SCHEMA_VERSION.to_string()
+            || version == PRE_CLIP_CAPACITY_SCHEMA_VERSION.to_string(),
     ))
 }
 
@@ -60,7 +67,7 @@ pub(crate) fn migrate(connection: &Connection) -> Result<(), CatalogError> {
         let tx = Transaction::new_unchecked(connection, TransactionBehavior::Immediate)?;
         let (needs_capacity, needs_version) = migration_state(&tx)?;
         if needs_capacity {
-            tx.execute_batch(EXPAND_TRACK_CAPACITY)?;
+            tx.execute_batch(EXPAND_CAPACITY)?;
             let violations: i64 =
                 tx.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |row| {
                     row.get(0)

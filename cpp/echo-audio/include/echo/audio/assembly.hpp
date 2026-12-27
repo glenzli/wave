@@ -3,6 +3,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <variant>
@@ -13,10 +14,18 @@
 namespace echo::audio {
 
 inline constexpr std::size_t kMaximumAssemblyTracks = 32;
+inline constexpr std::size_t kMaximumAssemblyClips = 1024;
 inline constexpr std::size_t kMaximumAssemblyBuses = 8;
 inline constexpr std::size_t kMaximumAssemblyInserts = 8;
+inline constexpr std::uint32_t kMaximumAssemblyWarmupMillis = 12'000;
+inline constexpr std::size_t kMaximumVolumeAutomationPoints = 512;
+inline constexpr std::int16_t kMinimumVolumeAutomationCentibels = -9'600;
+inline constexpr std::int16_t kMaximumVolumeAutomationCentibels = 1'200;
+inline constexpr std::uint64_t kMaximumAssemblyDurationMillis = 14'400'000;
 
 enum class AssemblyFadeCurve : std::uint8_t { Linear = 0, Smooth = 1, EqualPower = 2 };
+
+class PreparedPcmSource;
 
 struct AssemblyGainPoint {
     std::uint64_t source_millis = 0;
@@ -38,6 +47,7 @@ struct AssemblyClipSource {
     bool muted = false;
     bool gain_envelope_enabled = false;
     std::vector<AssemblyGainPoint> gain_envelope;
+    std::shared_ptr<const PreparedPcmSource> preparing_source;
 };
 
 struct AssemblyHighPass {
@@ -59,6 +69,16 @@ struct AssemblySendMix {
     std::int16_t gain_centibels = 0;
 };
 
+struct AssemblyVolumePoint {
+    std::uint64_t timeline_millis = 0;
+    std::int16_t gain_centibels = 0;
+};
+
+struct AssemblyVolumeAutomation {
+    bool enabled = false;
+    std::vector<AssemblyVolumePoint> points;
+};
+
 struct AssemblyTrackMix {
     std::int16_t gain_centibels = 0;
     std::int16_t pan_percent = 0;
@@ -68,6 +88,7 @@ struct AssemblyTrackMix {
     std::vector<AssemblyInsert> inserts;
     std::optional<std::size_t> output_bus_index;
     std::vector<AssemblySendMix> sends;
+    AssemblyVolumeAutomation volume_automation;
 };
 
 struct AssemblyBusMix {
@@ -75,12 +96,13 @@ struct AssemblyBusMix {
     std::int16_t pan_percent = 0;
     bool muted = false;
     std::vector<AssemblyInsert> inserts;
+    AssemblyVolumeAutomation volume_automation;
 };
 
 /// Complete deterministic mix plan shared by preview preparation and export.
 struct AssemblyMixPlan {
     std::vector<AssemblyTrackMix> tracks;
-    // Ephemeral preview window; zero end renders the full project.
+    // Composition-time output window; zero end renders through the project end.
     std::uint64_t render_start_millis = 0;
     std::uint64_t render_end_millis = 0;
     std::int16_t master_gain_centibels = 0;
@@ -88,6 +110,8 @@ struct AssemblyMixPlan {
     std::int16_t limiter_ceiling_centibels = -100;
     std::uint16_t limiter_release_millis = 100;
     std::vector<AssemblyBusMix> buses;
+    // Delivery can tap one bus after its inserts and fader.
+    std::optional<std::size_t> render_bus_index;
 };
 
 // Bounded control-only snapshot; no source, timeline or DSP topology changes.

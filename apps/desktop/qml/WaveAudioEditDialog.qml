@@ -19,6 +19,7 @@ Popup {
     property string sourceLabel: ""
     property bool timelineMode: false
     property string activePath: ""
+    property real auditionStartMillis: 0
     property var heard: ({})
     property string notice: ""
     readonly property var modes: [
@@ -70,21 +71,19 @@ Popup {
     function present(kind, requestedStart, requestedEnd): bool {
         if (shell.processing || !shell.flushDrafts())
             return false;
-        player.stop();
-        workspace.stopPlayback();
-        materialPlayer.stop();
         let sourceValue = null;
         let selected = null;
         timelineMode = shell.multitrack;
         if (timelineMode) {
-            if (workspace.selectionCount !== 1 || !workspace.selectedClip)
+            const range = workspace.timelineEditSelection;
+            if (!range)
                 return false;
-            const clip = workspace.selectedClip;
+            const clip = workspace.clipById(range.clip_id);
             const location = workspace.clipLocation(clip.id);
             const track = workspace.tracks[location.trackIndex];
             const pinned = (workspace.document.clipSources || []).find(s => s.clipId === clip.id);
             const asset = workspace.sourceAsset(clip);
-            if (!pinned || !asset)
+            if (!pinned || !asset || asset.pathStatus === "missing")
                 return false;
             sourceValue = Object.assign({}, asset, pinned, {
                 id: clip.assetId,
@@ -101,10 +100,16 @@ Popup {
                 sourceStart: clip.sourceStartMillis
             };
             sourceLabel = track.name + " / " + SoundSemantics.sourceTitle(asset);
-            startField.text = Timecode.format(requestedStart === undefined ? minimumMillis : Math.max(minimumMillis, requestedStart));
-            endField.text = Timecode.format(requestedEnd === undefined ? Math.min(maximumMillis, minimumMillis + 60000) : Math.min(maximumMillis, requestedEnd));
+            const start = requestedStart === undefined ? range.start_ms : requestedStart;
+            const end = requestedEnd === undefined
+                ? (workspace.selectedTimeRange ? range.end_ms : Math.min(range.end_ms, start + 60000))
+                : requestedEnd;
+            if (start < minimumMillis || end > maximumMillis || !(end > start))
+                return false;
+            startField.text = Timecode.format(start);
+            endField.text = Timecode.format(end);
         } else {
-            if (!editor.hasAsset || shell.clipId)
+            if (!editor.hasAsset || shell.clipId || editor.asset.pathStatus === "missing")
                 return false;
             sourceValue = editor.asset;
             minimumMillis = 0;
@@ -113,8 +118,11 @@ Popup {
             const a = requestedStart === undefined ? (editor.timeline.hasTimeSelection ? editor.timeline.selectionStartMillis : editor.adjustment.trimStartMillis) : requestedStart;
             const b = requestedEnd === undefined ? (editor.timeline.hasTimeSelection ? editor.timeline.selectionEndMillis : editor.adjustment.trimEndMillis) : requestedEnd;
             startField.text = Timecode.format(a);
-            endField.text = Timecode.format(Math.min(b, a + 60000));
+            endField.text = Timecode.format(requestedEnd === undefined && !editor.timeline.hasTimeSelection ? Math.min(b, a + 60000) : b);
         }
+        player.stop();
+        workspace.stopPlayback();
+        materialPlayer.stop();
         source = sourceValue;
         target = selected;
         mode = modes.some(row => row.key === kind) ? kind : "denoise";
@@ -159,10 +167,12 @@ Popup {
             materialPlayer.stop();
             return;
         }
+        const position = materialPlayer.active && activePath.length ? materialPlayer.position : 0;
+        auditionStartMillis = position < details.duration_ms ? position : 0;
         player.stop();
         materialPlayer.stop();
         activePath = path;
-        materialPlayer.play(path);
+        materialPlayer.play(path, auditionStartMillis);
     }
     function commit(): void {
         if (busy || !reviewed || !shell.flushDrafts())
@@ -182,18 +192,18 @@ Popup {
     function timeLabel(ms): string {
         return Timecode.format(Math.max(0, Math.round(ms)));
     }
-    Timer {
-        interval: 100
-        repeat: true
-        running: dialog.visible && dialog.hasResult && materialPlayer.active && dialog.activePath.length > 0
-        onTriggered: {
-            if (materialPlayer.position <= 0 || materialPlayer.errorText)
+    Connections {
+        target: materialPlayer
+        function onPositionChanged(): void {
+            if (!dialog.visible || !dialog.hasResult || !dialog.activePath
+                || materialPlayer.position <= dialog.auditionStartMillis || materialPlayer.errorText)
                 return;
             const selected = dialog.artifacts.find(a => a.path === dialog.activePath);
-            if (!selected || dialog.heard[selected.role])
+            const role = selected ? selected.role : dialog.activePath === dialog.details.input_path ? "original" : "";
+            if (!role || dialog.heard[role])
                 return;
             const next = Object.assign({}, dialog.heard);
-            next[selected.role] = true;
+            next[role] = true;
             dialog.heard = next;
         }
     }
@@ -376,6 +386,13 @@ Popup {
                     font.pixelSize: Theme.fontMeta
                     color: Theme.textMuted
                 }
+                Text {
+                    Layout.fillWidth: true
+                    text: qsTr("Switch takes during playback to compare at the same time.")
+                    wrapMode: Text.WordWrap
+                    font.pixelSize: Theme.fontMeta
+                    color: Theme.textMuted
+                }
             }
         }
         EchoCheckBox {
@@ -394,8 +411,8 @@ Popup {
         }
         Text {
             Layout.fillWidth: true
-            visible: !!waveAudioEdit.error || !!dialog.notice || !!materialPlayer.errorText
-            text: dialog.notice || waveAudioEdit.error || materialPlayer.errorText
+            visible: text.length > 0
+            text: dialog.notice || waveAudioEdit.error || (dialog.activePath ? materialPlayer.errorText : "")
             wrapMode: Text.Wrap
             color: Theme.warningText
             font.pixelSize: Theme.fontBody

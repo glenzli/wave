@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -91,7 +92,7 @@ std::int32_t quantize(float sample, Dither& dither, std::int32_t scale) {
 void append_pcm(
     std::span<const float> samples,
     std::vector<std::byte>& encoded,
-    std::vector<float>& measured,
+    std::span<float> measured,
     Dither& dither,
     WavPcmDepth depth
 ) {
@@ -99,7 +100,6 @@ void append_pcm(
     const std::size_t bytes_per_sample = is_pcm24 ? 3U : 2U;
     const std::int32_t scale = is_pcm24 ? 8'388'607 : 32'767;
     encoded.resize(samples.size() * bytes_per_sample);
-    measured.resize(samples.size());
     for (std::size_t index = 0; index < samples.size(); ++index) {
         const std::int32_t value = quantize(samples[index], dither, scale);
         const std::uint32_t bits = static_cast<std::uint32_t>(value);
@@ -109,7 +109,8 @@ void append_pcm(
         if (is_pcm24) {
             encoded[offset + 2] = std::byte{static_cast<unsigned char>((bits >> 16U) & 0xffU)};
         }
-        measured[index] = static_cast<float>(value) / static_cast<float>(scale);
+        if (!measured.empty())
+            measured[index] = static_cast<float>(value) / static_cast<float>(scale);
     }
 }
 
@@ -123,15 +124,15 @@ void report_progress(const OfflineRenderCallbacks& callbacks, double value) {
     }
 }
 
-} // namespace
-
-OfflineRenderResult OfflineWavRenderer::render(
+OfflineRenderResult render_wav(
     const std::string& sourcePath,
     const PlaybackAdjustment& adjustment,
     RenderByteSink& sink,
     const OfflineRenderCallbacks& callbacks,
     WavPcmDepth depth,
-    std::string_view comment
+    std::string_view comment,
+    std::uint64_t maximum_frames,
+    bool measure_loudness
 ) {
     const auto metadata = wav_comment_chunk(comment);
     // Zero is the shared playback contract for the complete remaining source.
@@ -142,9 +143,14 @@ OfflineRenderResult OfflineWavRenderer::render(
     PlaybackSession session(
         sourcePath,
         adjustment,
-        {.apply_output_guard = false, .collect_metering = false}
+        {.apply_output_guard = false,
+         .collect_metering = false,
+         .offline_buffering = !measure_loudness,
+         .fixed_adjustment = !measure_loudness}
     );
-    const std::uint64_t expected_frames = session.output_frame_count();
+    const auto source_frames = session.output_frame_count();
+    const bool bounded = maximum_frames != 0 && maximum_frames < source_frames;
+    const auto expected_frames = bounded ? maximum_frames : source_frames;
     const std::uint16_t bit_depth = static_cast<std::uint16_t>(depth);
     const std::uint16_t bytes_per_sample = static_cast<std::uint16_t>(bit_depth / 8U);
     const std::uint64_t bytes_per_frame = kChannels * bytes_per_sample;
@@ -155,28 +161,41 @@ OfflineRenderResult OfflineWavRenderer::render(
     if (expected_data_bytes > std::numeric_limits<std::uint32_t>::max() - 36U - metadata.size()) {
         throw std::invalid_argument("selection exceeds the WAV v1 size limit");
     }
-    const auto placeholder = wav_header(0, bit_depth);
-    sink.write(placeholder);
+    // Private cache readers can consume complete frames during preparation.
+    // The declared size is exact, and this cache layout has no trailing metadata.
+    const auto header = wav_header(
+        measure_loudness ? 0 : static_cast<std::uint32_t>(expected_data_bytes),
+        bit_depth
+    );
+    sink.write(header);
 
-    OfflineLoudnessAnalyzer analyzer(session.sample_rate(), session.channel_count());
+    std::optional<OfflineLoudnessAnalyzer> analyzer;
+    if (measure_loudness)
+        analyzer.emplace(session.sample_rate(), session.channel_count());
     std::vector<float> decoded(kChunkFrames * session.channel_count());
-    std::vector<float> measured;
+    std::vector<float> measured(measure_loudness ? decoded.size() : 0);
     std::vector<std::byte> encoded;
     Dither dither;
     std::uint64_t frame_count = 0;
     std::uint64_t data_bytes = 0;
 
-    while (true) {
+    while (!bounded || frame_count < expected_frames) {
         if (cancelled(callbacks)) {
             session.stop();
             throw OfflineRenderCancelled();
         }
-        const std::size_t frames = session.read(decoded.data(), kChunkFrames);
+        const auto requested =
+            bounded ? std::min<std::uint64_t>(kChunkFrames, expected_frames - frame_count)
+                    : kChunkFrames;
+        const auto count = static_cast<std::size_t>(requested);
+        const auto frames = measure_loudness ? session.read(decoded.data(), count)
+                                             : session.read_for_render(decoded.data(), count);
         if (frames == 0) {
-            if (session.is_ended() && session.buffered_frames() == 0) {
+            if (session.is_stopped() || (session.is_ended() && session.buffered_frames() == 0)) {
                 break;
             }
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            if (measure_loudness)
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
             continue;
         }
         const std::size_t sample_count = frames * session.channel_count();
@@ -188,7 +207,8 @@ OfflineRenderResult OfflineWavRenderer::render(
             depth
         );
         sink.write(encoded);
-        analyzer.process_interleaved(measured.data(), frames, session.channel_count());
+        if (analyzer)
+            analyzer->process_interleaved(measured.data(), frames, session.channel_count());
         frame_count += frames;
         data_bytes += encoded.size();
         report_progress(
@@ -211,15 +231,16 @@ OfflineRenderResult OfflineWavRenderer::render(
     if (!metadata.empty()) {
         sink.write(metadata);
     }
-    sink.seek(0);
-    const auto header = wav_header(
-        static_cast<std::uint32_t>(data_bytes),
-        bit_depth,
-        static_cast<std::uint32_t>(metadata.size())
-    );
-    sink.write(header);
+    if (measure_loudness) {
+        sink.seek(0);
+        sink.write(wav_header(
+            static_cast<std::uint32_t>(data_bytes),
+            bit_depth,
+            static_cast<std::uint32_t>(metadata.size())
+        ));
+    }
     report_progress(callbacks, 1.0);
-    const OfflineLoudnessResult loudness = analyzer.result();
+    const auto loudness = analyzer ? analyzer->result() : OfflineLoudnessResult{};
     return {
         .frame_count = frame_count,
         .size_bytes = kWavHeaderBytes + data_bytes + metadata.size(),
@@ -229,6 +250,38 @@ OfflineRenderResult OfflineWavRenderer::render(
         .integrated_lufs = loudness.integrated_lufs,
         .true_peak_dbtp = loudness.true_peak_dbtp,
     };
+}
+
+} // namespace
+
+OfflineRenderResult OfflineWavRenderer::render(
+    const std::string& sourcePath,
+    const PlaybackAdjustment& adjustment,
+    RenderByteSink& sink,
+    const OfflineRenderCallbacks& callbacks,
+    WavPcmDepth depth,
+    std::string_view comment
+) {
+    return render_wav(sourcePath, adjustment, sink, callbacks, depth, comment, 0, true);
+}
+
+void OfflineWavRenderer::prepare_mix_source(
+    const std::string& sourcePath,
+    const PlaybackAdjustment& adjustment,
+    RenderByteSink& sink,
+    std::uint64_t maximumFrames,
+    const OfflineRenderCallbacks& callbacks
+) {
+    (void)render_wav(
+        sourcePath,
+        adjustment,
+        sink,
+        callbacks,
+        WavPcmDepth::Pcm24,
+        {},
+        maximumFrames,
+        false
+    );
 }
 
 } // namespace echo::audio

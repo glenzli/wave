@@ -8,6 +8,14 @@ TestCase {
     QtObject { id: backend; property bool independentEditing: false; function refresh() {} }
     QtObject { id: player; property bool playing: false; function togglePause() {} }
     QtObject { id: materialPlayer; function stop() {} }
+    QtObject {
+        id: candidatePlayer
+        property bool active: false
+        property bool playing: false
+        property real position: 0
+        property string errorText: ""
+        signal stateChanged()
+    }
     QtObject { id: inferencePrefs; property string runtimeEndpoint: "" }
     QtObject {
         id: generatedSoundMaterial

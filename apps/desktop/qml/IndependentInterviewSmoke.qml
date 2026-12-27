@@ -1,0 +1,405 @@
+//! Opt-in validation using the production editor, mixer and portable project paths.
+pragma ComponentBehavior: Bound
+
+import QtQuick
+
+Item {
+    id: smoke
+    required property var shell
+    required property var assembly
+    required property string fixtureRoot
+    required property string phase
+
+    property int stage: 100
+    property string reportJson: ""
+    property var facts: ({})
+    property real phaseStart: Number(waveDebugLaunchMillis) || Date.now()
+    property real started: 0
+    property real saveStarted: 0
+    property real firstPlayWall: 0
+    property real firstPlayPosition: 0
+    property real firstMeterAt: 0
+    property real firstDeviceReadAt: 0
+    property real mixPreparedAt: 0
+    property real sampledDialoguePeak: -90
+    property bool warmPlayback: false
+    readonly property var sampleStarts: coldJump ? [0] : coldTail ? [2684000, 12000, 1356000] : [12000, 1356000, 2684000]
+    property int sampleIndex: 0
+    property var playbackMetrics: []
+    property int liveSeekIndex: 0
+    property var liveSeekMetrics: []
+    readonly property var liveSeekTargets: coldJump ? [2684000, 0] : [1356000, 2684000]
+    readonly property bool coldJump: phase === "interview-transport-cold-jump"
+    readonly property bool coldTailAtomic: phase === "interview-transport-tail-atomic"
+    readonly property bool coldTail: phase === "interview-transport-tail" || coldTailAtomic
+    readonly property bool transportOnly: phase === "interview-transport" || coldJump || coldTail
+    readonly property int projectDuration: 2700000
+    readonly property string title: "Community Workshop Interview"
+
+    function require(condition, message) {
+        if (!condition)
+            throw new Error(message);
+    }
+
+    function url(name) { return "file://" + fixtureRoot + "/" + name; }
+
+    function trackClip(original, start, source, length, fade) {
+        return Object.assign({}, original, {
+            id: backend.newAssemblyObjectId(), timelineStartMillis: start,
+            sourceStartMillis: source, sourceEndMillis: source + length,
+            fadeInMillis: fade, fadeOutMillis: fade
+        });
+    }
+
+    function stageRawInterview() {
+        require(shell.assets.length === 12, "the rehearsal requires twelve independent source files");
+        const tracks = assembly.tracks.slice().sort((left, right) => left.name.localeCompare(right.name));
+        require(tracks.length === 12 && tracks[0].name === "01 Host" && tracks[1].name === "02 Guest",
+            "speech sources are missing or were renamed");
+        tracks.forEach((track, index) => {
+            const source = track.clips[0];
+            const clips = [];
+            if (index < 2) {
+                for (let turn = index; turn < 90; turn += 2)
+                    clips.push(trackClip(source, 2000 + turn * 30000, Math.floor(turn / 2) * 30000, 30000, 12));
+            } else if (index === 3) {
+                for (let turn = 0; turn < 90; ++turn)
+                    clips.push(trackClip(source, 2000 + turn * 30000, 0, 30000, 90));
+            } else {
+                if (index === 2)
+                    clips.push(trackClip(source, 0, 0, 2000, 18));
+                const length = Math.min(source.sourceEndMillis - source.sourceStartMillis, 14000);
+                for (let region = 0; region < 18; ++region) {
+                    const offset = index === 2 ? 11000 : 2300 + index * 1471;
+                    clips.push(trackClip(source, 2000 + region * 149000 + offset, 0, length, 80));
+                }
+            }
+            tracks[index] = Object.assign({}, track, {clips: clips});
+        });
+        let left = 256;
+        assembly.mutate(next => {
+            next.name = title;
+            next.tracks = tracks.map(track => {
+                const clips = track.clips.slice(0, left);
+                left -= clips.length;
+                return Object.assign({}, track, {clips: clips});
+            });
+        });
+        require(assembly.totalClipCount() === 256 && shell.flushDrafts(), "256-clip checkpoint failed");
+        const crossing = Date.now();
+        assembly.selectClip(0, assembly.tracks[0].clips[0].id);
+        assembly.seekTo(16125);
+        assembly.splitSelectedClip();
+        require(assembly.totalClipCount() === 257 && shell.flushDrafts(), "split at the former 256-clip cap failed");
+        facts.crossCapCheckpointMillis = Date.now() - crossing;
+        assembly.undo();
+        require(assembly.totalClipCount() === 256, "undo at the previous capacity boundary failed");
+
+        const rough = Date.now();
+        assembly.mutate(next => next.tracks = tracks);
+        const slate = assembly.tracks[2].clips[0];
+        assembly.selectClip(2, slate.id);
+        assembly.rippleDelete(true);
+        require(assembly.durationMillis === projectDuration && assembly.totalClipCount() > 300, "ripple did not close the two-second slate");
+        require(assembly.tracks[0].clips[0].timelineStartMillis === 0, "ripple left the first question out of sync");
+        assembly.selectClip(0, assembly.tracks[0].clips[0].id);
+        assembly.setClipValue("fadeInMillis", 75);
+        assembly.seekTo(1350000);
+        assembly.addMarker(false);
+        assembly.patchMarker(assembly.selectedMarkerId, "name", "Midpoint · guest repair check");
+
+        const dialogue = assembly.addMixBus();
+        const room = assembly.addMixBus();
+        const effects = assembly.addMixBus();
+        require(dialogue && room && effects, "could not create the three interview buses");
+        assembly.mutate(next => {
+            next.buses[0].name = "Dialogue";
+            next.buses[0].inserts = [{kind: "high_pass", enabled: true, cutoffHertz: 80}];
+            next.buses[1].name = "Ambience";
+            next.buses[2].name = "Foley and transitions";
+            next.tracks.forEach((track, index) => {
+                track.outputBusId = index < 2 ? dialogue : index >= 3 && index <= 6 ? room : effects;
+                track.gainCentibels = index < 2 ? -150 : index === 3 ? -600 : -1200;
+            });
+        });
+        require(shell.flushDrafts(), "rough edit checkpoint failed");
+        facts.roughEditAndCheckpointMillis = Date.now() - rough;
+        facts.tracks = assembly.tracks.length;
+        facts.clips = assembly.totalClipCount();
+        facts.durationMillis = assembly.durationMillis;
+        saveStarted = Date.now();
+        independentEditor.saveProject(url("Interview rough cut.wave"));
+        stage = 101;
+    }
+
+    function beginPlaybackSample() {
+        assembly.clearTimeSelection();
+        assembly.seekTo(sampleStarts[sampleIndex]);
+        if (transportOnly)
+            player.armFirstDeviceReadTiming();
+        started = Date.now();
+        firstMeterAt = 0;
+        firstDeviceReadAt = 0;
+        sampledDialoguePeak = -90;
+        warmPlayback = assembly.previewCurrent;
+        mixPreparedAt = warmPlayback ? started : 0;
+        if (coldTailAtomic && !warmPlayback) {
+            // Compare the same starting position using full cache admission.
+            assembly.pendingPreviewJson = assembly.previewKey;
+            assembly.previewStartMillis = sampleStarts[sampleIndex];
+            soundAssemblyController.prepareRangePreview(assembly.document, 0, assembly.durationMillis);
+        } else {
+            assembly.togglePlayback();
+        }
+        stage = 104;
+    }
+
+    function finish() {
+        reportJson = JSON.stringify({ok: true, facts: facts});
+    }
+
+    function beginLiveSeek() {
+        require(assembly.previewCurrent && player.playing, "live seek requires active playback");
+        started = Date.now();
+        assembly.seekTo(liveSeekTargets[liveSeekIndex]);
+        stage = 112;
+    }
+
+    function dialoguePeakAt(position) {
+        const name = Math.floor(position / 30000) % 2 === 0 ? "01 Host" : "02 Guest";
+        const index = assembly.tracks.findIndex(track => track.name === name);
+        const peak = player.assemblyTrackPeaks[index];
+        return peak ? Math.max(peak.left, peak.right) : -90;
+    }
+
+    function continueAfterSample() {
+        if (transportOnly && sampleIndex === sampleStarts.length - 1) {
+            facts.playback = playbackMetrics;
+            beginLiveSeek();
+            return;
+        }
+        assembly.stopPlayback();
+        if (++sampleIndex < sampleStarts.length) {
+            beginPlaybackSample();
+            return;
+        }
+        facts.playback = playbackMetrics;
+        require(shell.flushDrafts(), "final mix checkpoint failed");
+        saveStarted = Date.now();
+        independentEditor.saveProject(url("Interview delivery.wave"));
+        stage = 106;
+    }
+
+    function step() {
+        const render = soundAssemblyController;
+        require(!independentEditor.errorText, independentEditor.errorText);
+        require(!render.errorText, render.errorText);
+        switch (stage) {
+        case 100:
+            if (!shell.ready || independentEditor.busy || shell.assets.length < 12)
+                return;
+            facts.readyWallMillis = Date.now() - phaseStart;
+            shell.showMultitrack();
+            if (phase === "interview-prepare") {
+                stageRawInterview();
+                return;
+            }
+            require(assembly.tracks.length === 12 && assembly.totalClipCount() > 300 && assembly.durationMillis === projectDuration,
+                "the long arrangement did not reopen");
+            require(waveAssistant.exchanges.some(entry => entry.resolution === "applied" && entry.proposal && entry.proposal.timeline_plan),
+                "adopted AI timeline proposal did not reopen");
+            facts.tracks = assembly.tracks.length;
+            facts.clips = assembly.totalClipCount();
+            facts.durationMillis = assembly.durationMillis;
+            if (phase === "interview-crash") {
+                assembly.seekTo(2520000);
+                assembly.addMarker(false);
+                assembly.patchMarker(assembly.selectedMarkerId, "name", "Recovery checkpoint " + Date.now());
+                assembly.setBusValue(0, "gainCentibels", -425);
+                stage = 111;
+                return;
+            }
+            if (phase === "interview-resume") {
+                require(assembly.markers.some(marker => marker.name.startsWith("Recovery checkpoint ") && marker.startMillis === 2520000)
+                    && assembly.buses[0].gainCentibels === -425, "recovery lost last checkpointed marker or bus fader");
+                facts.recovered = true;
+                saveStarted = Date.now();
+                independentEditor.saveProject(url("Interview recovered.wave"));
+                stage = 101;
+                return;
+            }
+            if (phase === "interview-reopen") {
+                require(assembly.buses[0].gainCentibels === -100 && assembly.buses[1].gainCentibels === -250,
+                    "final mix faders did not reopen");
+                render.exportOptions = {format: "flac24", sampleRate: 48000, channels: 2};
+                started = Date.now();
+                render.exportAssembly(assembly.document, url("Interview reopened master.flac"));
+                stage = 110;
+                return;
+            }
+            require(transportOnly || phase === "interview-deliver", "unknown interview check phase");
+            if (transportOnly)
+                require(facts.clips === 344, "transport benchmark must use the saved 344-clip interview");
+            beginPlaybackSample();
+            break;
+        case 101:
+            if (!independentEditor.busy) {
+                facts.saveMillis = Date.now() - saveStarted;
+                finish();
+            }
+            break;
+        case 104:
+            if (!mixPreparedAt && !render.running)
+                mixPreparedAt = Date.now();
+            require(Date.now() - started < 240000, "Core Audio did not begin the interview preview");
+            if (!player.playing)
+                return;
+            // QAudioSink starts before the first mixer meter update reaches QML.
+            if (player.assemblyTrackPeaks.length !== 12)
+                return;
+            if (transportOnly) {
+                firstDeviceReadAt = player.firstDeviceReadWallMillis();
+                if (!firstDeviceReadAt)
+                    return;
+                sampledDialoguePeak = Math.max(sampledDialoguePeak, dialoguePeakAt(sampleStarts[sampleIndex]));
+            }
+            if (!firstMeterAt)
+                firstMeterAt = Date.now();
+            if (coldJump) {
+                const peak = dialoguePeakAt(0);
+                if (player.position < 64 || peak <= -70)
+                    return;
+                facts.coldHead = {firstDeviceReadMillis: firstDeviceReadAt - started,
+                    firstPlaybackMillis: firstMeterAt - started,
+                    samplesAdvancedMillis: player.position, dialoguePeakDbfs: peak};
+                facts.jumpRequestedDuringPreparation = render.preparingPlayback;
+                beginLiveSeek();
+                return;
+            }
+            firstPlayWall = Date.now();
+            firstPlayPosition = player.position;
+            stage = 105;
+            break;
+        case 105: {
+            if (!mixPreparedAt && !render.running)
+                mixPreparedAt = Date.now();
+            const peak = dialoguePeakAt(sampleStarts[sampleIndex]);
+            sampledDialoguePeak = Math.max(sampledDialoguePeak, peak);
+            const advanced = player.position - firstPlayPosition;
+            if (advanced < 1600 || (!transportOnly && render.running))
+                return;
+            if (transportOnly && sampledDialoguePeak <= -70) {
+                require(advanced < 5000, "no active dialogue near " + sampleStarts[sampleIndex] + " ms");
+                return;
+            }
+            const elapsed = Date.now() - firstPlayWall;
+            if (sampleIndex === 0 && !transportOnly) {
+                assembly.setBusValue(0, "gainCentibels", -100);
+                assembly.setBusValue(1, "gainCentibels", -250);
+                require(player.playing && assembly.previewCurrent, "adjusting the faders broke live playback");
+            }
+            playbackMetrics.push({startMillis: sampleStarts[sampleIndex], preparationMillis: mixPreparedAt ? mixPreparedAt - started : undefined,
+                firstPlaybackMillis: firstMeterAt - started,
+                firstDeviceReadMillis: transportOnly ? firstDeviceReadAt - started : undefined,
+                reusedMixPlan: warmPlayback,
+                engineAdvancedMillis: advanced, wallMillis: elapsed,
+                dialoguePeakDbfs: sampledDialoguePeak, sourcesReused: render.reusedSourceCount});
+            if (render.running)
+                stage = 113;
+            else
+                continueAfterSample();
+            break;
+        }
+        case 106:
+            if (independentEditor.busy)
+                return;
+            facts.saveMillis = Date.now() - saveStarted;
+            render.exportOptions = {format: "flac24", sampleRate: 48000, channels: 2};
+            started = Date.now();
+            render.exportAssembly(assembly.document, url("Interview master.flac"));
+            stage = 107;
+            break;
+        case 107:
+            if (render.running)
+                return;
+            require(render.hasResult, "master export failed");
+            facts.masterMillis = Date.now() - started;
+            facts.masterLufs = render.integratedLufs;
+            facts.masterTruePeakDbtp = render.truePeakDbtp;
+            started = Date.now();
+            render.exportStems(assembly.document, url("bus-delivery"), true);
+            stage = 108;
+            break;
+        case 108:
+            if (render.running)
+                return;
+            require(render.hasResult && render.stemCount === 3, "three routed stems were not published");
+            facts.busStemsPath = render.outputPath;
+            facts.busStemsMillis = Date.now() - started;
+            started = Date.now();
+            render.exportStems(assembly.document, url("track-delivery"), false);
+            stage = 109;
+            break;
+        case 109:
+            if (render.running)
+                return;
+            require(render.hasResult && render.stemCount === 12, "twelve track stems were not published");
+            facts.trackStemsPath = render.outputPath;
+            facts.trackStemsMillis = Date.now() - started;
+            finish();
+            break;
+        case 110:
+            if (!render.running) {
+                require(render.hasResult, "reopened master export failed");
+                facts.renderMillis = Date.now() - started;
+                finish();
+            }
+            break;
+        case 111:
+            // The launcher observes the normal recovery checkpoint, then kills this fixture.
+            break;
+        case 112: {
+            require(player.playing && assembly.previewCurrent && !player.errorText, "playback stopped during live seek");
+            const target = liveSeekTargets[liveSeekIndex];
+            // Allow for the device and meter period, but require consumption
+            // past the new position rather than a UI-only playhead move.
+            const advanced = player.position - target;
+            const peak = dialoguePeakAt(target);
+            if (advanced < 64 || advanced > 1500 || peak <= -70) {
+                require(Date.now() - started < 10000, "new audio did not arrive after live seek");
+                return;
+            }
+            liveSeekMetrics.push({targetMillis: target, wallMillis: Date.now() - started,
+                engineAdvancedMillis: advanced, dialoguePeakDbfs: peak});
+            if (++liveSeekIndex < liveSeekTargets.length) {
+                beginLiveSeek();
+                return;
+            }
+            facts.liveSeeks = liveSeekMetrics;
+            assembly.stopPlayback();
+            finish();
+            break;
+        }
+        case 113:
+            if (!render.running) {
+                playbackMetrics[sampleIndex].preparationMillis = Date.now() - started;
+                playbackMetrics[sampleIndex].sourcesReused = render.reusedSourceCount;
+                continueAfterSample();
+            }
+            break;
+        }
+    }
+
+    Timer {
+        interval: 50
+        running: !!smoke.fixtureRoot && !smoke.reportJson
+        repeat: true
+        onTriggered: {
+            try {
+                smoke.step();
+            } catch (error) {
+                smoke.reportJson = JSON.stringify({ok: false, stage: smoke.stage, error: String(error), facts: smoke.facts});
+            }
+        }
+    }
+}

@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-Wave 是一款 macOS 上的非破坏性音频编辑器。可以用波形和频谱修整一段声音，也可以把对白、音效和配乐编排到多轨，再通过效果链、发送和总线完成混音。`.wave` 工程可携带素材与编辑状态，旧的 `.echo` 工程可以打开后另存。
+Wave 是一款非破坏性音频编辑器。可以用波形和频谱修整一段声音，也可以把对白、音效和配乐编排到多轨，再通过效果链、发送和总线完成混音。`.wave` 工程可携带素材与编辑状态，旧的 `.echo` 工程可以打开后另存。
 
 [GitHub 发布页](https://github.com/glenzli/wave/releases) · [工程与音频处理设计](ROADMAP.md)
 
@@ -28,11 +28,11 @@ Wave 是一款 macOS 上的非破坏性音频编辑器。可以用波形和频�
 
 ## 试用与从源码构建
 
-预览包面向 Apple Silicon 上的 macOS 26 或更新版本。下载和签名说明见 [GitHub 发布页](https://github.com/glenzli/wave/releases)。从源码构建会生成用于本机试用的 Debug 版。
+当前提供的预览安装包适用于 Apple Silicon 上的 macOS 26 或更新版本。下载和签名说明见 [GitHub 发布页](https://github.com/glenzli/wave/releases)。从源码构建会生成用于本机试用的 Debug 版。
 
 首次使用时可以导入音频，切换到多轨编排并保存为 `.wave`。完成后从导出对话框选择母带或完整交付。核心编辑、混音和导出在 Wave 内运行，AI 功能使用你配置的本机工具与授权。
 
-源码构建需要 macOS 命令行开发工具、Rust 1.96 或更新版本、Qt 6.11、FFmpeg、CMake、Ninja 和 `pkg-config`。
+源码构建的通用依赖包括 Rust 1.96 或更新版本、Qt 6.11、FFmpeg、CMake、Ninja 和 `pkg-config`。以下是在 macOS 上验证过的构建流程，还需要 macOS 命令行开发工具。
 
 ```sh
 ./scripts/build_and_promote_debug.sh

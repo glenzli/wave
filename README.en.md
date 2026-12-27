@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · **English**
 
-Wave is a non-destructive audio editor for macOS. Edit a sound in the waveform or spectrogram, or arrange dialogue, effects and music on a timeline and mix through inserts, sends and buses. A portable `.wave` project carries its media and edits. Legacy `.echo` projects can be opened and saved as Wave projects.
+Wave is a non-destructive audio editor. Edit a sound in the waveform or spectrogram, or arrange dialogue, effects and music on a timeline and mix through inserts, sends and buses. A portable `.wave` project carries its media and edits. Legacy `.echo` projects can be opened and saved as Wave projects.
 
 [GitHub Releases](https://github.com/glenzli/wave/releases) · [Project and audio processing design](ROADMAP.md)
 
@@ -28,11 +28,11 @@ A compatible local Infer Runtime with a Wave grant enables transcription, speech
 
 ## Try Wave or build from source
 
-The preview targets Apple Silicon on macOS 26 or later. See [GitHub Releases](https://github.com/glenzli/wave/releases) for downloads and signing details. Building from source produces a Debug version for local use.
+The currently available preview package is for Apple silicon on macOS 26 or later. See [GitHub Releases](https://github.com/glenzli/wave/releases) for downloads and signing details. Building from source produces a Debug version for local use.
 
 To get started, import audio, switch to the multitrack workspace and save a `.wave` project. In the export dialog, choose a master or complete delivery. Editing, mixing and export run locally in Wave. Optional AI features use the local tools and permissions you configure.
 
-Source builds require the macOS command-line developer tools, Rust 1.96 or later, Qt 6.11, FFmpeg, CMake, Ninja and `pkg-config`.
+General source build prerequisites include Rust 1.96 or later, Qt 6.11, FFmpeg, CMake, Ninja and `pkg-config`. The verified macOS build steps below also require the macOS command-line developer tools.
 
 ```sh
 ./scripts/build_and_promote_debug.sh

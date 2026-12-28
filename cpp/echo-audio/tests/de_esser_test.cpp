@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cassert>
 #include <cmath>
+#include <cstring>
 #include <vector>
 
 namespace {
@@ -61,4 +62,27 @@ int main() {
     assert(std::all_of(transition.begin(), transition.end(), [](float sample) {
         return std::isfinite(sample);
     }));
+
+    echo::audio::DeEsser live({}, kSampleRate, 2);
+    echo::audio::DeEsser fixed({}, kSampleRate, 2);
+    std::vector<float> live_samples;
+    for (const float sample : tone(5100.0F)) {
+        live_samples.push_back(sample);
+        live_samples.push_back(sample * -0.43F);
+    }
+    auto fixed_samples = live_samples;
+    for (std::size_t frame = 0; frame < kSampleRate;) {
+        if (frame == 4096) {
+            live.update({.frequency_hertz = 9173});
+            fixed.update({.frequency_hertz = 9173});
+        }
+        const auto count = std::min<std::size_t>(4096, kSampleRate - frame);
+        live.process_interleaved(live_samples.data() + frame * 2, count, 2);
+        fixed.process_interleaved(fixed_samples.data() + frame * 2, count, 2, true);
+        frame += count;
+    }
+    assert(
+        std::memcmp(live_samples.data(), fixed_samples.data(), live_samples.size() * sizeof(float))
+        == 0
+    );
 }

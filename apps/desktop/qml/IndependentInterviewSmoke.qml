@@ -38,6 +38,7 @@ Item {
     readonly property bool coldTail: phase === "interview-transport-tail" || coldTailAtomic || captureBuffering
     readonly property bool rapidSeekZoomed: phase === "interview-transport-rapid-seek-zoomed"
     readonly property bool rapidSeek: phase === "interview-transport-rapid-seek" || rapidSeekZoomed
+    readonly property bool cancelAndEdit: phase === "interview-transport-cancel-edit"
     readonly property bool transportOnly: phase === "interview-transport" || coldJump || coldTail || rapidSeek
     readonly property bool saveWhilePlaying: phase === "interview-save-playing"
     readonly property bool reopenPlayingSave: phase === "interview-save-playing-reopen"
@@ -234,7 +235,10 @@ Item {
     function beginLiveSeek() {
         require(assembly.previewCurrent && player.playing, "live seek requires active playback");
         started = Date.now();
-        assembly.seekTo(liveSeekTargets[liveSeekIndex]);
+        const target = liveSeekTargets[liveSeekIndex];
+        if (transportOnly)
+            player.armFirstDeviceReadTiming(target * 48);
+        assembly.seekTo(target);
         stage = 112;
     }
 
@@ -373,7 +377,15 @@ Item {
                 stage = 114;
                 return;
             }
-            require(transportOnly || phase === "interview-deliver", "unknown interview check phase");
+            require(transportOnly || cancelAndEdit || phase === "interview-deliver", "unknown interview check phase");
+            if (cancelAndEdit) {
+                assembly.seekTo(2684000);
+                player.armFirstDeviceReadTiming();
+                assembly.togglePlayback();
+                started = Date.now();
+                stage = 134;
+                return;
+            }
             if (transportOnly)
                 require(facts.clips === 344, "transport benchmark must use the saved 344-clip interview");
             if (rapidSeek) {
@@ -482,6 +494,45 @@ Item {
             }
             finish();
             break;
+        case 134:
+            require(Date.now() - started < 12000, "the cold preview did not enter buffering");
+            if (!player.active || !player.buffering) return;
+            require(!player.firstDeviceReadWallMillis(), "the cold frame played before cancellation");
+            started = Date.now();
+            assembly.stopTransport();
+            facts.cancelMillis = Date.now() - started;
+            require(!player.active && !player.buffering, "cancellation left the cold preview active");
+            stage = 135;
+            return;
+        case 135: {
+            require(Date.now() - started < 12000, "cancelling did not release the preview worker");
+            if (render.running || Date.now() - started < 200) return;
+            require(!player.active && !player.firstDeviceReadWallMillis(), "cancelled preview produced audio");
+            const track = assembly.tracks.findIndex(item => item.name === "02 Guest");
+            const clip = assembly.tracks[track]?.clips.find(item => item.timelineStartMillis === 2670000);
+            require(clip, "the tail dialogue clip is missing");
+            assembly.selectClip(track, clip.id);
+            assembly.setClipValue("gainCentibels", -375);
+            require(assembly.tracks[track].clips.find(item => item.id === clip.id)?.gainCentibels === -375,
+                "the manual edit after cancellation did not stick");
+            assembly.clearTimeSelection();
+            assembly.seekTo(2684000);
+            player.armFirstDeviceReadTiming();
+            started = Date.now();
+            assembly.togglePlayback();
+            facts.editedPlayCallMillis = Date.now() - started;
+            stage = 136;
+            return;
+        }
+        case 136:
+            require(Date.now() - started < 15000 && !player.errorText, "the edited tail did not reach the audio device");
+            if (!player.firstDeviceReadWallMillis()) return;
+            facts.editedTailFirstDeviceReadMillis = player.firstDeviceReadWallMillis() - started;
+            facts.editedTailFrame = player.firstDeviceReadStartFrame();
+            require(facts.editedTailFrame === 2684000 * 48, "the edited tail started at the wrong frame");
+            assembly.stopTransport();
+            finish();
+            return;
         case 101:
             if (!independentEditor.busy) {
                 facts.saveMillis = Date.now() - saveStarted;
@@ -528,6 +579,8 @@ Item {
                 firstDeviceReadAt = player.firstDeviceReadWallMillis();
                 if (!firstDeviceReadAt)
                     return;
+                require(player.firstDeviceReadStartFrame() === sampleStarts[sampleIndex] * 48,
+                    "the initial playback reached the device at the wrong frame");
                 if (coldTail && !coldTailAtomic && sampleIndex === 0) {
                     if (assembly.previewBuffering)
                         return;
@@ -544,6 +597,7 @@ Item {
                 if (player.position < 64 || peak <= -70)
                     return;
                 facts.coldHead = {firstDeviceReadMillis: firstDeviceReadAt - started,
+                    firstDeviceFrame: player.firstDeviceReadStartFrame(),
                     firstPlaybackMillis: firstMeterAt - started,
                     samplesAdvancedMillis: player.position, dialoguePeakDbfs: peak};
                 facts.jumpRequestedDuringPreparation = render.preparingPlayback;
@@ -575,6 +629,7 @@ Item {
             playbackMetrics.push({startMillis: sampleStarts[sampleIndex], preparationMillis: mixPreparedAt ? mixPreparedAt - started : undefined,
                 firstPlaybackMillis: firstMeterAt - started,
                 firstDeviceReadMillis: transportOnly ? firstDeviceReadAt - started : undefined,
+                firstDeviceFrame: transportOnly ? player.firstDeviceReadStartFrame() : undefined,
                 reusedMixPlan: warmPlayback,
                 engineAdvancedMillis: advanced, wallMillis: elapsed,
                 dialoguePeakDbfs: sampledDialoguePeak, sourcesReused: render.reusedSourceCount});
@@ -639,11 +694,14 @@ Item {
             // past the new position rather than a UI-only playhead move.
             const advanced = player.position - target;
             const peak = dialoguePeakAt(target);
-            if (advanced < 64 || advanced > 1500 || peak <= -70) {
+            const deviceTime = transportOnly ? player.firstDeviceReadWallMillis() : 0;
+            if (advanced < 64 || advanced > 1500 || peak <= -70 || (transportOnly && !deviceTime)) {
                 require(Date.now() - started < 10000, "new audio did not arrive after live seek");
                 return;
             }
             liveSeekMetrics.push({targetMillis: target, wallMillis: Date.now() - started,
+                firstDeviceReadMillis: transportOnly ? deviceTime - started : undefined,
+                firstDeviceFrame: transportOnly ? player.firstDeviceReadStartFrame() : undefined,
                 engineAdvancedMillis: advanced, dialoguePeakDbfs: peak});
             if (++liveSeekIndex < liveSeekTargets.length) {
                 beginLiveSeek();

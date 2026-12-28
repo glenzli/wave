@@ -1,6 +1,7 @@
 #include "echo/audio/de_esser.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <numbers>
 #include <stdexcept>
@@ -121,28 +122,42 @@ void DeEsser::process_inactive_split(
     std::size_t frame_count,
     float parameter_coefficient
 ) {
-    // Keep the exact arithmetic of the dry split and recombination. The
-    // detector and gain stay inactive throughout this render.
-    float previous_frequency = 0.0F;
-    float lowpass_coefficient = 0.0F;
-    for (std::size_t frame = 0; frame < frame_count; ++frame) {
+    // Preserve the dry split's floating-point recombination. Once frequency
+    // smoothing reaches a fixed point, use one coefficient for the rest of the block.
+    const auto process = [&samples](auto& levels, std::size_t frames, float coefficient) {
+        const auto channels = levels.size();
+        const float direct = 1.0F - coefficient;
+        for (std::size_t frame = 0; frame < frames; ++frame) {
+            for (std::size_t channel = 0; channel < channels; ++channel) {
+                auto& sample = samples[frame * channels + channel];
+                auto& low = levels[channel];
+                low = direct * sample + coefficient * low;
+                sample = low + (sample - low);
+            }
+        }
+    };
+
+    while (frame_count != 0) {
+        const float previous_frequency = frequency_hertz_;
         frequency_hertz_ =
             parameter_coefficient * frequency_hertz_
             + (1.0F - parameter_coefficient) * static_cast<float>(target_.frequency_hertz);
-        if (frequency_hertz_ != previous_frequency) {
-            lowpass_coefficient = std::exp(
-                -2.0F * std::numbers::pi_v<float>
-                * frequency_hertz_ / static_cast<float>(sample_rate_)
-            );
-            previous_frequency = frequency_hertz_;
+        const float coefficient = std::exp(
+            -2.0F * std::numbers::pi_v<float> * frequency_hertz_ / static_cast<float>(sample_rate_)
+        );
+        if (frequency_hertz_ == previous_frequency) {
+            if (channel_count_ == 2) {
+                std::array levels{lowpass_state_[0], lowpass_state_[1]};
+                process(levels, frame_count, coefficient);
+                std::copy(levels.begin(), levels.end(), lowpass_state_.begin());
+            } else {
+                process(lowpass_state_, frame_count, coefficient);
+            }
+            return;
         }
-        for (std::size_t channel = 0; channel < channel_count_; ++channel) {
-            const auto index = frame * channel_count_ + channel;
-            const float input = samples[index];
-            auto& low = lowpass_state_[channel];
-            low = (1.0F - lowpass_coefficient) * input + lowpass_coefficient * low;
-            samples[index] = low + (input - low);
-        }
+        process(lowpass_state_, 1, coefficient);
+        samples += channel_count_;
+        --frame_count;
     }
 }
 

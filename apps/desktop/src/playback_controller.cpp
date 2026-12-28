@@ -745,7 +745,9 @@ void PlaybackController::fillBuffer(QSpan<float> buffer) {
     // frame budget is samples / channels. Passing the sample count as the
     // frame count overflows the span by `channels` (heap corruption).
     const std::size_t channels = static_cast<std::size_t>(session->channel_count());
-    auto timing = first_device_read_wall_millis_.load(std::memory_order_relaxed);
+    auto timing = first_device_read_wall_millis_.load(std::memory_order_acquire);
+    const auto expected_frame =
+        timing < 0 ? expected_device_read_frame_.load(std::memory_order_relaxed) : -1;
     const std::size_t frames = session->read(buffer.data(), count / channels);
     if (check_audition_continuity_.load(std::memory_order_relaxed) && frames < count / channels
         && !session->is_ended())
@@ -754,20 +756,21 @@ void PlaybackController::fillBuffer(QSpan<float> buffer) {
             std::memory_order_relaxed
         );
     if (timing < 0 && frames != 0) {
+        qint64 first_frame = -1;
         if (const auto* assembly =
                 dynamic_cast<const echo::audio::AssemblyPlaybackSession*>(session)) {
             const auto end = assembly->position_frames();
             if (end >= frames)
-                first_device_read_start_frame_.store(
-                    static_cast<qint64>(end - frames),
-                    std::memory_order_relaxed
-                );
+                first_frame = static_cast<qint64>(end - frames);
         }
-        first_device_read_wall_millis_.compare_exchange_strong(
-            timing,
-            QDateTime::currentMSecsSinceEpoch(),
-            std::memory_order_release
-        );
+        if (expected_frame < 0 || first_frame == expected_frame) {
+            first_device_read_start_frame_.store(first_frame, std::memory_order_relaxed);
+            first_device_read_wall_millis_.compare_exchange_strong(
+                timing,
+                QDateTime::currentMSecsSinceEpoch(),
+                std::memory_order_release
+            );
+        }
     }
     std::fill(buffer.begin() + static_cast<qint64>(frames * channels), buffer.end(), 0.0F);
 }
@@ -825,12 +828,13 @@ void PlaybackController::seek(qint64 millis) {
     emit positionChanged();
 }
 
-void PlaybackController::armFirstDeviceReadTiming() {
-    if (!current_session_ || isPaused()) {
+void PlaybackController::armFirstDeviceReadTiming(qint64 expectedFrame) {
+    if (expectedFrame >= 0 || !current_session_ || isPaused()) {
+        expected_device_read_frame_.store(expectedFrame, std::memory_order_relaxed);
         first_device_read_start_frame_.store(-1, std::memory_order_relaxed);
         first_device_read_wall_millis_.store(
             -QDateTime::currentMSecsSinceEpoch(),
-            std::memory_order_relaxed
+            std::memory_order_release
         );
     }
 }

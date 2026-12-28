@@ -150,8 +150,8 @@ class PlaybackController : public QObject {
     Q_INVOKABLE void togglePause();
     Q_INVOKABLE void stop();
     Q_INVOKABLE void seek(qint64 millis);
-    // Opt-in validation of the first non-empty read by the audio device.
-    Q_INVOKABLE void armFirstDeviceReadTiming();
+    // A requested assembly frame keeps live-seek measurements off the preceding audio.
+    Q_INVOKABLE void armFirstDeviceReadTiming(qint64 expectedFrame = -1);
     Q_INVOKABLE qint64 firstDeviceReadWallMillis() const;
     Q_INVOKABLE qint64 firstDeviceReadStartFrame() const;
     Q_INVOKABLE void armAuditionContinuityCheck();
@@ -198,6 +198,7 @@ class PlaybackController : public QObject {
     std::unique_ptr<QAudioSink> sink_;
     std::atomic<qint64> first_device_read_wall_millis_{0};
     std::atomic<qint64> first_device_read_start_frame_{-1};
+    std::atomic<qint64> expected_device_read_frame_{-1};
     std::atomic<bool> check_audition_continuity_{false};
     std::atomic<qint64> audition_missing_frames_{0};
     qint64 audition_max_frame_delta_ = 0;

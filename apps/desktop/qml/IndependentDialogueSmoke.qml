@@ -323,8 +323,14 @@ Item {
                 before = assembly.copyAssembly(assembly.document);
                 shell.assistantVisible = true;
                 const entry = waveAssistant.exchanges.find(e => e.id === fixture[0].kept_entry);
-                require(entry && !entry.resolution && !shell.assistantProposalIsCurrent(entry.id, entry.proposal),
-                    "the save did not reopen an unresolved proposal with a different default timeline selection");
+                require(entry && !entry.resolution, "the saved proposal did not reopen unresolved");
+                const proposedClips = new Set(entry.proposal.edits.map(edit => edit.clip_id));
+                const track = assembly.tracks.findIndex(row => row.clips.some(clip => !proposedClips.has(clip.id)));
+                const outside = assembly.tracks[track]?.clips.find(clip => !proposedClips.has(clip.id));
+                require(outside, "the saved review fixture needs an unrelated clip");
+                assembly.clearTimeSelection();
+                assembly.selectClip(track, outside.id, 0, false);
+                require(assembly.selectedClipId === outside.id, "the timeline did not move away from the saved review");
                 prepareReview(entry);
                 return;
             }

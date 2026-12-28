@@ -62,7 +62,7 @@ def run(app, root, phase, arguments, *, workspace=None, platform="offscreen"):
 
 
 TRANSPORT_PHASES = ("transport", "transport-tail", "transport-cold-jump", "transport-tail-screenshot",
-                    "transport-rapid-seek", "transport-rapid-seek-zoomed")
+                    "transport-rapid-seek", "transport-rapid-seek-zoomed", "transport-cancel-edit")
 
 
 def transport_probe(app, root, phase, project, platform, keep_workspace):

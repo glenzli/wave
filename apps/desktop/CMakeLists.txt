@@ -193,6 +193,8 @@ qt_add_executable(
     src/assembly_render_space.cpp
     src/assembly_render_space.hpp
     src/assembly_impact_activity.hpp
+    src/assembly_impact_cache.cpp
+    src/assembly_impact_cache.hpp
     src/sound_assembly_controller.cpp
     src/assembly_stem_export.cpp
     src/sound_assembly_controller.hpp
@@ -269,6 +271,7 @@ qt_add_qml_module(
         qml/AssemblyMixerSmoke.qml
         qml/IndependentInterviewSmoke.qml
         qml/IndependentDialogueSmoke.qml
+        qml/IndependentImpactReuseSmoke.qml
         qml/IndependentDeliverySmoke.qml
         qml/IndependentClipSpeedSmoke.qml
         qml/IndependentHandoffSmoke.qml
@@ -489,6 +492,12 @@ qt_add_translations(
 )
 
 if(BUILD_TESTING)
+    add_executable(echo-assembly-impact-cache-test tests/assembly_impact_cache_test.cpp src/assembly_impact_cache.cpp)
+    target_include_directories(echo-assembly-impact-cache-test PRIVATE src)
+    target_compile_features(echo-assembly-impact-cache-test PRIVATE cxx_std_20)
+    target_link_libraries(echo-assembly-impact-cache-test PRIVATE Qt6::Core)
+    echo_audio_enable_warnings(echo-assembly-impact-cache-test)
+    add_test(NAME echo-assembly-impact-cache-test COMMAND echo-assembly-impact-cache-test)
     add_executable(echo-playback-session-handoff-test tests/playback_session_handoff_test.cpp)
     target_include_directories(echo-playback-session-handoff-test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
     target_compile_features(echo-playback-session-handoff-test PRIVATE cxx_std_20)

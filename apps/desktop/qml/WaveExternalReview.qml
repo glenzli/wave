@@ -284,6 +284,7 @@ Popup {
         mixReview = preview;
         heardOriginal = row.heardOriginal;
         heardEdit = row.heardEdit;
+        restoreFullImpact();
         return true;
     }
 
@@ -304,6 +305,7 @@ Popup {
         notice = "";
         mixReview = {proposed_mix: result.proposed_mix, start_ms: start, end_ms: end, audition_duration_ms: end - start};
         batchAudition = true;
+        restoreFullImpact();
         return true;
     }
 
@@ -341,8 +343,52 @@ Popup {
         mixImpact = null;
     }
 
+    function restoreFullImpact(): void {
+        if (!ready || !listeningToMix || !mixImpactEdits.length)
+            return;
+        const cached = waveProposalImpact.cachedHandoffImpact(savedMix, details.proposed_mix, mixImpactEdits, mixEndMillis);
+        if (cached.project_wide)
+            mixImpact = cached;
+    }
+
+    function fullImpactSourcesAreCurrent(): bool {
+        const receipt = mixImpact && mixImpact.measurement_id;
+        if (!receipt || waveProposalImpact.handoffImpactIsCurrent(receipt))
+            return true;
+        invalidateMixImpact();
+        stopAudition();
+        return false;
+    }
+
+    Timer {
+        running: review.visible && !!review.mixImpact && !!review.mixImpact.measurement_id
+        interval: 1000
+        repeat: true
+        onTriggered: review.fullImpactSourcesAreCurrent()
+    }
+
+    Connections {
+        target: workspace
+        function onDocumentChanged(): void {
+            if (!review.savedMix || (review.status !== "running" && !review.ready)
+                || (!review.dialogueBatch && !review.details.denoise))
+                return;
+            const current = workspace.document;
+            const pinned = review.savedMix;
+            if (current && current.revisionId === pinned.revisionId
+                && workspace.authoredJson(current) === workspace.authoredJson(pinned)
+                && JSON.stringify(current.clipSources || []) === JSON.stringify(pinned.clipSources || []))
+                return;
+            review.invalidateMixImpact();
+            waveProposalImpact.clearHandoffImpactCache();
+            review.stopAudition();
+            review.status = "failed";
+            review.notice = qsTr("The project changed. Ask again before applying the edit.");
+        }
+    }
+
     function auditionImpactTail(): void {
-        if (!ready || !listeningToMix || preparingMix || !hasTailCue)
+        if (!ready || !listeningToMix || preparingMix || !hasTailCue || !fullImpactSourcesAreCurrent())
             return;
         const cue = Math.floor(mixImpact.tail_cue_frame / 48);
         const end = Math.ceil(Math.max(...mixImpact.outside.map(span => span.end_frame)) / 48);
@@ -385,7 +431,7 @@ Popup {
 
     function audition(role: string, path: string): void {
         const useMix = listeningToMix && role !== "sound";
-        if (!ready || (!path && !useMix))
+        if (!ready || (!path && !useMix) || (tailEndMillis && !fullImpactSourcesAreCurrent()))
             return;
         const stop = materialPlayer.active && playingRole === role && !mixAudition.switchingRole;
         const compare = materialPlayer.active && playingRole && playingRole !== "sound" && role !== "sound";
@@ -616,6 +662,7 @@ Popup {
         savedMix = null;
         mixReview = null;
         invalidateMixImpact();
+        waveProposalImpact.clearHandoffImpactCache();
         focusedClip = -1;
         clipRows = [];
         dialogueBatch = false;

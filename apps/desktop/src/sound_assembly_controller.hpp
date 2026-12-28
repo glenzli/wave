@@ -7,6 +7,7 @@
 #include <QUrl>
 #include <QVariantMap>
 
+#include "assembly_impact_cache.hpp"
 #include "assembly_stem_export.hpp"
 #include "echo/audio/assembly.hpp"
 #include <atomic>
@@ -69,6 +70,17 @@ class SoundAssemblyController : public QObject {
         const QVariantList& editedRanges,
         qint64 auditionEndMillis
     );
+    Q_INVOKABLE QVariantMap cachedHandoffImpact(
+        const QVariantMap& revision,
+        const QVariantMap& alternate,
+        const QVariantList& editedRanges,
+        qint64 auditionEndMillis
+    );
+    Q_INVOKABLE bool handoffImpactIsCurrent(const QString& receipt) const;
+    Q_INVOKABLE void clearHandoffImpactCache();
+    Q_INVOKABLE quint64 startedHandoffImpactScans() const {
+        return impact_scans_.load(std::memory_order_relaxed);
+    }
     Q_INVOKABLE void exportAssembly(
         const QVariantMap& revision,
         const QUrl& destination,
@@ -147,6 +159,7 @@ class SoundAssemblyController : public QObject {
         QVariantList edited_ranges;
         bool keep_window_history = false;
         std::optional<std::uint64_t> audition_end_frame;
+        std::optional<AssemblyImpactCache::Input> impact_input = std::nullopt;
     };
     QVariantMap export_options_;
     void exportFolder(
@@ -178,6 +191,8 @@ class SoundAssemblyController : public QObject {
     QString peer_source_cache_;
     std::jthread worker_;
     std::atomic<std::uint64_t> generation_{0};
+    std::atomic<quint64> impact_scans_{0};
+    AssemblyImpactCache impact_cache_;
     int reused_source_count_ = 0;
     bool running_ = false;
     bool preparing_playback_ = false;

@@ -11,6 +11,7 @@ Item {
     required property var fixture
     readonly property bool continuous: !!fixture && fixture.length > 0 && fixture[0].duration === 480000
     readonly property string tailEffect: fixture && fixture.length ? fixture[0].tail_effect || "" : ""
+    readonly property bool impactReuse: !!(tailEffect && fixture[0].impact_reuse)
     readonly property int expectedAdoptions: tailEffect ? 1 : 3
     property int stage: 0
     property string reportJson: ""
@@ -36,6 +37,8 @@ Item {
     property int repairCheckboxIndex: 0
     property var rowContinuity: []
     onStageChanged: if (fixtureRoot.length) console.info("Dialogue rehearsal stage " + stage)
+
+    IndependentImpactReuseSmoke { id: reuseSmoke; review: smoke.review; workspace: smoke.assembly }
 
     function require(condition, message) {
         if (!condition)
@@ -85,6 +88,12 @@ Item {
             require(label.text.includes(shownRange), "the measured range is missing from the AI review");
         }
         return Object.assign({}, impact, {displayed: label.text});
+    }
+    function auditionMeasuredTail() {
+        clickReview("auditionMixTail");
+        require(review.tailCueMillis === Math.floor(facts.fullMixImpact.tail_cue_frame / 48),
+            "tail audition did not seek to the reported cue");
+        stage = 26;
     }
     function at(items, track) {
         const clips = items.filter(value => value.track === track.name);
@@ -606,10 +615,18 @@ Item {
             require(facts.fullMixImpact.tail_cue_frame >= facts.originalListeningEndMillis * 48
                 && facts.fullMixImpact.outside.some(span => span.end_frame > (facts.originalListeningEndMillis + 500) * 48),
                 "the full mix report did not extend beyond the original listening window");
-            clickReview("auditionMixTail");
-            require(review.tailCueMillis === Math.floor(facts.fullMixImpact.tail_cue_frame / 48),
-                "tail audition did not seek to the reported cue");
-            stage = 26;
+            if (impactReuse) {
+                reuseSmoke.begin();
+                stage = 60;
+            } else {
+                auditionMeasuredTail();
+            }
+            break;
+        case 60:
+            if (!reuseSmoke.advance())
+                return;
+            facts.impactReuse = reuseSmoke.facts;
+            auditionMeasuredTail();
             break;
         case 26:
             require(!review.notice && !materialPlayer.errorText, review.notice || materialPlayer.errorText);
@@ -656,6 +673,9 @@ Item {
                 return;
             require(!review.visible && assembly.undoStack.length === undoCount + 1,
                 review.notice || "adoption should create one Undo entry");
+            if (impactReuse)
+                require(!waveProposalImpact.handoffImpactIsCurrent(facts.impactReuse.original_receipt),
+                    "a closed review retained a full mix measurement");
             const edited = assembly.copyAssembly(assembly.document);
             require(assembly.tracks.filter(track => untouched.includes(track.id)).every(track =>
                 JSON.stringify(track) === JSON.stringify(before.tracks.find(original => original.id === track.id))),

@@ -375,11 +375,12 @@ Rectangle {
                             spacing: Theme.spaceSm
                             Item { Layout.fillWidth: true }
                             EchoButton {
+                                objectName: "dismissAssistantTurn"
                                 text: qsTr("Dismiss")
                                 compact: true
                                 ghost: true
-                                enabled: !waveAssistant.busy
-                                onClicked: waveAssistant.resolve(entry.modelData.id, "dismissed")
+                                enabled: !shell.processing && !waveAssistant.busy
+                                onClicked: shell.resolveAssistantReview(entry.modelData.id, entry.modelData.proposal, "dismissed", null)
                             }
                             EchoButton {
                                 objectName: "applyAssistantTurn"

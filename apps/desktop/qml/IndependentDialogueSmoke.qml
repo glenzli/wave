@@ -37,9 +37,15 @@ Item {
     property var backgroundSwitches: []
     property int repairCheckboxIndex: 0
     property var rowContinuity: []
+    property int projectSaveCount: 0
+    property int projectSaveCountBeforeReview: 0
     onStageChanged: if (fixtureRoot.length) console.info("Dialogue rehearsal stage " + stage)
 
     IndependentImpactReuseSmoke { id: reuseSmoke; review: smoke.review; workspace: smoke.assembly }
+    Connections {
+        target: independentEditor
+        function onProjectSaved(): void { ++smoke.projectSaveCount; }
+    }
 
     function require(condition, message) {
         if (!condition)
@@ -254,7 +260,7 @@ Item {
                 return;
             }
             findDialogue();
-            if (savedReviewMode === "resume" && phase === "dialogue-resume-review") {
+            if ((savedReviewMode === "resume" || savedReviewMode === "dismiss") && phase === "dialogue-resume-review") {
                 before = assembly.copyAssembly(assembly.document);
                 shell.assistantVisible = true;
                 const entry = waveAssistant.exchanges.find(e => e.id === fixture[0].kept_entry);
@@ -362,6 +368,22 @@ Item {
             break;
         }
         case 6: {
+            if (savedReviewMode === "dismiss") {
+                const dismiss = control(shell.contentItem, "dismissAssistantTurn");
+                if (!dismiss || !dismiss.enabled)
+                    return;
+                require(JSON.parse(waveExternalAudioEdit.savedDialogueReview(facts.entry.id)).state,
+                    "the chat dismissal fixture lost its saved candidates");
+                dismiss.clicked();
+                const entry = waveAssistant.exchanges.find(e => e.id === facts.entry.id);
+                require(entry && entry.resolution === "dismissed" && !review.visible
+                    && !JSON.parse(waveExternalAudioEdit.savedDialogueReview(entry.id)).state,
+                    "dismissing from the chat retained the pending review");
+                facts.dismissedReview = true;
+                require(shell.saveProject(false), "could not save the dismissed review state");
+                stage = 2;
+                break;
+            }
             const prepare = control(shell.contentItem, "applyAssistantTurn");
             if (!prepare || !prepare.enabled)
                 return;
@@ -663,8 +685,14 @@ Item {
                 "the full mix report did not extend beyond the original listening window");
             if (savedReviewMode === "keep") {
                 facts.kept = {checked: review.includedClips.map(row => row.start), revision: assembly.document.revisionId};
-                clickReview("keepDialogueReview");
-                stage = 61;
+                if (fixture[0].save_via_project_action) {
+                    projectSaveCountBeforeReview = projectSaveCount;
+                    require(shell.saveProject(false), "the project Save action could not keep the active review");
+                    stage = 63;
+                } else {
+                    clickReview("keepDialogueReview");
+                    stage = 61;
+                }
             } else if (impactReuse) {
                 reuseSmoke.begin();
                 stage = 60;
@@ -691,6 +719,17 @@ Item {
             require(review.previewIncludedDialogue() && review.mixImpact.measurement_id === facts.fullMixImpact.measurement_id,
                 "the changed selection displaced the restored batch result");
             auditionMeasuredTail();
+            break;
+        case 63:
+            require(!independentEditor.errorText && !(review.ready && review.notice),
+                independentEditor.errorText || review.notice);
+            if (projectSaveCount === projectSaveCountBeforeReview || independentEditor.busy)
+                return;
+            require(!review.visible && !shell.projectDirty && assembly.undoStack.length === undoCount
+                && shell.assistantProposalIsCurrent(facts.entry.id, facts.entry.proposal),
+                "saving from the review changed the arrangement or resolved its proposal");
+            facts.savedFromReview = true;
+            finish();
             break;
         case 60:
             if (!reuseSmoke.advance())

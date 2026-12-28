@@ -22,7 +22,7 @@ Wave is a non-destructive audio editor. Edit a sound in the waveform or spectrog
 
 The conversation panel uses a signed-in local Codex or Gemini CLI. Ask for edits based on the current media, selection and arrangement, review the proposal in Wave, and undo an accepted group in one step. External Codex can also propose timeline edits through MCP. The conversation receives bounded editing context and waveform values, with transcript text added on request.
 
-Dialogue repair uses locally measured short-term levels and quiet passages to propose gain changes and denoising for multiple ranges in one take. A/B each range in the full mix, then audition the checked proposals together. Apply them in one action and save the adopted ranges with the project.
+Dialogue repair uses locally measured short-term levels and quiet passages to propose gain changes and denoising for multiple ranges in one take. A/B each range in the full mix, then audition the checked proposals together. Apply them in one action and save the adopted ranges with the project. Save during review to keep a pending proposal, its checked ranges and the completed mix impact measurement. Reopen the project and continue from the same conversation.
 
 Select a time range within a clip and ask the assistant to replace it in place with imported project material or with an effect or ambience generated through authorized OpenAI Sound access. Compare both versions and their joins in the full mix, then apply or undo the replacement in one step. The saved project carries the audio you auditioned.
 
@@ -38,7 +38,7 @@ A compatible local Infer Runtime with a Wave grant enables transcription, speech
 
 The currently available preview package is for Apple silicon on macOS 26 or later. See [GitHub Releases](https://github.com/glenzli/wave/releases) for downloads and signing details. Building from source produces a Debug version for local use.
 
-To get started, import audio, switch to the multitrack workspace and save a `.wave` project. In the export dialog, choose a master or complete delivery. Editing, mixing and export run locally in Wave. Optional AI features use the local tools and permissions you configure.
+To get started, import audio, switch to the multitrack workspace and save a `.wave` project. You can save the project during playback. In the export dialog, choose a master or complete delivery. Editing, mixing and export run locally in Wave. Optional AI features use the local tools and permissions you configure.
 
 General source build prerequisites include Rust 1.96 or later, Qt 6.11, FFmpeg, CMake, Ninja and `pkg-config`. The verified macOS build steps below also require the macOS command-line developer tools.
 

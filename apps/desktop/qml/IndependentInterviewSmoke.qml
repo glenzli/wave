@@ -33,6 +33,8 @@ Item {
     readonly property bool coldTailAtomic: phase === "interview-transport-tail-atomic"
     readonly property bool coldTail: phase === "interview-transport-tail" || coldTailAtomic
     readonly property bool transportOnly: phase === "interview-transport" || coldJump || coldTail
+    readonly property bool saveWhilePlaying: phase === "interview-save-playing"
+    readonly property bool reopenPlayingSave: phase === "interview-save-playing-reopen"
     readonly property int projectDuration: 2700000
     readonly property string title: "Community Workshop Interview"
 
@@ -207,11 +209,28 @@ Item {
             }
             require(assembly.tracks.length === 12 && assembly.totalClipCount() > 300 && assembly.durationMillis === projectDuration,
                 "the long arrangement did not reopen");
-            require(waveAssistant.exchanges.some(entry => entry.resolution === "applied" && entry.proposal && entry.proposal.timeline_plan),
-                "adopted AI timeline proposal did not reopen");
             facts.tracks = assembly.tracks.length;
             facts.clips = assembly.totalClipCount();
             facts.durationMillis = assembly.durationMillis;
+            if (saveWhilePlaying) {
+                assembly.seekTo(1356000);
+                assembly.addMarker(false);
+                assembly.patchMarker(assembly.selectedMarkerId, "name", "Saved during playback");
+                assembly.preview();
+                stage = 120;
+                return;
+            }
+            if (reopenPlayingSave) {
+                require(assembly.markers.some(marker => marker.name === "Saved during playback"
+                    && marker.startMillis === 1356000), "the playback save lost a timeline marker");
+                render.exportOptions = {format: "wav_pcm24", sampleRate: 48000, channels: 2};
+                started = Date.now();
+                render.exportAssembly(assembly.document, url("Saved section.wav"), 1356000, 1362000);
+                stage = 110;
+                return;
+            }
+            require(waveAssistant.exchanges.some(entry => entry.resolution === "applied" && entry.proposal && entry.proposal.timeline_plan),
+                "adopted AI timeline proposal did not reopen");
             if (phase === "interview-crash") {
                 assembly.seekTo(2520000);
                 assembly.addMarker(false);
@@ -255,6 +274,28 @@ Item {
                 facts.saveMillis = Date.now() - saveStarted;
                 finish();
             }
+            break;
+        case 120:
+            if (!player.playing || !assembly.previewCurrent || render.running)
+                return;
+            player.armAuditionContinuityCheck();
+            firstPlayPosition = player.position;
+            saveStarted = Date.now();
+            require(shell.saveProject(false) && independentEditor.busy && player.playing,
+                "the project Save action stopped the playing device");
+            stage = 121;
+            break;
+        case 121:
+            require(player.playing && player.position >= firstPlayPosition,
+                "saving stopped or moved the playing device");
+            if (independentEditor.busy || player.position < firstPlayPosition + 80)
+                return;
+            facts.saveMillis = Date.now() - saveStarted;
+            facts.playedDuringSaveMillis = player.position - firstPlayPosition;
+            facts.device = player.finishAuditionContinuityCheck();
+            require(!shell.projectDirty && facts.device.missing_frames === 0 && facts.device.switches === 0,
+                "the playback save interrupted the audio or did not finish saving");
+            finish();
             break;
         case 104:
             if (!mixPreparedAt && !render.running)

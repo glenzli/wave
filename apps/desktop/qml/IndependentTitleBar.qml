@@ -13,6 +13,7 @@ EchoWindowChrome {
     required property bool multitrack
     property bool canUndo: false
     property bool canRedo: false
+    property bool canSave: !processing
     property string projectStatus: ""
     signal waveformRequested()
     signal multitrackRequested()
@@ -137,7 +138,7 @@ EchoWindowChrome {
                 objectName: "saveProjectButton"
                 source: "qrc:/EchoDesktop/icons/save.svg"
                 toolTipText: qsTr("Save project")
-                enabled: !titleBar.processing
+                enabled: titleBar.canSave
                 onClicked: titleBar.saveRequested()
             }
             EchoIconButton {

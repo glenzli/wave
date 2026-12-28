@@ -30,6 +30,7 @@ Popup {
     property var clipRows: []
     property bool dialogueBatch: false
     property var pendingDialogueState: null
+    property var saveAfterKeeping: null
     property bool batchAudition: false
     property real batchCueMillis: 0
     property int focusedClip: -1
@@ -41,6 +42,7 @@ Popup {
     property string notice: ""
     readonly property var details: mixReview || waveExternalAudioEdit.details || ({})
     readonly property bool ready: status === "review_required"
+    readonly property bool canKeepDialogueReview: dialogueBatch && ready && !!proposal
     readonly property bool running: waveExternalAudioEdit.running
     readonly property bool accepting: waveExternalAudioEdit.accepting
     readonly property bool auditioned: clipRows.length
@@ -454,9 +456,13 @@ Popup {
             measureFullImpact(saved.impact);
     }
 
-    function keepDialogueReview(): void {
-        if (!dialogueBatch || !ready || !proposal || !shell.assistantProposalIsCurrent(proposal.assistant_id, proposal.draft))
-            return;
+    function keepDialogueReview(saveAs: var): bool {
+        if (!canKeepDialogueReview)
+            return false;
+        if (!shell.assistantProposalIsCurrent(proposal.assistant_id, proposal.draft)) {
+            notice = qsTr("The project changed. Ask again before applying the edit.");
+            return false;
+        }
         const impact = mixImpact && mixImpact.portable_key && fullImpactSourcesAreCurrent()
             ? Object.assign({}, mixImpact) : null;
         if (impact) {
@@ -468,13 +474,18 @@ Popup {
         }
         cancelFullImpact();
         stopAudition();
+        saveAfterKeeping = typeof saveAs === "boolean" ? saveAs : null;
         status = "keeping";
         if (!waveExternalAudioEdit.keepDialogueReview(proposal.assistant_id, {
             checked: includedClips.map(dialogueRange),
             focus: focusedClip >= 0 ? dialogueRange(clipRows[focusedClip]) : null,
             batch: batchAudition, selection: shell.assistantReviewSelection(), impact: impact
-        }))
+        })) {
+            saveAfterKeeping = null;
             status = "review_required";
+            return false;
+        }
+        return true;
     }
 
     function report(state: string, result: var): void {
@@ -482,8 +493,7 @@ Popup {
             return;
         if (proposal.assistant_id) {
             if (state === "applied" || state === "dismissed")
-                waveAssistant.resolve(proposal.assistant_id, state, result && result.applied_clip_ids || [],
-                    result && result.applied_dialogue_ranges || []);
+                shell.resolveAssistantReview(proposal.assistant_id, proposal.draft, state, result);
         } else {
             waveExternalMcp.report(proposal.job_id, state, result || ({}));
         }
@@ -567,8 +577,6 @@ Popup {
         if (accepting || status === "keeping")
             return;
         cancelFullImpact();
-        if (proposal && dialogueBatch)
-            waveExternalAudioEdit.forgetDialogueReview(proposal.assistant_id);
         if (proposal && (status !== "failed" || proposal.assistant_id))
             report("dismissed", ({}));
         proposal = null;
@@ -660,6 +668,7 @@ Popup {
                 return;
             if (review.dialogueBatch) {
                 if (waveExternalAudioEdit.error) {
+                    review.saveAfterKeeping = null;
                     review.notice = waveExternalAudioEdit.error;
                     review.status = review.mixReview ? "review_required" : "failed";
                 } else if (review.status === "running") {
@@ -690,8 +699,6 @@ Popup {
             review.close();
         }
         function onAccepted(result: var): void {
-            if (review.proposal && review.dialogueBatch)
-                waveExternalAudioEdit.forgetDialogueReview(review.proposal.assistant_id);
             review.report("applied", result);
             review.proposal = null;
             backend.refresh();
@@ -727,6 +734,10 @@ Popup {
         dialogueBatch = false;
         pendingDialogueState = null;
         batchAudition = false;
+        const saveAs = saveAfterKeeping;
+        saveAfterKeeping = null;
+        if (typeof saveAs === "boolean")
+            Qt.callLater(() => shell.saveProject(saveAs));
     }
 
     contentItem: ColumnLayout {
@@ -966,7 +977,7 @@ Popup {
                 text: qsTr("Keep review for later")
                 ghost: true
                 visible: review.dialogueBatch
-                enabled: review.ready
+                enabled: review.canKeepDialogueReview
                 onClicked: review.keepDialogueReview()
             }
             Item { Layout.fillWidth: true }

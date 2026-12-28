@@ -132,6 +132,7 @@ ApplicationWindow {
     SourceDisclosureSmoke { id: disclosureSmoke; shell: window; editor: editor; fixtureRoot: !independentHandoffValidation && independentDisclosureValidation ? independentSmokeRoot : ""; reopening: independentSmokeReopen }
     ClickRepairSmoke { id: clickSmoke; shell: window; editor: editor; fixtureRoot: !independentHandoffValidation && independentClickValidation && !independentDisclosureValidation ? independentSmokeRoot : ""; reopening: independentSmokeReopen }
     readonly property bool processing: clipSpeedDialog.visible || externalReview.visible || roughCutReview.visible || waveExternalAudioEdit.running || waveExternalAudioEdit.accepting || audioEditDialog.visible || waveAudioEdit.running || waveAudioEdit.accepting || waveRecording.recording || waveRecording.requesting || waveAssistant.busy || dialogueAnalysis.running || generatedNarration.accepting || generatedSoundMaterial.accepting || clickAnalysis.running || selectionTranscription.running || independentEditor.busy || renderExporter.running || renderedSpectralWorkingCopy.running || soundAssemblyController.running || noiseProfile.running || !!rhythmCue.transfer
+    readonly property bool canSaveProject: !processing || (externalReview.visible && externalReview.canKeepDialogueReview)
 
     function assistantContext(scope: string, includeTranscript: bool, expectedBase: var): var {
         return AssistantEdits.context(window, editor, assembly, scope, includeTranscript,
@@ -199,6 +200,13 @@ ApplicationWindow {
     function assistantUsesDialogueReview(proposal: var): bool {
         return !!proposal && !!proposal.edits && proposal.edits.length > 0
             && proposal.edits.every(edit => edit.operation === "dialogue_repair");
+    }
+    function resolveAssistantReview(id: string, proposal: var, state: string, result: var): bool {
+        const resolved = waveAssistant.resolve(id, state, result && result.applied_clip_ids || [],
+            result && result.applied_dialogue_ranges || []);
+        if (resolved && assistantUsesDialogueReview(proposal))
+            waveExternalAudioEdit.forgetDialogueReview(id);
+        return resolved;
     }
     function startAssistantWorkflow(proposal: var, context: var): bool {
         switch (proposal.action) {
@@ -411,8 +419,9 @@ ApplicationWindow {
         multitrack = true;
     }
     function saveProject(saveAs: bool): bool {
-        if (processing || !flushDrafts()) return false;
-        player.stop(); materialPlayer.stop();
+        if (externalReview.visible)
+            return externalReview.keepDialogueReview(saveAs);
+        if (!canSaveProject || !flushDrafts()) return false;
         if (saveAs || !independentEditor.projectPath || !independentEditor.projectPath.toLowerCase().endsWith(".wave")) saveDialog.open();
         else independentEditor.saveProject(independentEditor.projectUrl);
         return true;
@@ -516,8 +525,8 @@ ApplicationWindow {
             MenuItem { text: qsTr("Open project…"); enabled: !window.processing; onTriggered: window.openExistingProject() }
             MenuItem { text: qsTr("Import Vox clip…"); enabled: !window.processing; onTriggered: voxResultDialog.open() }
             MenuSeparator {}
-            MenuItem { text: qsTr("Save project"); enabled: !window.processing; onTriggered: window.saveProject(false) }
-            MenuItem { text: qsTr("Save project as…"); enabled: !window.processing; onTriggered: window.saveProject(true) }
+            MenuItem { text: qsTr("Save project"); enabled: window.canSaveProject; onTriggered: window.saveProject(false) }
+            MenuItem { text: qsTr("Save project as…"); enabled: window.canSaveProject; onTriggered: window.saveProject(true) }
             MenuItem { text: qsTr("Export audio…"); enabled: window.selectedAsset !== null && !window.processing; onTriggered: window.exportAudio() }
             MenuItem {
                 text: qsTr("Export time selection…")
@@ -558,6 +567,7 @@ ApplicationWindow {
         projectName: independentEditor.projectPath ? independentEditor.projectPath.split("/").pop() : qsTr("Untitled project")
         dirty: window.projectDirty
         processing: window.processing
+        canSave: window.canSaveProject
         hasSource: window.selectedAsset !== null
         hasProject: window.hasProject
         multitrack: window.multitrack

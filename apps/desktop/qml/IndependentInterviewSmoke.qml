@@ -33,7 +33,9 @@ Item {
     readonly property bool coldTailAtomic: phase === "interview-transport-tail-atomic"
     readonly property bool captureBuffering: phase === "interview-transport-tail-screenshot"
     readonly property bool coldTail: phase === "interview-transport-tail" || coldTailAtomic || captureBuffering
-    readonly property bool transportOnly: phase === "interview-transport" || coldJump || coldTail
+    readonly property bool rapidSeekZoomed: phase === "interview-transport-rapid-seek-zoomed"
+    readonly property bool rapidSeek: phase === "interview-transport-rapid-seek" || rapidSeekZoomed
+    readonly property bool transportOnly: phase === "interview-transport" || coldJump || coldTail || rapidSeek
     readonly property bool saveWhilePlaying: phase === "interview-save-playing"
     readonly property bool reopenPlayingSave: phase === "interview-save-playing-reopen"
     readonly property int projectDuration: 2700000
@@ -161,6 +163,13 @@ Item {
         reportJson = JSON.stringify({ok: true, facts: facts});
     }
 
+    function rapidSeekTo(target) {
+        const before = Date.now();
+        assembly.seekTo(target);
+        return {target, displayed: assembly.playheadMillis, scroll: assembly.scrollPosition, buffering: player.buffering,
+            commandMillis: Date.now() - before};
+    }
+
     function beginLiveSeek() {
         require(assembly.previewCurrent && player.playing, "live seek requires active playback");
         started = Date.now();
@@ -268,7 +277,73 @@ Item {
             require(transportOnly || phase === "interview-deliver", "unknown interview check phase");
             if (transportOnly)
                 require(facts.clips === 344, "transport benchmark must use the saved 344-clip interview");
+            if (rapidSeek) {
+                assembly.clearTimeSelection();
+                assembly.seekTo(2684000);
+                player.armFirstDeviceReadTiming();
+                assembly.togglePlayback();
+                started = Date.now();
+                stage = 130;
+                return;
+            }
             beginPlaybackSample();
+            break;
+        case 130:
+            require(Date.now() - started < 12000, "the native playback stream was never activated");
+            if (!player.active)
+                return;
+            if (rapidSeekZoomed)
+                assembly.zoomBy(5 / assembly.pixelsPerSecond);
+            facts.coldWasWaitingForAudio = !player.firstDeviceReadWallMillis();
+            require(facts.coldWasWaitingForAudio, "the initial buffer must still be pending for this scenario");
+            facts.scrollBeforeBurst = assembly.scrollPosition;
+            started = Date.now();
+            facts.whileBuffering = [450000, 2620000, 2100000, 1356000].map(rapidSeekTo);
+            stage = 131;
+            break;
+        case 131:
+            require(Date.now() - started < 15000, "Core Audio never read at the final cold target");
+            if (!player.firstDeviceReadWallMillis())
+                return;
+            facts.coldFirstFrame = player.firstDeviceReadStartFrame();
+            facts.finalColdSeekMillis = player.firstDeviceReadWallMillis() - started;
+            const cueX = assembly.laneXAtTime(1356000) - assembly.scrollPosition;
+            facts.followedLatestCue = cueX >= 0 && cueX <= assembly.laneViewportWidth;
+            require(facts.coldFirstFrame === 1356000 * 48, "Core Audio read a superseded cold position");
+            assembly.togglePlayback();
+            require(player.paused, "the timeline play control did not pause");
+            player.armFirstDeviceReadTiming();
+            facts.whilePaused = [2684000, 450000, 12000].map(rapidSeekTo);
+            started = Date.now();
+            stage = 132;
+            break;
+        case 132:
+            require(player.paused && !player.buffering && !player.firstDeviceReadWallMillis(),
+                "a seek resumed playback while paused");
+            if (Date.now() - started < 180)
+                return;
+            started = Date.now();
+            assembly.togglePlayback();
+            stage = 133;
+            break;
+        case 133:
+            require(Date.now() - started < 15000, "Core Audio did not resume after a paused seek");
+            if (!player.firstDeviceReadWallMillis())
+                return;
+            facts.resumedFirstFrame = player.firstDeviceReadStartFrame();
+            facts.resumeMillis = player.firstDeviceReadWallMillis() - started;
+            require(facts.resumedFirstFrame === 12000 * 48, "Core Audio resumed at a superseded paused position");
+            assembly.stopTransport();
+            require(!player.active && !player.buffering, "stopping left a waiting transport active");
+            require(facts.whileBuffering.every(seek => seek.displayed === seek.target)
+                && facts.whilePaused.every(seek => seek.displayed === seek.target),
+                "the displayed playhead returned to a superseded position");
+            if (rapidSeekZoomed) {
+                require(facts.whileBuffering.every(seek => seek.scroll === facts.scrollBeforeBurst),
+                    "the viewport scrolled through intermediate cues");
+                require(facts.followedLatestCue, "the viewport did not follow the final cue");
+            }
+            finish();
             break;
         case 101:
             if (!independentEditor.busy) {

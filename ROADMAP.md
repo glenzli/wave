@@ -106,3 +106,5 @@ AI 对话可组合 `generate_sound` 和 `replace_sound`，用新音效或环境�
 沿用 Echo 的格式化、完整中文消息合同、真实 Rust/CXX/Qt consumer 验证与外部构建目录。所有配音 QA 使用独立合成素材及隔离的工程和任务目录，可复验的 API、应用启动及实际跨进程联动分别记录。
 
 可运行 Debug 使用 `scripts/build_and_promote_debug.sh`，临时构建使用 `scripts/build_desktop_scratch.sh`。用 `scripts/prune_local_builds.sh --pin-release <release-id>` 保留用于复现的签名基线。长工程播放探针默认只保留报告和日志，必要时可用 `--keep-transport-workspace` 保留临时工程。
+
+`scripts/test_wave_interview.py transport-rapid-seek` 和 `transport-rapid-seek-zoomed` 使用同一 45 分钟、12 轨、344 片段合成工程，支持用 `--platform cocoa` 核对缓冲期间的光标、暂停后继续播放的设备首帧，以及放大后视口是否跟随最后一次定位。对白修复探针可通过 `seek_while_switching` 从原生审阅控件测试 A/B 切换期间的连续定位。

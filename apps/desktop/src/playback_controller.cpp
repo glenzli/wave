@@ -33,37 +33,16 @@ class PlaybackController::AssemblyTransition final : public echo::audio::Playbac
     ) : current_(std::move(current)), target_(std::move(target)) {}
 
     std::size_t read(float* output, std::size_t frames) override {
-        if (state() == State::Switched)
-            return target_->read(output, frames);
-        if (state() == State::Waiting) {
-            const auto first_frame = current_->handoff_frame();
-            constexpr std::size_t cushion_frames = 1920;
-            const auto ready =
-                first_frame ? target_->read_aligned(output, frames, *first_frame, cushion_frames)
-                            : 0;
-            auto waiting = State::Waiting;
-            if (ready && state_.compare_exchange_strong(waiting, State::Blending)) {
-                constexpr std::size_t fade_frames = 240;
-                std::array<float, fade_frames * 2> previous;
-                const auto blend = current_->read(previous.data(), std::min(ready, fade_frames));
-                for (std::size_t frame = 0; frame < blend; ++frame) {
-                    const auto weight =
-                        blend > 1 ? static_cast<float>(frame) / static_cast<float>(blend - 1)
-                                  : 1.0F;
-                    for (std::size_t ch = 0; ch < 2; ++ch) {
-                        const auto sample = frame * 2 + ch;
-                        output[sample] = std::lerp(previous[sample], output[sample], weight);
-                    }
-                }
-                switch_frame_ = target_->position_frames() - ready;
-                frame_delta_ =
-                    static_cast<qint64>(switch_frame_) - static_cast<qint64>(*first_frame);
-                switch_time_ = QDateTime::currentMSecsSinceEpoch();
-                state_.store(State::Switched);
-                return ready;
-            }
-        }
-        return current_->read(output, frames);
+        if (seek_pending_.load(std::memory_order_acquire))
+            return 0;
+        const auto count = readMix(output, frames);
+        return seek_pending_.load(std::memory_order_acquire) ? 0 : count;
+    }
+
+    void cancelForSeek() {
+        // A device callback already blending can finish without publishing old audio.
+        seek_pending_.store(true, std::memory_order_release);
+        cancel();
     }
 
     State state() const {
@@ -138,10 +117,45 @@ class PlaybackController::AssemblyTransition final : public echo::audio::Playbac
     }
 
   private:
+    std::size_t readMix(float* output, std::size_t frames) {
+        if (state() == State::Switched)
+            return target_->read(output, frames);
+        if (state() == State::Waiting) {
+            const auto first_frame = current_->handoff_frame();
+            constexpr std::size_t cushion_frames = 1920;
+            const auto ready =
+                first_frame ? target_->read_aligned(output, frames, *first_frame, cushion_frames)
+                            : 0;
+            auto waiting = State::Waiting;
+            if (ready && state_.compare_exchange_strong(waiting, State::Blending)) {
+                constexpr std::size_t fade_frames = 240;
+                std::array<float, fade_frames * 2> previous;
+                const auto blend = current_->read(previous.data(), std::min(ready, fade_frames));
+                for (std::size_t frame = 0; frame < blend; ++frame) {
+                    const auto weight =
+                        blend > 1 ? static_cast<float>(frame) / static_cast<float>(blend - 1)
+                                  : 1.0F;
+                    for (std::size_t ch = 0; ch < 2; ++ch) {
+                        const auto sample = frame * 2 + ch;
+                        output[sample] = std::lerp(previous[sample], output[sample], weight);
+                    }
+                }
+                switch_frame_ = target_->position_frames() - ready;
+                frame_delta_ =
+                    static_cast<qint64>(switch_frame_) - static_cast<qint64>(*first_frame);
+                switch_time_ = QDateTime::currentMSecsSinceEpoch();
+                state_.store(State::Switched);
+                return ready;
+            }
+        }
+        return current_->read(output, frames);
+    }
+
     const std::shared_ptr<echo::audio::AssemblyPlaybackSession> current_;
     const std::shared_ptr<echo::audio::AssemblyPlaybackSession> target_;
     std::atomic<State> state_{State::Waiting};
-    // The callback publishes both values before changing the state to Switched.
+    std::atomic_bool seek_pending_{false};
+    // The callback publishes the handoff timing before changing the state to Switched.
     qint64 switch_time_ = 0;
     qint64 frame_delta_ = 0;
     std::uint64_t switch_frame_ = 0;
@@ -618,27 +632,30 @@ void PlaybackController::checkAssemblySwitch() {
         return;
     assembly_switch_timer_.stop();
     assembly_transition_.reset();
+    const auto seek = std::exchange(deferred_switch_seek_, std::nullopt);
     const bool switched = state == State::Switched;
-    if (switched) {
+    if ((switched || seek) && ended_) {
+        ended_ = false;
+        position_timer_.start();
+    }
+    if (switched && !seek) {
         first_device_read_wall_millis_.store(transition->switchTime(), std::memory_order_relaxed);
-        if (ended_) {
-            ended_ = false;
-            position_timer_.start();
-        }
         if (check_audition_continuity_.load(std::memory_order_relaxed)) {
             ++audition_switches_;
             audition_max_frame_delta_ =
                 std::max(audition_max_frame_delta_, std::abs(transition->frameDelta()));
         }
     }
-    publishSession(transition->active());
-    if (const auto seek = std::exchange(deferred_switch_seek_, std::nullopt))
-        current_session_->seek(*seek);
-    emit assemblySwitchFinished(
-        switched,
-        state == State::Failed,
-        transition->switchPositionMillis()
-    );
+    const auto& active = transition->active();
+    auto position = transition->switchPositionMillis();
+    if (seek) {
+        // The QML listener may retry the switch as soon as we report completion.
+        // Apply the latest position before publishing the chosen stream.
+        active->seek(*seek);
+        position = static_cast<qint64>(active->handoff_start_millis());
+    }
+    publishSession(active);
+    emit assemblySwitchFinished(switched, state == State::Failed, position);
     emit positionChanged();
     emit stateChanged();
 }
@@ -737,10 +754,19 @@ void PlaybackController::fillBuffer(QSpan<float> buffer) {
             std::memory_order_relaxed
         );
     if (timing < 0 && frames != 0) {
+        if (const auto* assembly =
+                dynamic_cast<const echo::audio::AssemblyPlaybackSession*>(session)) {
+            const auto end = assembly->position_frames();
+            if (end >= frames)
+                first_device_read_start_frame_.store(
+                    static_cast<qint64>(end - frames),
+                    std::memory_order_relaxed
+                );
+        }
         first_device_read_wall_millis_.compare_exchange_strong(
             timing,
             QDateTime::currentMSecsSinceEpoch(),
-            std::memory_order_relaxed
+            std::memory_order_release
         );
     }
     std::fill(buffer.begin() + static_cast<qint64>(frames * channels), buffer.end(), 0.0F);
@@ -786,27 +812,35 @@ void PlaybackController::stop() {
 void PlaybackController::seek(qint64 millis) {
     if (!current_session_ || millis < 0)
         return;
-    cancelAssemblySwitch();
-    if (assembly_transition_) {
-        // Let an in-flight device blend finish before seeking its selected stream.
-        deferred_switch_seek_ = static_cast<std::uint64_t>(millis);
+    const auto target = static_cast<std::uint64_t>(millis);
+    if (const auto transition = assembly_transition_) {
+        deferred_switch_seek_ = target;
+        transition->cancelForSeek();
+        checkAssemblySwitch();
+        if (assembly_transition_ == transition)
+            emit positionChanged();
         return;
     }
-    if (current_session_)
-        current_session_->seek(static_cast<std::uint64_t>(millis));
+    current_session_->seek(target);
     emit positionChanged();
 }
 
 void PlaybackController::armFirstDeviceReadTiming() {
-    if (current_session_ == nullptr)
+    if (!current_session_ || isPaused()) {
+        first_device_read_start_frame_.store(-1, std::memory_order_relaxed);
         first_device_read_wall_millis_.store(
             -QDateTime::currentMSecsSinceEpoch(),
             std::memory_order_relaxed
         );
+    }
 }
 
 qint64 PlaybackController::firstDeviceReadWallMillis() const {
-    return std::max<qint64>(0, first_device_read_wall_millis_.load(std::memory_order_relaxed));
+    return std::max<qint64>(0, first_device_read_wall_millis_.load(std::memory_order_acquire));
+}
+
+qint64 PlaybackController::firstDeviceReadStartFrame() const {
+    return first_device_read_start_frame_.load(std::memory_order_relaxed);
 }
 
 void PlaybackController::armAuditionContinuityCheck() {
@@ -839,12 +873,24 @@ bool PlaybackController::isActive() const {
 }
 
 bool PlaybackController::isBuffering() const {
-    return isPlaying() && current_session_->buffered_frames() == 0 && !current_session_->is_ended();
+    return isPlaying()
+           && (deferred_switch_seek_.has_value()
+               || (current_session_->buffered_frames() == 0 && !current_session_->is_ended()));
 }
 
 qint64 PlaybackController::position() const {
-    const auto session = current_session_;
-    return session != nullptr ? static_cast<qint64>(session->position_millis()) : 0;
+    if (!current_session_)
+        return 0;
+    if (deferred_switch_seek_)
+        return static_cast<qint64>(
+            std::min(*deferred_switch_seek_, current_session_->duration_millis())
+        );
+    if (assembly_transition_)
+        return static_cast<qint64>(assembly_transition_->active()->handoff_start_millis());
+    if (const auto* assembly =
+            dynamic_cast<const echo::audio::AssemblyPlaybackSession*>(current_session_.get()))
+        return static_cast<qint64>(assembly->handoff_start_millis());
+    return static_cast<qint64>(current_session_->position_millis());
 }
 
 qint64 PlaybackController::duration() const {
@@ -926,7 +972,8 @@ void PlaybackController::pumpPosition() {
             emit meterChanged();
         }
     }
-    if (session != nullptr && session->is_ended() && session->buffered_frames() == 0 && !ended_) {
+    if (session != nullptr && !deferred_switch_seek_ && session->is_ended()
+        && session->buffered_frames() == 0 && !ended_) {
         ended_ = true;
         position_timer_.stop();
         // An entire short take can play before the first UI timer tick.

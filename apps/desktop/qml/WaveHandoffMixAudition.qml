@@ -128,7 +128,11 @@ Item {
                 audition.failed(qsTr("This mix could not be played."));
                 return;
             }
-            audition.switchWhenReady();
+            // A seek cancels the old alignment. Retry once after any queued cue changes.
+            if (!switched && audition.pendingRole !== audition.playingRole)
+                Qt.callLater(audition.switchWhenReady);
+            else
+                audition.switchWhenReady();
         }
         function onStateChanged() {
             if (audition.playingRole && !audition.transport.active) {

@@ -153,6 +153,7 @@ class PlaybackController : public QObject {
     // Opt-in validation of the first non-empty read by the audio device.
     Q_INVOKABLE void armFirstDeviceReadTiming();
     Q_INVOKABLE qint64 firstDeviceReadWallMillis() const;
+    Q_INVOKABLE qint64 firstDeviceReadStartFrame() const;
     Q_INVOKABLE void armAuditionContinuityCheck();
     Q_INVOKABLE QVariantMap finishAuditionContinuityCheck();
 
@@ -196,6 +197,7 @@ class PlaybackController : public QObject {
     PlaybackSessionHandoff callback_sessions_;
     std::unique_ptr<QAudioSink> sink_;
     std::atomic<qint64> first_device_read_wall_millis_{0};
+    std::atomic<qint64> first_device_read_start_frame_{-1};
     std::atomic<bool> check_audition_continuity_{false};
     std::atomic<qint64> audition_missing_frames_{0};
     qint64 audition_max_frame_delta_ = 0;

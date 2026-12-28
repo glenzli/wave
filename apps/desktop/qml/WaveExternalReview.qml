@@ -63,6 +63,7 @@ Popup {
             || span.end_frame === mixImpact.window_end_frame)
     readonly property bool hasTailCue: !!mixImpact && !!mixImpact.project_wide && mixImpact.tail_cue_frame !== undefined
     readonly property bool preparingMix: !!mixAudition.pendingRole
+        || (!!mixAudition.playingRole && materialPlayer.buffering)
     readonly property bool seamContext: !!details.denoise || !!details.replace_sound || dialogueBatch
     readonly property real mixStartMillis: seamContext ? Math.max(0, details.start_ms - 500) : details.start_ms || 0
     readonly property real mixEndMillis: seamContext
@@ -315,13 +316,13 @@ Popup {
 
     function jumpToBatchRepair(index: int): void {
         const row = includedClips[index];
-        if (!batchAudition || !row || preparingMix)
+        if (!ready || !batchAudition || !row || accepting)
             return;
         batchCueMillis = Math.max(0, row.start - 500 - mixStartMillis);
         if (tailEndMillis) {
-            const role = playingRole;
+            const role = mixAudition.pendingRole || mixAudition.playingRole;
             stopAudition();
-            if (role) audition(role, "");
+            if (role) audition(role === "candidate" ? "edit" : role, "");
             return;
         }
         mixAudition.seek(batchCueMillis);
@@ -827,9 +828,10 @@ Popup {
             }
             EchoComboBox {
                 id: batchJump
+                objectName: "jumpToDialogueRepair"
                 Layout.fillWidth: true
                 visible: review.batchAudition
-                enabled: !review.preparingMix
+                enabled: review.ready && !review.accepting
                 Accessible.name: qsTr("Jump to a repair")
                 model: [qsTr("Jump to a repair"), ...review.includedClips.map(row => Timecode.format(row.start))]
                 onActivated: index => {

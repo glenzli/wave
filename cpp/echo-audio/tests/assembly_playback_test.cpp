@@ -221,9 +221,16 @@ void growing_pcm(const std::filesystem::path& root) {
     compare(0);
     playback.seek(800);
     until([&] { return playback.position_millis() == 800; });
+    assert(!playback.is_ended() && playback.buffered_frames() == 0);
     assert(playback.read(buffer.data(), buffer.size() / 2) == 0);
+    playback.pause();
+    playback.seek(960);
+    playback.seek(125);
     playback.seek(20);
-    until([&] { return playback.position_millis() == 20; });
+    assert(playback.handoff_start_millis() == 20);
+    until([&] { return playback.handoff_frame() == 20 * 48; });
+    assert(playback.read(buffer.data(), buffer.size() / 2) == 0);
+    playback.resume();
     compare(20);
     playback.seek(960);
     until([&] { return playback.position_millis() == 960; });

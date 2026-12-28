@@ -1124,6 +1124,13 @@ Rectangle {
         if (playbackOwned && previewCurrent && player.active)
             player.seek(Math.round(Editing.clamp(playheadMillis - previewRangeStart, 0, previewRangeEnd - previewRangeStart)));
     }
+    function revealPlaybackPosition(): void {
+        if (!visible || !followPlayback || !playbackOwned || !previewCurrent || !player.playing)
+            return;
+        const x = laneXAtTime(playheadMillis);
+        if (x < timelineFlick.contentX || x > timelineFlick.contentX + laneViewportWidth - 50)
+            timelineFlick.contentX = Editing.clamp(x - 50, 0, Math.max(0, timelineWidth - laneViewportWidth));
+    }
     readonly property alias exactTimeDialog: projectTime
     TimeRangeDialog {
         id: projectTime
@@ -1307,9 +1314,8 @@ Rectangle {
             if (!workspace.visible || !workspace.playbackOwned || !workspace.previewCurrent)
                 return;
             workspace.playheadMillis = workspace.previewRangeStart + player.position;
-            const x = workspace.laneXAtTime(workspace.playheadMillis);
-            if (workspace.followPlayback && player.playing && (x < timelineFlick.contentX || x > timelineFlick.contentX + workspace.laneViewportWidth - 50))
-                timelineFlick.contentX = Math.max(0, x - 50);
+            if (workspace.followPlayback && player.playing)
+                Qt.callLater(workspace.revealPlaybackPosition);
         }
     }
 

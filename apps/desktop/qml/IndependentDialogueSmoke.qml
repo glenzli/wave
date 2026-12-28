@@ -563,14 +563,30 @@ Item {
             }
             break;
         }
-        case 21:
+        case 21: {
             if (materialPlayer.position < review.batchCueMillis + 500)
                 return;
-            review.jumpToBatchRepair(0);
-            batchSeekTarget = review.batchCueMillis;
-            compareTo("original");
+            if (fixture[0].seek_while_switching) {
+                compareTo("original");
+                const jump = control(review.contentItem, "jumpToDialogueRepair");
+                require(jump && review.preparingMix, "the original mix switch was not pending");
+                batchSeekTarget = Math.max(0, review.includedClips[0].start - 500 - review.mixStartMillis);
+                const enabled = jump.enabled;
+                const cues = [1, review.includedClips.length, 1].map(index => {
+                    jump.activated(index);
+                    return review.batchCueMillis;
+                });
+                facts.cuesDuringMixSwitch = {enabled, cues, expected: batchSeekTarget};
+                require(enabled && cues[0] === batchSeekTarget && cues[1] > batchSeekTarget
+                    && cues[2] === batchSeekTarget, "the A/B switch blocked the selected repair cues");
+            } else {
+                review.jumpToBatchRepair(0);
+                batchSeekTarget = review.batchCueMillis;
+                compareTo("original");
+            }
             stage = 22;
             break;
+        }
         case 22:
             require(!review.notice && !materialPlayer.errorText, review.notice || materialPlayer.errorText);
             if (!facts.batchSeekSwitch) {
@@ -581,7 +597,8 @@ Item {
                     && review.activeAuditionStartMillis < batchSeekTarget + 1000,
                     "switching immediately after a backward seek used the old cue");
                 facts.batchAuditioned = batchMarks;
-                facts.batchSeekSwitch = {cue_ms: batchSeekTarget, started_ms: review.activeAuditionStartMillis};
+                facts.batchSeekSwitch = {cue_ms: batchSeekTarget, started_ms: review.activeAuditionStartMillis,
+                    switch_ms: materialPlayer.firstDeviceReadWallMillis() - switchRequested};
             }
             if (!review.mixImpact)
                 return;

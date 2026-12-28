@@ -290,7 +290,7 @@ bool AssemblyPlaybackSession::is_stopped() const {
     return impl_->stopped_.load();
 }
 bool AssemblyPlaybackSession::is_ended() const {
-    return impl_->ended_.load();
+    return !(impl_->gate_.load() & kClosed) && impl_->ended_.load();
 }
 std::uint64_t AssemblyPlaybackSession::position_frames() const {
     return impl_->position_.load();
@@ -320,7 +320,7 @@ std::uint32_t AssemblyPlaybackSession::channel_count() const {
     return 2;
 }
 std::size_t AssemblyPlaybackSession::buffered_frames() const {
-    return impl_->ring_.available();
+    return (impl_->gate_.load() & kClosed) ? 0 : impl_->ring_.available();
 }
 PlaybackMeterSnapshot AssemblyPlaybackSession::meter_snapshot() const {
     return {

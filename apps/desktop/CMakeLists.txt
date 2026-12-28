@@ -120,6 +120,8 @@ qt_add_executable(
     echo-desktop
     MACOSX_BUNDLE
     src/main.cpp
+    src/assembly_clip_waveform.cpp
+    src/assembly_clip_waveform.hpp
     src/editor_stdio.cpp
     src/editor_stdio.hpp
     src/editor_tool_render.cpp
@@ -492,6 +494,16 @@ qt_add_translations(
 )
 
 if(BUILD_TESTING)
+    find_package(Qt6 6.5 QUIET COMPONENTS QuickTest)
+    if(TARGET Qt6::QuickTest)
+        qt_add_executable(wave-qml-contract-runner
+            tests/qml_contract_runner.cpp
+            src/assembly_clip_waveform.cpp
+            src/assembly_clip_waveform.hpp)
+        target_include_directories(wave-qml-contract-runner PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+        target_link_libraries(wave-qml-contract-runner PRIVATE Qt6::Quick Qt6::QuickTest)
+        target_compile_features(wave-qml-contract-runner PRIVATE cxx_std_20)
+    endif()
     add_executable(echo-assembly-impact-cache-test tests/assembly_impact_cache_test.cpp src/assembly_impact_cache.cpp)
     target_include_directories(echo-assembly-impact-cache-test PRIVATE src)
     target_compile_features(echo-assembly-impact-cache-test PRIVATE cxx_std_20)

@@ -1,6 +1,7 @@
 //! A source-pinned clip: waveform projection, selection, move, trim and fade gestures.
 import QtQuick
 import QtQuick.Controls
+import EchoDesktop
 import "SoundAssemblyEditing.js" as Editing
 
 Rectangle {
@@ -119,7 +120,7 @@ Rectangle {
     }
     Repeater {
         model: clipItem.visibleWidth >= 8 ? clipItem.spans : []
-        delegate: WaveformView {
+        delegate: AssemblyClipWaveform {
             id: wave
             objectName: "assemblyWaveform"
             required property var modelData
@@ -128,8 +129,7 @@ Rectangle {
             readonly property real paintEnd: Math.min(spanEnd, clipItem.visibleEnd)
             readonly property real displayWidth: Math.max(0, paintEnd - x)
             x: Math.max(spanX, clipItem.visibleStart)
-            // Reuse the same waveform texture through small changes in zoom.
-            // Its source window still follows the exact visible span.
+            // Keep a stable geometry resolution across small zoom changes.
             width: clipItem.textureWidth(displayWidth)
             transform: Scale { xScale: wave.width > 0 ? wave.displayWidth / wave.width : 1 }
             y: 32
@@ -140,11 +140,6 @@ Rectangle {
             viewEndRatio: (modelData.sourceStart + (paintEnd >= spanEnd ? modelData.length
                 : (paintEnd - spanX) * 1000 / clipItem.pixelsPerSecond)) / Math.max(1, clipItem.originalDuration)
             fillColor: clipItem.waveformColor
-            progressColor: fillColor
-            outlineColor: fillColor
-            normalize: true
-            normalizationFloor: 0.02
-            amplitudeExponent: 0.8
             centerLineColor: Qt.alpha(clipItem.trackColor, 0.3)
         }
     }

@@ -19,7 +19,10 @@ TestCase {
         compare(duplicate.ids.length,2);compare(duplicate.tracks[0].clips.length,2);
         const split=Selection.split(tracks,["a","b"],2000,newId,clipLimit);
         compare(split.ids.length,4);compare(split.tracks[1].clips[1].sourceStartMillis,2000);
-        const ripple=Selection.ripple(tracks,["a"],true,newId,clipLimit);
+        const trackRipple = Selection.ripple(tracks, ["a"], newId, clipLimit);
+        compare(trackRipple.tracks[0].clips.length, 0);
+        compare(trackRipple.tracks[1].clips, tracks[1].clips);
+        const ripple = Selection.rippleProject({tracks}, Selection.ranges(tracks, ["a"]), newId, clipLimit, 1024);
         compare(ripple.tracks[0].clips.length,0);compare(ripple.tracks[1].clips.length,2);
         compare(ripple.tracks[1].clips[1].sourceStartMillis,3000);
         compare(ripple.tracks[1].clips[1].timelineStartMillis,1000);

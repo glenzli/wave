@@ -27,6 +27,7 @@
 #include <cmath>
 #include <exception>
 #include <functional>
+#include <limits>
 #include <mutex>
 #include <optional>
 #include <stdexcept>
@@ -65,6 +66,15 @@ struct AssemblyJob {
     }
 };
 
+constexpr std::uint64_t first_buffer_millis = 250;
+constexpr std::uint64_t startup_lookahead_millis = 8000;
+
+std::uint64_t
+preparation_context_start(const echo::audio::AssemblyMixPlan& plan, std::uint64_t play_millis) {
+    const auto history = plan.keep_window_history ? plan.render_start_millis : play_millis;
+    return history - std::min(history, std::uint64_t{echo::audio::kMaximumAssemblyWarmupMillis});
+}
+
 void attach_preparing_sources(AssemblyJob& job, std::uint64_t first_play_millis) {
     QHash<QString, std::shared_ptr<echo::audio::PreparedPcmSource>> sources;
     for (auto& source : job.sources) {
@@ -72,24 +82,26 @@ void attach_preparing_sources(AssemblyJob& job, std::uint64_t first_play_millis)
             std::make_shared<echo::audio::PreparedPcmSource>(source.prepared_path.toStdString());
         sources.insert(source.prepared_path, source.preparing_source);
     }
-    const auto history_start =
-        job.plan.keep_window_history ? job.plan.render_start_millis : first_play_millis;
-    const auto context =
-        history_start
-        - std::min(history_start, std::uint64_t{echo::audio::kMaximumAssemblyWarmupMillis});
-    // Put the clips needed at the initial position and for immediate playback
-    // ahead of material used only later in the timeline.
-    constexpr std::uint64_t initial_lookahead_millis = 250;
+    // Reserve the first work for the audible start. Keep the extra startup
+    // workers available for the next few clip boundaries, which the player
+    // can reach while longer sources are still being prepared.
     QSet<QString> primary_sources, initial_sources;
+    QHash<QString, std::uint64_t> source_deadlines;
     job.for_each_plan([&](auto& plan) {
+        const auto context = preparation_context_start(plan, first_play_millis);
         for (auto& track : plan.tracks) {
             for (auto& clip : track.clips) {
                 const auto path = QString::fromStdString(clip.path);
                 clip.preparing_source = sources.value(path);
                 const auto end =
                     clip.timeline_start_millis + clip.source_end_millis - clip.source_start_millis;
-                if (end <= context
-                    || clip.timeline_start_millis >= first_play_millis + initial_lookahead_millis)
+                if (end <= context)
+                    continue;
+                const auto deadline = std::max(first_play_millis, clip.timeline_start_millis);
+                const auto existing = source_deadlines.constFind(path);
+                if (existing == source_deadlines.cend() || deadline < *existing)
+                    source_deadlines.insert(path, deadline);
+                if (deadline >= first_play_millis + first_buffer_millis)
                     continue;
                 initial_sources.insert(path);
                 if (&plan == &job.plan)
@@ -107,7 +119,20 @@ void attach_preparing_sources(AssemblyJob& job, std::uint64_t first_play_millis)
         std::stable_partition(first_alternate_source, job.sources.end(), [&](const auto& source) {
             return initial_sources.contains(source.prepared_path);
         });
-    job.initial_source_count = static_cast<std::size_t>(first_later_source - job.sources.begin());
+    const auto deadline = [&](const auto& source) {
+        return source_deadlines.value(
+            source.prepared_path,
+            std::numeric_limits<std::uint64_t>::max()
+        );
+    };
+    const auto first_nonurgent =
+        std::stable_partition(first_later_source, job.sources.end(), [&](const auto& source) {
+            return deadline(source) < first_play_millis + startup_lookahead_millis;
+        });
+    std::stable_sort(first_later_source, first_nonurgent, [&](const auto& a, const auto& b) {
+        return deadline(a) < deadline(b);
+    });
+    job.initial_source_count = static_cast<std::size_t>(first_nonurgent - job.sources.begin());
 }
 
 void discard_source_preparation(const AssemblyJob& job, const QString& preparation_root) {
@@ -206,8 +231,8 @@ int prepare_assembly_sources(
 
     std::vector<std::jthread> workers;
     try {
-        // An audition needs all overlapping sources before the first mixed frame.
-        // Extra workers leave once those sources are assigned to keep later decoding bounded.
+        // Extra workers leave once the starting sources and those due soon have
+        // been assigned. Only the regular pool continues through the project.
         for (std::size_t worker = 1; worker < worker_count; ++worker)
             workers.emplace_back(
                 prepare,

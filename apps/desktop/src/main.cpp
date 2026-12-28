@@ -1,6 +1,7 @@
 //! Process startup: open the Library session, register the desktop backend,
 //! playback controller, and UI preferences, then load the Audio Space shell.
 
+#include "assembly_clip_waveform.hpp"
 #include "assembly_waveform_controller.hpp"
 #include "audio_stream_import_controller.hpp"
 #include "batch_export_controller.hpp"
@@ -84,6 +85,7 @@ int main(int argc, char* argv[]) {
     qputenv("QT_QUICK_CONTROLS_STYLE", "Basic");
     if (qEnvironmentVariableIsSet("WAVE_DEBUG_TEST_PROFILE"))
         QStandardPaths::setTestModeEnabled(true);
+    AssemblyClipWaveform::registerQmlType();
     qmlRegisterUncreatableType<UiPreferences>(
         "EchoDesktop",
         0,

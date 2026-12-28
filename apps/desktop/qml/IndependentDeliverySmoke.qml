@@ -81,10 +81,13 @@ Item {
         const times = frameTimes.slice().sort((a, b) => a - b);
         const elapsed = Date.now() - sampleWall;
         const rendered = player.position - samplePosition;
-        require(times.length >= 5 && rendered > elapsed * 0.75 && player.playing,
-            "dense playback failed to keep advancing while the timeline was active");
-        return {samples: times.length, p95_ms: times[Math.ceil(times.length * 0.95) - 1],
-            max_ms: times[times.length - 1], wall_ms: elapsed, transport_ms: rendered};
+        const sample = {samples: times.length, p95_ms: times[Math.ceil(times.length * 0.95) - 1] || 0,
+            max_ms: times[times.length - 1] || 0, wall_ms: elapsed, transport_ms: rendered};
+        if (times.length < 5 || rendered <= elapsed * 0.75 || !player.playing) {
+            facts.failedFrameSample = Object.assign({playing: player.playing}, sample);
+            throw new Error("playback failed to keep advancing while the timeline was active");
+        }
+        return sample;
     }
     function finish() { reportJson = JSON.stringify({ok: true, facts: facts}); }
     function step() {
@@ -115,6 +118,7 @@ Item {
                 assembly.zoomBy(36 / assembly.pixelsPerSecond);
                 viewport.contentX = Math.max(0, assembly.laneXAtTime(interviewRange.start) - 240);
                 player.armFirstDeviceReadTiming();
+                tailStarted = Date.now();
                 assembly.preview();
                 stage = 40;
                 return;
@@ -374,8 +378,10 @@ Item {
         case 40:
             require(!player.errorText && !exporter.errorText, player.errorText || exporter.errorText);
             if (!player.playing || !player.firstDeviceReadWallMillis() || !assembly.previewCurrent) return;
+            facts.sectionFirstDeviceMillis = player.firstDeviceReadWallMillis() - tailStarted;
             gestures = 0;
             sampleFrames();
+            player.armAuditionContinuityCheck();
             stage = 41;
             break;
         case 41:
@@ -385,6 +391,7 @@ Item {
                 assembly.zoomBy(gestures % 2 ? 1.15 : 1 / 1.15);
                 return;
             }
+            facts.panZoomDevice = player.finishAuditionContinuityCheck();
             facts.panZoom = frameResult();
             assembly.stopPlayback();
             viewport.contentY = 0;
@@ -407,15 +414,23 @@ Item {
             assembly.seekTo(2684000);
             viewport.contentX = Math.max(0, assembly.laneXAtTime(2684000) - 240);
             player.armFirstDeviceReadTiming();
+            facts.tailPreparingBeforePlay = exporter.preparingPlayback;
             tailStarted = Date.now();
             assembly.togglePlayback();
+            facts.tailPlayCallMillis = Date.now() - tailStarted;
+            facts.tailPreparingAfterPlay = exporter.preparingPlayback;
             stage = 44;
             break;
         case 44: {
             require(!player.errorText && !exporter.errorText, player.errorText || exporter.errorText);
             if (!player.playing || !player.firstDeviceReadWallMillis() || player.position < 2684060) return;
             facts.tailFirstDeviceMillis = player.firstDeviceReadWallMillis() - tailStarted;
-            assembly.stopPlayback();
+            facts.tailPreparationWasRunning = exporter.preparingPlayback;
+            const stop = findItem(assembly, "stopAssemblyTransport");
+            require(stop && stop.enabled, "the timeline Stop control is unavailable");
+            stop.clicked();
+            require(!player.active && !exporter.preparingPlayback && assembly.playheadMillis === 0,
+                "stopping the transport left a pending playback preparation");
             assembly.selectClip(interviewTrack, interviewClip);
             const muted = !!assembly.clipById(interviewClip).muted;
             assembly.setClipValue("muted", !muted);

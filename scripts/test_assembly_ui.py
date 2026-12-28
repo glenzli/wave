@@ -1,19 +1,22 @@
 #!/usr/bin/env python3
-"""Run source QML pointer contracts in a disposable module; no app rebuild needed."""
+"""Run source QML contracts with the native timeline item; no app rebuild needed."""
 import argparse
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import tempfile
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--input", default="apps/desktop/tests/qml", help="Focused QML test file or directory")
 parser.add_argument("--native", action="store_true", help="Use the platform GPU renderer for icon color checks")
+parser.add_argument("--build-dir", type=Path, help="CMake directory for the small Qt Quick test runner")
 args = parser.parse_args()
 
 root = Path(__file__).resolve().parents[1]
-runner = shutil.which("qmltestrunner") or "/opt/homebrew/opt/qtdeclarative/bin/qmltestrunner"
+build = (args.build_dir or root.parent / ".wave-local-build/qml-contracts").resolve()
+subprocess.run(["cmake", "--preset", "desktop-dev", "-B", build], cwd=root, check=True)
+subprocess.run(["cmake", "--build", build, "--target", "wave-qml-contract-runner"], check=True)
+runner = build / "apps/desktop" / ("wave-qml-contract-runner.exe" if os.name == "nt" else "wave-qml-contract-runner")
 with tempfile.TemporaryDirectory(prefix="echo-qml-contract-") as temporary:
     module = Path(temporary) / "EchoDesktop"
     module.mkdir()

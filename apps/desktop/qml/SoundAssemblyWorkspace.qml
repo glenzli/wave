@@ -1083,6 +1083,13 @@ Rectangle {
         playbackOwned = false;
         if (owned) player.stop();
     }
+    function stopTransport(): void {
+        stopPlayback();
+        if (pendingPreviewJson || soundAssemblyController.preparingPlayback) {
+            pendingPreviewJson = "";
+            soundAssemblyController.cancel();
+        }
+    }
     function togglePlayback(): void {
         commitFocusedInput();
         if (transportBusy) {
@@ -1290,7 +1297,10 @@ Rectangle {
                 return;
             }
             if (!player.active && workspace.visible && workspace.playbackOwned && workspace.previewCurrent && workspace.loopPreview)
-                Qt.callLater(() => { if (workspace.playbackOwned && workspace.previewCurrent && workspace.loopPreview) soundAssemblyController.playPreview(); });
+                Qt.callLater(() => {
+                    if (!player.active && workspace.playbackOwned && workspace.previewCurrent && workspace.loopPreview)
+                        soundAssemblyController.playPreview();
+                });
         }
         function onPositionChanged(): void {
             if (!workspace.visible || !workspace.playbackOwned || !workspace.previewCurrent)
@@ -1801,10 +1811,11 @@ Rectangle {
                         onClicked: workspace.clearTimeSelection()
                     }
                     EchoIconButton {
+                        objectName: "stopAssemblyTransport"
                         source: "qrc:/EchoDesktop/icons/stop.svg"
                         toolTipText: qsTr("Stop and return to start")
                         onClicked: {
-                            workspace.stopPlayback();
+                            workspace.stopTransport();
                             workspace.seekTo(0);
                         }
                     }

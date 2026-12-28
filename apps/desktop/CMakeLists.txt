@@ -181,6 +181,7 @@ qt_add_executable(
     src/playback_adjustment_projection.cpp
     src/space_projection.cpp
     src/playback_adjustment_projection.hpp
+    src/audio_export_file.hpp
     src/render_export_controller.cpp
     src/render_export_controller.hpp
     src/rendered_spectral_working_copy_controller.cpp

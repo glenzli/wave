@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use echo_catalog::{
     AssetLookup, RecordRenderExport, RenderExportFormat, find_by_id,
-    list_rendered_spectral_working_copies, record_render_export,
+    list_rendered_spectral_working_copies, record_queued_render_export, record_render_export,
     record_rendered_spectral_working_copy_export,
 };
 use echo_domain::AssetId;
@@ -108,6 +108,7 @@ impl LibrarySession {
         integrated_lufs: f32,
         true_peak_dbtp: f32,
         source_disclosure_comment: &str,
+        queued_snapshot: bool,
     ) -> Result<i64, SessionError> {
         let record = self.verified_render_export_record(
             asset_id,
@@ -130,7 +131,11 @@ impl LibrarySession {
                     0,
                     source_disclosure_comment,
                 )?;
-                record_render_export(transaction, &record)
+                if queued_snapshot {
+                    record_queued_render_export(transaction, &record)
+                } else {
+                    record_render_export(transaction, &record)
+                }
             })
             .map(|publication| publication.id)
             .map_err(SessionError::from)

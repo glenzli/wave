@@ -2,6 +2,7 @@
 #include "assembly_impact_activity.hpp"
 #include "assembly_mix_projection.hpp"
 #include "assembly_render_space.hpp"
+#include "audio_export_file.hpp"
 #include "audio_export_options.hpp"
 
 #include "desktop_backend.hpp"
@@ -17,7 +18,6 @@
 #include <QHash>
 #include <QJsonDocument>
 #include <QMetaObject>
-#include <QSaveFile>
 #include <QSysInfo>
 
 #include <algorithm>
@@ -941,6 +941,7 @@ void SoundAssemblyController::start(
             return;
         }
     }
+    const bool replace_existing = QFileInfo(destination).isFile();
     stopWorker();
     if (preview && !(alternate && alternate->audition_end_frame)) {
         preview_plan_.reset();
@@ -1015,6 +1016,9 @@ void SoundAssemblyController::start(
         early_alternate = projected->alternate;
     }
     running_ = true;
+    delivering_ = !preview && !preserveMemory && !privateReference;
+    cancel_requested_ = false;
+    export_cancelled_ = false;
     has_result_ = false;
     reused_source_count_ = 0;
     stem_count_ = 0;
@@ -1033,6 +1037,7 @@ void SoundAssemblyController::start(
                             revision,
                             generation,
                             destination,
+                            replace_existing,
                             preview,
                             preserveMemory,
                             privateReference,
@@ -1287,12 +1292,11 @@ void SoundAssemblyController::start(
                 );
                 return;
             }
-            QSaveFile output(destination);
-            output.setDirectWriteFallback(false);
-            if (!output.open(QIODevice::WriteOnly)) {
+            AudioExportFile output(destination, replace_existing);
+            if (!output.open()) {
                 throw std::runtime_error(output.errorString().toStdString());
             }
-            QtRenderByteSink sink(output);
+            QtRenderByteSink sink(output.device());
             const auto result = echo::audio::AudioExporter::render_assembly(
                 job.plan,
                 sink,
@@ -1309,6 +1313,8 @@ void SoundAssemblyController::start(
                     throw std::runtime_error(error.toStdString());
                 }
             }
+            if (stop_token.stop_requested())
+                throw echo::audio::OfflineRenderCancelled();
             if (!output.commit()) {
                 throw std::runtime_error(output.errorString().toStdString());
             }
@@ -1371,6 +1377,7 @@ void SoundAssemblyController::start(
                     if (generation_.load() == generation) {
                         discardPreparingPlayback();
                         running_ = false;
+                        export_cancelled_ = delivering_;
                         progress_ = 0.0;
                         emit progressChanged();
                         emit stateChanged();
@@ -1409,8 +1416,18 @@ void SoundAssemblyController::start(
 void SoundAssemblyController::cancel() {
     stopWorker();
     running_ = false;
+    export_cancelled_ = false;
     progress_ = 0.0;
     emit progressChanged();
+    emit stateChanged();
+}
+
+void SoundAssemblyController::cancelExport() {
+    if (!exporting() || cancel_requested_ || !worker_.joinable())
+        return;
+    // Keep the completion callback valid when the file has already been published.
+    cancel_requested_ = true;
+    worker_.request_stop();
     emit stateChanged();
 }
 

@@ -57,13 +57,13 @@ class BatchExportController : public QObject {
     QVariantMap export_options_;
     void startWorker(QVariantMap manifest);
     void loadRecoveryManifest();
-    void stopWorker(bool userCancelled);
+    void stopWorker();
     void reject(const QString& message);
 
     DesktopBackend& backend_;
+    const QString manifest_path_;
     std::jthread worker_;
     std::atomic<std::uint64_t> generation_{0};
-    std::atomic<bool> user_cancelled_{false};
     QVariantMap recovery_manifest_;
     bool running_ = false;
     bool recoverable_ = false;

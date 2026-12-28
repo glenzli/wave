@@ -62,6 +62,7 @@ ApplicationWindow {
         id: deliverySmoke
         shell: window
         assembly: assembly
+        singleEditor: editor
         fixtureRoot: window.deliveryValidation ? independentSmokeRoot : ""
         phase: waveAssistantTestCase
     }

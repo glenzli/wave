@@ -23,6 +23,9 @@ class SoundAssemblyController : public QObject {
     Q_PROPERTY(QVariantMap exportOptions MEMBER export_options_)
     Q_PROPERTY(int reusedSourceCount READ reusedSourceCount NOTIFY stateChanged)
     Q_PROPERTY(bool running READ running NOTIFY stateChanged)
+    Q_PROPERTY(bool exporting READ exporting NOTIFY stateChanged)
+    Q_PROPERTY(bool cancellingExport READ cancellingExport NOTIFY stateChanged)
+    Q_PROPERTY(bool exportCancelled READ exportCancelled NOTIFY stateChanged)
     Q_PROPERTY(bool preparingPlayback READ preparingPlayback NOTIFY stateChanged)
     Q_PROPERTY(bool hasPreview READ hasPreview NOTIFY stateChanged)
     Q_PROPERTY(bool hasResult READ hasResult NOTIFY stateChanged)
@@ -110,6 +113,7 @@ class SoundAssemblyController : public QObject {
     );
     Q_INVOKABLE void saveToMemory(const QVariantMap& revision);
     Q_INVOKABLE void cancel();
+    Q_INVOKABLE void cancelExport();
     Q_INVOKABLE bool playPreview(qint64 startMillis = 0);
     Q_INVOKABLE bool switchHandoffPreview(bool alternate);
     Q_INVOKABLE void closeHandoffPreview();
@@ -134,6 +138,15 @@ class SoundAssemblyController : public QObject {
         return static_cast<int>(echo::audio::kMaximumVolumeAutomationPoints);
     }
     [[nodiscard]] bool running() const;
+    bool exporting() const {
+        return running_ && delivering_;
+    }
+    bool cancellingExport() const {
+        return exporting() && cancel_requested_;
+    }
+    bool exportCancelled() const {
+        return export_cancelled_;
+    }
     bool preparingPlayback() const {
         return preparing_playback_;
     }
@@ -202,6 +215,9 @@ class SoundAssemblyController : public QObject {
     AssemblyImpactCache impact_cache_;
     int reused_source_count_ = 0;
     bool running_ = false;
+    bool delivering_ = false;
+    bool cancel_requested_ = false;
+    bool export_cancelled_ = false;
     bool preparing_playback_ = false;
     bool has_result_ = false;
     int stem_count_ = 0;

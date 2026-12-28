@@ -52,6 +52,7 @@ fn session_records_verified_original_render() {
             &session
                 .export_source_disclosure(&asset.id.to_string(), 0)
                 .unwrap(),
+            false,
         )
         .expect("render records");
     assert!(id > 0);
@@ -79,7 +80,8 @@ fn session_records_verified_original_render() {
                 8,
                 -18.0,
                 -1.0,
-                &captured
+                &captured,
+                false,
             )
             .is_err()
     );
@@ -97,7 +99,8 @@ fn session_records_verified_original_render() {
                 8,
                 -18.0,
                 -1.0,
-                ""
+                "",
+                true,
             )
             .is_err()
     );

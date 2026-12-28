@@ -5,6 +5,8 @@
 #include "playback_adjustment_projection.hpp"
 #include "qt_render_byte_sink.hpp"
 
+#include <QCryptographicHash>
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -19,6 +21,9 @@
 #include <algorithm>
 #include <chrono>
 #include <stdexcept>
+#ifdef Q_OS_UNIX
+#include <sys/stat.h>
+#endif
 
 #include "echo/audio/offline_flac_renderer.hpp"
 #include "echo/audio/offline_wav_renderer.hpp"
@@ -28,13 +33,14 @@ namespace {
 constexpr int kManifestVersion = 2;
 constexpr int kMaximumBatchSize = 10'000;
 
-QString manifest_path() {
-    return QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation))
-        .filePath(QStringLiteral("delivery-queue.json"));
+QString manifest_path(const DesktopBackend& backend) {
+    const auto directory = backend.independentEditing()
+                               ? QFileInfo(backend.catalogPath()).absolutePath()
+                               : QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    return QDir(directory).filePath(QStringLiteral("delivery-queue.json"));
 }
 
-bool save_manifest(const QVariantMap& manifest) {
-    const QString path = manifest_path();
+bool save_manifest(const QString& path, const QVariantMap& manifest) {
     if (!QDir().mkpath(QFileInfo(path).absolutePath())) {
         return false;
     }
@@ -53,8 +59,8 @@ bool save_manifest(const QVariantMap& manifest) {
     return QFile::setPermissions(path, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
 }
 
-QVariantMap load_manifest() {
-    QFile file(manifest_path());
+QVariantMap load_manifest(const QString& path) {
+    QFile file(path);
     if (!file.open(QIODevice::ReadOnly)) {
         return {};
     }
@@ -204,24 +210,65 @@ QString unique_output_path(
                                  ? QStringLiteral("%1.%2").arg(stem, extension)
                                  : QStringLiteral("%1-%2.%3").arg(stem).arg(suffix).arg(extension);
         const QString path = QFileInfo(output.filePath(name)).absoluteFilePath();
-        if (!QFileInfo::exists(path) && !reserved.contains(path))
+        if (!QFileInfo::exists(path) && !QFileInfo(path).isSymLink() && !reserved.contains(path))
             return path;
     }
     throw std::runtime_error("cannot allocate a unique delivery name");
 }
 
+QString delivery_identity(const QString& path) {
+    const QFileInfo file(path);
+    if (!file.isFile() || file.isSymLink())
+        return {};
+#ifdef Q_OS_UNIX
+    struct stat info{};
+    if (::stat(QFile::encodeName(path).constData(), &info) == 0 && info.st_ino != 0) {
+        return QStringLiteral("file:%1:%2:%3:%4")
+            .arg(static_cast<qulonglong>(info.st_dev))
+            .arg(static_cast<qulonglong>(info.st_ino))
+            .arg(static_cast<qulonglong>(info.st_size))
+            .arg(file.lastModified().toMSecsSinceEpoch());
+    }
+#endif
+    QFile handle(path);
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    if (!handle.open(QIODevice::ReadOnly) || !hash.addData(&handle))
+        return {};
+    return QStringLiteral("sha256:") + QString::fromLatin1(hash.result().toHex());
+}
+
+QString staged_path(const QVariantMap& item) {
+    const auto output = item.value(QStringLiteral("outputPath")).toString();
+    const auto path = item.value(QStringLiteral("temporaryPath")).toString();
+    const auto prefix = output + QStringLiteral(".echo-partial-");
+    if (output.isEmpty() || !path.startsWith(prefix) || path.size() != prefix.size() + 32)
+        return {};
+    return path;
+}
+
+void remove_staged_file(const QVariantMap& item) {
+    const auto path = staged_path(item);
+    if (!path.isEmpty())
+        QFile::remove(path);
+}
+
+int completed_items(const QVariantList& items) {
+    return static_cast<int>(std::count_if(items.cbegin(), items.cend(), [](const QVariant& entry) {
+        return entry.toMap().value(QStringLiteral("state")).toString()
+               == QStringLiteral("succeeded");
+    }));
+}
+
 echo::audio::OfflineRenderResult render_file(
     const QString& source,
     const QString& temporaryPath,
-    const QString& destinationPath,
     const echo::audio::AudioExportProfile& profile,
     const echo::audio::PlaybackAdjustment& adjustment,
     const echo::audio::OfflineRenderCallbacks& callbacks,
     const QString& sourceDisclosureComment
 ) {
-    QFile::remove(temporaryPath);
     QFile output(temporaryPath);
-    if (!output.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+    if (!output.open(QIODevice::WriteOnly | QIODevice::NewOnly)) {
         throw std::runtime_error(output.errorString().toStdString());
     }
     try {
@@ -238,9 +285,6 @@ echo::audio::OfflineRenderResult render_file(
             throw std::runtime_error(output.errorString().toStdString());
         }
         output.close();
-        if (QFileInfo::exists(destinationPath) || !QFile::rename(temporaryPath, destinationPath)) {
-            throw std::runtime_error("cannot publish rendered file atomically");
-        }
         return result;
     } catch (...) {
         output.close();
@@ -252,12 +296,12 @@ echo::audio::OfflineRenderResult render_file(
 } // namespace
 
 BatchExportController::BatchExportController(DesktopBackend& backend, QObject* parent) :
-    QObject(parent), backend_(backend) {
+    QObject(parent), backend_(backend), manifest_path_(manifest_path(backend)) {
     loadRecoveryManifest();
 }
 
 BatchExportController::~BatchExportController() {
-    stopWorker(false);
+    stopWorker();
 }
 
 void BatchExportController::start(
@@ -265,7 +309,7 @@ void BatchExportController::start(
     const QUrl& destinationDirectory,
     const QString& format
 ) {
-    if (running_)
+    if (running_ || recoverable_)
         return;
     if (assets.isEmpty() || assets.size() > kMaximumBatchSize || !supported_format(format)) {
         reject(QStringLiteral("batch export request is invalid"));
@@ -315,7 +359,7 @@ void BatchExportController::start(
         {QStringLiteral("directory"), directory.absoluteFilePath()},
         {QStringLiteral("items"), items},
     };
-    if (!save_manifest(manifest)) {
+    if (!save_manifest(manifest_path_, manifest)) {
         reject(QStringLiteral("batch export recovery state cannot be saved"));
         return;
     }
@@ -329,7 +373,8 @@ void BatchExportController::resume() {
 }
 
 void BatchExportController::cancel() {
-    stopWorker(true);
+    if (running_ && worker_.joinable())
+        worker_.request_stop();
 }
 
 void BatchExportController::dismiss() {
@@ -340,21 +385,19 @@ void BatchExportController::dismiss() {
         const QVariantMap item = value.toMap();
         const QString state = item.value(QStringLiteral("state")).toString();
         if (state == QStringLiteral("pending") || state == QStringLiteral("rendering")
-            || state == QStringLiteral("publishing")) {
-            QFile::remove(item.value(QStringLiteral("temporaryPath")).toString());
-            QFile::remove(item.value(QStringLiteral("outputPath")).toString());
-        }
+            || state == QStringLiteral("publishing") || state == QStringLiteral("failed"))
+            remove_staged_file(item);
     }
     recoverable_ = false;
     has_result_ = false;
     error_text_.clear();
     recovery_manifest_.clear();
-    QFile::remove(manifest_path());
+    QFile::remove(manifest_path_);
     emit stateChanged();
 }
 
 void BatchExportController::startWorker(QVariantMap manifest) {
-    stopWorker(false);
+    stopWorker();
     const QString format = manifest.value(QStringLiteral("format")).toString();
     auto options = manifest.value(QStringLiteral("exportOptions")).toMap();
     options.insert(QStringLiteral("format"), format);
@@ -367,14 +410,14 @@ void BatchExportController::startWorker(QVariantMap manifest) {
     }
     const QString directory = manifest.value(QStringLiteral("directory")).toString();
     QVariantList items = manifest.value(QStringLiteral("items")).toList();
+    const int already_completed = completed_items(items);
     const std::uint64_t generation = generation_.fetch_add(1) + 1;
-    user_cancelled_.store(false);
     running_ = true;
     recoverable_ = false;
     has_result_ = false;
-    progress_ = 0.0;
+    progress_ = items.isEmpty() ? 0.0 : static_cast<qreal>(already_completed) / items.size();
     total_count_ = items.size();
-    completed_count_ = 0;
+    completed_count_ = already_completed;
     failed_count_ = 0;
     current_name_.clear();
     output_directory_ = directory;
@@ -387,13 +430,15 @@ void BatchExportController::startWorker(QVariantMap manifest) {
                             generation,
                             manifest,
                             items,
+                            already_completed,
                             directory,
                             format,
                             profile,
                             includeMemory = options.value(QStringLiteral("includeMemoryInfo"))
                                                 .toBool()](std::stop_token stop) mutable {
-        int completed = 0;
+        int completed = already_completed;
         int failed = 0;
+        QString failure;
         QSet<QString> reserved;
         for (const QVariant& value : items) {
             const QString output = value.toMap().value(QStringLiteral("outputPath")).toString();
@@ -402,19 +447,13 @@ void BatchExportController::startWorker(QVariantMap manifest) {
         }
         auto persist = [&] {
             manifest.insert(QStringLiteral("items"), items);
-            return save_manifest(manifest);
+            return save_manifest(manifest_path_, manifest);
         };
         for (int index = 0; index < items.size(); ++index) {
             QVariantMap item = items[index].toMap();
             QString state = item.value(QStringLiteral("state")).toString();
-            if (state == QStringLiteral("succeeded")) {
-                ++completed;
+            if (state == QStringLiteral("succeeded"))
                 continue;
-            }
-            if (state == QStringLiteral("failed") || state == QStringLiteral("cancelled")) {
-                ++failed;
-                continue;
-            }
             if (stop.stop_requested())
                 break;
 
@@ -436,13 +475,11 @@ void BatchExportController::startWorker(QVariantMap manifest) {
                     throw std::runtime_error("saved adjustment is invalid");
                 }
                 QString output_path = item.value(QStringLiteral("outputPath")).toString();
-                QString temporary_path = item.value(QStringLiteral("temporaryPath")).toString();
+                QString temporary_path = staged_path(item);
                 if (state != QStringLiteral("publishing")) {
-                    if (!temporary_path.isEmpty())
-                        QFile::remove(temporary_path);
-                    if (!output_path.isEmpty())
-                        QFile::remove(output_path);
-                    if (output_path.isEmpty()) {
+                    remove_staged_file(item);
+                    if (output_path.isEmpty() || QFileInfo::exists(output_path)
+                        || QFileInfo(output_path).isSymLink()) {
                         output_path = unique_output_path(
                             directory,
                             safe_stem(asset),
@@ -479,22 +516,23 @@ void BatchExportController::startWorker(QVariantMap manifest) {
                     const auto result = render_file(
                         asset.value(QStringLiteral("path")).toString(),
                         temporary_path,
-                        output_path,
                         delivery_profile,
                         *adjustment,
                         {
                             .cancelled = [&stop] { return stop.stop_requested(); },
                             .progress =
-                                [this, generation, index, total = items.size(), &last_progress](
-                                    double value
-                                ) {
+                                [this,
+                                 generation,
+                                 finished = completed + failed,
+                                 total = items.size(),
+                                 &last_progress](double value) {
                                     const auto now = std::chrono::steady_clock::now();
                                     if (value < 1.0
                                         && now - last_progress < std::chrono::milliseconds(80))
                                         return;
                                     last_progress = now;
                                     const double batch_progress =
-                                        (static_cast<double>(index) + value)
+                                        (static_cast<double>(finished) + value)
                                         / static_cast<double>(total);
                                     QMetaObject::invokeMethod(
                                         this,
@@ -510,11 +548,13 @@ void BatchExportController::startWorker(QVariantMap manifest) {
                         },
                         item.value(QStringLiteral("sourceDisclosureComment")).toString()
                     );
-                    if (stop.stop_requested()) {
-                        QFile::remove(output_path);
+                    if (stop.stop_requested())
                         throw echo::audio::OfflineRenderCancelled();
-                    }
+                    const auto identity = delivery_identity(temporary_path);
+                    if (identity.isEmpty())
+                        throw std::runtime_error("cannot verify the staged export");
                     item.insert(QStringLiteral("state"), QStringLiteral("publishing"));
+                    item.insert(QStringLiteral("fileIdentity"), identity);
                     item.insert(
                         QStringLiteral("frameCount"),
                         static_cast<qulonglong>(result.frame_count)
@@ -535,14 +575,32 @@ void BatchExportController::startWorker(QVariantMap manifest) {
                     item.insert(QStringLiteral("integratedLufs"), result.integrated_lufs);
                     item.insert(QStringLiteral("truePeakDbtp"), result.true_peak_dbtp);
                     items[index] = item;
-                    if (!persist()) {
-                        QFile::remove(output_path);
+                    if (!persist())
                         throw std::runtime_error("cannot save rendered delivery state");
+                }
+                const auto identity = item.value(QStringLiteral("fileIdentity")).toString();
+                if (QFileInfo::exists(temporary_path)) {
+                    if (stop.stop_requested())
+                        throw echo::audio::OfflineRenderCancelled();
+                    if (identity.isEmpty() || delivery_identity(temporary_path) != identity)
+                        throw std::runtime_error(
+                            "staged delivery no longer matches its recovery record"
+                        );
+                    if (const auto error = backend_.validateExportDestination(output_path);
+                        !error.isEmpty())
+                        throw std::runtime_error(error.toStdString());
+                    if (!QFile::rename(temporary_path, output_path)) {
+                        if (QFileInfo::exists(output_path) || QFileInfo(output_path).isSymLink())
+                            throw std::runtime_error(tr("The name %1 is now in use. Continue to "
+                                                        "export with an available name.")
+                                                         .arg(QFileInfo(output_path).fileName())
+                                                         .toStdString());
+                        throw std::runtime_error("cannot publish the rendered file");
                     }
                 }
-                if (!QFileInfo::exists(output_path)) {
-                    throw std::runtime_error("rendered delivery is missing before publication");
-                }
+                // After publication, cancellation preserves the completed file and its receipt.
+                if (identity.isEmpty() || delivery_identity(output_path) != identity)
+                    throw std::runtime_error("published delivery could not be verified");
                 const QString publication_error = backend_.recordRenderExport(
                     asset.value(QStringLiteral("id")).toString(),
                     asset.value(QStringLiteral("adjustmentRevision")).toLongLong(),
@@ -555,23 +613,26 @@ void BatchExportController::startWorker(QVariantMap manifest) {
                     item.value(QStringLiteral("sizeBytes")).toULongLong(),
                     item.value(QStringLiteral("integratedLufs")).toFloat(),
                     item.value(QStringLiteral("truePeakDbtp")).toFloat(),
-                    item.value(QStringLiteral("sourceDisclosureComment")).toString()
+                    item.value(QStringLiteral("sourceDisclosureComment")).toString(),
+                    true
                 );
-                if (!publication_error.isEmpty()) {
-                    throw std::runtime_error(publication_error.toStdString());
-                }
+                if (!publication_error.isEmpty() && failure.isEmpty())
+                    failure = publication_error;
                 item.insert(QStringLiteral("state"), QStringLiteral("succeeded"));
                 item.remove(QStringLiteral("temporaryPath"));
                 ++completed;
             } catch (const echo::audio::OfflineRenderCancelled&) {
-                QFile::remove(item.value(QStringLiteral("temporaryPath")).toString());
-                QFile::remove(item.value(QStringLiteral("outputPath")).toString());
+                remove_staged_file(item);
+                item.remove(QStringLiteral("temporaryPath"));
                 item.insert(QStringLiteral("state"), QStringLiteral("pending"));
             } catch (const std::exception& error) {
                 qWarning("batch export item failed: %s", error.what());
-                QFile::remove(item.value(QStringLiteral("temporaryPath")).toString());
-                QFile::remove(item.value(QStringLiteral("outputPath")).toString());
+                remove_staged_file(item);
+                item.remove(QStringLiteral("temporaryPath"));
                 item.insert(QStringLiteral("state"), QStringLiteral("failed"));
+                if (failure.isEmpty())
+                    failure =
+                        tr("Could not export %1. %2").arg(name, QString::fromUtf8(error.what()));
                 ++failed;
             }
             items[index] = item;
@@ -591,46 +652,21 @@ void BatchExportController::startWorker(QVariantMap manifest) {
                 break;
         }
 
-        const bool cancelled_by_user = stop.stop_requested() && user_cancelled_.load();
-        if (stop.stop_requested()) {
-            for (int index = 0; index < items.size(); ++index) {
-                QVariantMap item = items[index].toMap();
-                const QString state = item.value(QStringLiteral("state")).toString();
-                if (state == QStringLiteral("rendering") || state == QStringLiteral("pending")
-                    || (cancelled_by_user && state == QStringLiteral("publishing"))) {
-                    if (cancelled_by_user) {
-                        QFile::remove(item.value(QStringLiteral("temporaryPath")).toString());
-                        QFile::remove(item.value(QStringLiteral("outputPath")).toString());
-                    }
-                    item.insert(
-                        QStringLiteral("state"),
-                        cancelled_by_user ? QStringLiteral("cancelled") : QStringLiteral("pending")
-                    );
-                    items[index] = item;
-                }
-            }
-        }
-        const bool unfinished =
-            std::any_of(items.cbegin(), items.cend(), [](const QVariant& value) {
-                const QString state = value.toMap().value(QStringLiteral("state")).toString();
-                return state == QStringLiteral("pending") || state == QStringLiteral("rendering")
-                       || state == QStringLiteral("publishing");
-            });
+        const bool unfinished = completed != items.size();
         manifest.insert(
             QStringLiteral("state"),
-            unfinished          ? QStringLiteral("paused")
-            : cancelled_by_user ? QStringLiteral("cancelled")
-                                : QStringLiteral("completed")
+            unfinished ? QStringLiteral("paused") : QStringLiteral("completed")
         );
+        manifest.insert(QStringLiteral("error"), failure);
         manifest.insert(QStringLiteral("items"), items);
         if (unfinished)
-            save_manifest(manifest);
+            save_manifest(manifest_path_, manifest);
         else
-            QFile::remove(manifest_path());
+            QFile::remove(manifest_path_);
 
         QMetaObject::invokeMethod(
             this,
-            [this, generation, manifest, completed, failed, unfinished] {
+            [this, generation, manifest, completed, failed, unfinished, failure] {
                 if (generation_.load() != generation)
                     return;
                 running_ = false;
@@ -639,6 +675,7 @@ void BatchExportController::startWorker(QVariantMap manifest) {
                 progress_ = unfinished ? progress_ : 1.0;
                 completed_count_ = completed;
                 failed_count_ = failed;
+                error_text_ = failure;
                 current_name_.clear();
                 recovery_manifest_ = unfinished ? manifest : QVariantMap{};
                 emit progressChanged();
@@ -650,11 +687,11 @@ void BatchExportController::startWorker(QVariantMap manifest) {
 }
 
 void BatchExportController::loadRecoveryManifest() {
-    QVariantMap manifest = load_manifest();
+    QVariantMap manifest = load_manifest(manifest_path_);
     if (manifest.value(QStringLiteral("version")).toInt() != kManifestVersion
         || !supported_format(manifest.value(QStringLiteral("format")).toString())
         || manifest.value(QStringLiteral("items")).toList().isEmpty()) {
-        QFile::remove(manifest_path());
+        QFile::remove(manifest_path_);
         return;
     }
     QVariantList items = manifest.value(QStringLiteral("items")).toList();
@@ -675,7 +712,6 @@ void BatchExportController::loadRecoveryManifest() {
     }
     manifest.insert(QStringLiteral("state"), QStringLiteral("paused"));
     manifest.insert(QStringLiteral("items"), items);
-    save_manifest(manifest);
     recovery_manifest_ = manifest;
     recoverable_ = true;
     total_count_ = items.size();
@@ -683,13 +719,13 @@ void BatchExportController::loadRecoveryManifest() {
     failed_count_ = failed;
     output_directory_ = manifest.value(QStringLiteral("directory")).toString();
     format_ = manifest.value(QStringLiteral("format")).toString();
+    error_text_ = manifest.value(QStringLiteral("error")).toString();
     progress_ = total_count_ == 0 ? 0.0 : static_cast<qreal>(completed + failed) / total_count_;
 }
 
-void BatchExportController::stopWorker(bool userCancelled) {
+void BatchExportController::stopWorker() {
     if (!worker_.joinable())
         return;
-    user_cancelled_.store(userCancelled);
     worker_.request_stop();
     worker_.join();
 }

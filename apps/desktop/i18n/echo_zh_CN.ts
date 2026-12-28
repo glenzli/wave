@@ -572,6 +572,13 @@
         </message>
     </context>
     <context>
+        <name>AudioExportFile</name>
+        <message>
+            <source>A file now uses the selected name. Choose another filename and export again.</source>
+            <translation>所选文件名现已被占用。请选择其他文件名后重新导出。</translation>
+        </message>
+    </context>
+    <context>
         <name>AudioExportSettings</name>
         <message>
             <location filename="../qml/AudioExportSettings.qml" line="+48" />
@@ -1508,6 +1515,17 @@
         <message>
             <source>Trim</source>
             <translation>裁切</translation>
+        </message>
+    </context>
+    <context>
+        <name>BatchExportController</name>
+        <message>
+            <source>The name %1 is now in use. Continue to export with an available name.</source>
+            <translation>名称 %1 现已被占用。继续后将使用其他可用名称导出。</translation>
+        </message>
+        <message>
+            <source>Could not export %1. %2</source>
+            <translation>无法导出 %1。%2</translation>
         </message>
     </context>
     <context>
@@ -6046,6 +6064,18 @@
     </context>
     <context>
         <name>SoundAssemblyWorkspace</name>
+        <message>
+            <source>Export cancelled.</source>
+            <translation>导出已取消。</translation>
+        </message>
+        <message>
+            <source>Cancelling…</source>
+            <translation>正在取消…</translation>
+        </message>
+        <message>
+            <source>Cancel export</source>
+            <translation>取消导出</translation>
+        </message>
         <message>
             <source>Buffering audio…</source>
             <translation>正在缓冲音频…</translation>

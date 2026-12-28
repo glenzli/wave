@@ -322,7 +322,8 @@ class DesktopBackend : public QObject {
         quint64 sizeBytes,
         float integratedLufs,
         float truePeakDbtp,
-        const QString& sourceDisclosureComment
+        const QString& sourceDisclosureComment,
+        bool queuedSnapshot = false
     ) const;
     [[nodiscard]] QString recordSoundAssemblyExport(
         const QString& assemblyId,

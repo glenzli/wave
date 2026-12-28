@@ -2616,7 +2616,8 @@ QString DesktopBackend::recordRenderExport(
     quint64 sizeBytes,
     float integratedLufs,
     float truePeakDbtp,
-    const QString& sourceDisclosureComment
+    const QString& sourceDisclosureComment,
+    bool queuedSnapshot
 ) const {
     try {
         echo::desktop::RenderExportWire evidence;
@@ -2630,8 +2631,12 @@ QString DesktopBackend::recordRenderExport(
         evidence.size_bytes = sizeBytes;
         evidence.integrated_lufs = integratedLufs;
         evidence.true_peak_dbtp = truePeakDbtp;
-        session_
-            ->session_record_render_export(assetId.toStdString(), adjustmentRevisionId, evidence);
+        session_->session_record_render_export(
+            assetId.toStdString(),
+            adjustmentRevisionId,
+            evidence,
+            queuedSnapshot
+        );
         return {};
     } catch (const rust::Error& error) {
         if (QString::fromUtf8(error.what()).contains(QStringLiteral("source labels changed"))) {

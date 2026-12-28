@@ -72,6 +72,7 @@ Rectangle {
     property string errorText: ""
     property bool memorySavedNotice: false
     readonly property string noticeText: memorySavedNotice ? qsTr("This version is now in your memory library.")
+        : soundAssemblyController.exportCancelled ? qsTr("Export cancelled.")
         : soundAssemblyController.hasResult && soundAssemblyController.stemCount > 0
             ? qsTr("Exported %1 audio files to %2").arg(soundAssemblyController.stemCount).arg(soundAssemblyController.outputPath) : ""
     property bool sourcesVisible: false
@@ -110,7 +111,7 @@ Rectangle {
     onPreviewKeyChanged: { if (playbackOwned && !publishingLiveMix) stopPlayback(); }
     property real previewStartMillis: 0
     readonly property bool previewCurrent: soundAssemblyController.hasPreview && previewDocumentJson === previewKey
-    readonly property bool transportBusy: soundAssemblyController.running && !soundAssemblyController.preparingPlayback
+    readonly property bool transportBusy: soundAssemblyController.running && !soundAssemblyController.preparingPlayback && !soundAssemblyController.exporting
     readonly property bool previewBuffering: playbackOwned && player.playing && player.buffering
     readonly property real scrollPosition: timelineFlick.contentX
     readonly property real laneViewportWidth: Math.max(1, timelineFlick.width - trackHeaderWidth)
@@ -1133,6 +1134,10 @@ Rectangle {
     }
     function togglePlayback(): void {
         commitFocusedInput();
+        if (soundAssemblyController.exporting) {
+            if (playbackOwned && previewCurrent && player.active) player.togglePause();
+            return;
+        }
         if (transportBusy) {
             pendingPreviewJson = "";
             soundAssemblyController.cancel();
@@ -1622,13 +1627,25 @@ Rectangle {
                 }
             }
 
-            ProgressBar {
+            RowLayout {
                 Layout.fillWidth: true
-                Layout.preferredHeight: soundAssemblyController.running ? 3 : 0
                 visible: soundAssemblyController.running
-                from: 0
-                to: 1
-                value: soundAssemblyController.progress
+                spacing: Theme.spaceSm
+                ProgressBar {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 3
+                    from: 0
+                    to: 1
+                    value: soundAssemblyController.progress
+                }
+                EchoButton {
+                    objectName: "cancelAssemblyDelivery"
+                    visible: soundAssemblyController.exporting
+                    enabled: !soundAssemblyController.cancellingExport
+                    ghost: true
+                    text: soundAssemblyController.cancellingExport ? qsTr("Cancelling…") : qsTr("Cancel export")
+                    onClicked: soundAssemblyController.cancelExport()
+                }
             }
 
             Rectangle {
@@ -1816,7 +1833,8 @@ Rectangle {
                               : workspace.playbackOwned && player.playing ? "qrc:/EchoDesktop/icons/pause.svg"
                               : "qrc:/EchoDesktop/icons/play.svg"
                         toolTipText: text
-                        enabled: workspace.hasDocument
+                        enabled: workspace.hasDocument && (!soundAssemblyController.exporting
+                            || (workspace.playbackOwned && workspace.previewCurrent && player.active))
                         buttonSize: 32
                         iconSize: 18
                         focusPolicy: Qt.TabFocus

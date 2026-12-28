@@ -1122,6 +1122,7 @@ mod ffi {
             asset_id: &str,
             adjustment_revision_id: i64,
             evidence: &RenderExportWire,
+            queued_snapshot: bool,
         ) -> Result<i64>;
         /// Records a delivery rendered from one verified post-effect spectral
         /// working copy and snapshots its mutable manifest into provenance.
@@ -1795,6 +1796,7 @@ impl LibrarySession {
         asset_id: &str,
         adjustment_revision_id: i64,
         evidence: &ffi::RenderExportWire,
+        queued_snapshot: bool,
     ) -> Result<i64, String> {
         self.record_render_export(
             asset_id,
@@ -1809,6 +1811,7 @@ impl LibrarySession {
             evidence.integrated_lufs,
             evidence.true_peak_dbtp,
             &evidence.source_disclosure_comment,
+            queued_snapshot,
         )
         .map_err(|error| error.message)
     }

@@ -1,4 +1,5 @@
 #include "render_export_controller.hpp"
+#include "audio_export_file.hpp"
 #include "audio_export_options.hpp"
 
 #include "desktop_backend.hpp"
@@ -7,7 +8,6 @@
 
 #include <QFileInfo>
 #include <QMetaObject>
-#include <QSaveFile>
 
 #include <chrono>
 #include <stdexcept>
@@ -200,6 +200,7 @@ void RenderExportController::exportAdjusted(
         return;
     }
 
+    const bool replace_existing = QFileInfo(output_path).isFile();
     stopWorker();
     const std::uint64_t generation = generation_.fetch_add(1) + 1;
     running_ = true;
@@ -217,10 +218,10 @@ void RenderExportController::exportAdjusted(
                             adjustmentRevisionId,
                             source_path,
                             output_path,
+                            replace_existing,
                             profile,
                             adjustment = *adjustment](std::stop_token stop_token) {
-        QSaveFile output(output_path);
-        output.setDirectWriteFallback(false);
+        AudioExportFile output(output_path, replace_existing);
         try {
             if (const auto error = backend_.validateExportDestination(output_path);
                 !error.isEmpty()) {
@@ -229,11 +230,11 @@ void RenderExportController::exportAdjusted(
             if (stop_token.stop_requested()) {
                 throw echo::audio::OfflineRenderCancelled();
             }
-            if (!output.open(QIODevice::WriteOnly)) {
+            if (!output.open()) {
                 throw std::runtime_error(output.errorString().toStdString());
             }
             const auto source_disclosure = backend_.exportSourceDisclosure(assetId);
-            QtRenderByteSink sink(output);
+            QtRenderByteSink sink(output.device());
             auto last_progress = std::chrono::steady_clock::now() - std::chrono::seconds(1);
             const auto result = echo::audio::AudioExporter::render(
                 source_path,
@@ -271,6 +272,8 @@ void RenderExportController::exportAdjusted(
                 !error.isEmpty()) {
                 throw std::runtime_error(error.toStdString());
             }
+            if (stop_token.stop_requested())
+                throw echo::audio::OfflineRenderCancelled();
             if (!output.commit()) {
                 throw std::runtime_error(output.errorString().toStdString());
             }
@@ -372,6 +375,7 @@ void RenderExportController::exportRenderedSpectralWorkingCopy(
         return;
     }
 
+    const bool replace_existing = QFileInfo(output_path).isFile();
     stopWorker();
     const std::uint64_t generation = generation_.fetch_add(1) + 1;
     running_ = true;
@@ -391,9 +395,9 @@ void RenderExportController::exportRenderedSpectralWorkingCopy(
                             renderedSourcePath,
                             source_path,
                             output_path,
+                            replace_existing,
                             profile](std::stop_token stop_token) {
-        QSaveFile output(output_path);
-        output.setDirectWriteFallback(false);
+        AudioExportFile output(output_path, replace_existing);
         try {
             if (const auto error = backend_.validateExportDestination(output_path);
                 !error.isEmpty()) {
@@ -402,11 +406,11 @@ void RenderExportController::exportRenderedSpectralWorkingCopy(
             if (stop_token.stop_requested()) {
                 throw echo::audio::OfflineRenderCancelled();
             }
-            if (!output.open(QIODevice::WriteOnly)) {
+            if (!output.open()) {
                 throw std::runtime_error(output.errorString().toStdString());
             }
             const auto source_disclosure = backend_.exportSourceDisclosure(assetId);
-            QtRenderByteSink sink(output);
+            QtRenderByteSink sink(output.device());
             auto last_progress = std::chrono::steady_clock::now() - std::chrono::seconds(1);
             const echo::audio::PlaybackAdjustment no_downstream_adjustment;
             const auto result = echo::audio::AudioExporter::render(
@@ -445,6 +449,8 @@ void RenderExportController::exportRenderedSpectralWorkingCopy(
                 !error.isEmpty()) {
                 throw std::runtime_error(error.toStdString());
             }
+            if (stop_token.stop_requested())
+                throw echo::audio::OfflineRenderCancelled();
             if (!output.commit()) {
                 throw std::runtime_error(output.errorString().toStdString());
             }

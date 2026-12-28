@@ -7,7 +7,9 @@ use std::{path::PathBuf, str::FromStr};
 use echo_domain::{AssetId, ContentHash};
 use rusqlite::{OptionalExtension, Transaction};
 
-use crate::{CatalogError, CatalogErrorKind, latest_adjustment_graph};
+use crate::{
+    CatalogError, CatalogErrorKind, adjustment_graph_at_revision, latest_adjustment_graph,
+};
 
 /// Stable on-disk export format identity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -157,6 +159,36 @@ pub fn record_render_export(
         evidence.asset_id,
         evidence.adjustment_revision_id,
     )?;
+    insert_render_export(transaction, evidence)
+}
+
+/// Records a queued delivery rendered from a revision fixed when the job was created.
+///
+/// # Errors
+/// Rejects a revision that does not belong to the asset, or invalid export evidence.
+pub fn record_queued_render_export(
+    transaction: &Transaction<'_>,
+    evidence: &RecordRenderExport,
+) -> Result<RenderExportRecord, CatalogError> {
+    if evidence.adjustment_revision_id != 0
+        && adjustment_graph_at_revision(
+            transaction,
+            evidence.asset_id,
+            evidence.adjustment_revision_id,
+        )?
+        .is_none()
+    {
+        return Err(invalid(
+            "queued render revision does not belong to its source asset",
+        ));
+    }
+    insert_render_export(transaction, evidence)
+}
+
+fn insert_render_export(
+    transaction: &Transaction<'_>,
+    evidence: &RecordRenderExport,
+) -> Result<RenderExportRecord, CatalogError> {
     if evidence.sample_rate == 0
         || evidence.channel_count == 0
         || !format_matches_bit_depth(evidence.format, evidence.bit_depth)

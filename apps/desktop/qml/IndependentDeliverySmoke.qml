@@ -5,6 +5,7 @@ Item {
     id: smoke
     required property var shell
     required property var assembly
+    required property var singleEditor
     required property string fixtureRoot
     required property string phase
     readonly property bool denseRoundTrip: phase === "delivery-dense-roundtrip"
@@ -13,6 +14,10 @@ Item {
     readonly property var interviewRange: ({start: 1356000, end: 1362000})
     readonly property bool reopening: phase === "delivery-reopen" || denseRoundTrip
     readonly property bool longInterview: phase === "delivery-long"
+    readonly property bool batchValidation: phase.startsWith("delivery-batch-")
+    readonly property bool cancelValidation: phase.startsWith("delivery-export-cancel-")
+    readonly property bool singleValidation: phase.startsWith("delivery-single-")
+    property var batchSources: []
     readonly property var outputs: longInterview ? [
         {key: "package", path: "cancelled", mode: "package", format: "wav_pcm24", cancel: true},
         {key: "package", path: "delivery", mode: "package", format: "wav_pcm24"}
@@ -90,7 +95,207 @@ Item {
         return sample;
     }
     function finish() { reportJson = JSON.stringify({ok: true, facts: facts}); }
+    function batchStep() {
+        switch (stage) {
+        case 0:
+            if (!shell.ready || independentEditor.busy) return;
+            require(assembly.totalClipCount() === 344 && assembly.durationMillis === 2700000,
+                "synthetic interview project is missing");
+            if (phase === "delivery-batch-other") {
+                require(!batchExporter.recoverable && !batchExporter.running, "another project inherited the batch queue");
+                facts.isolatedQueue = true;
+                finish();
+                return;
+            }
+            if (phase.startsWith("delivery-batch-resume")) {
+                require(batchExporter.recoverable, "the previous batch cannot be resumed");
+                facts.beforeResume = {completed: batchExporter.completedCount, failed: batchExporter.failedCount};
+                if (phase.endsWith("edit")) {
+                    const index = shell.assets.findIndex(asset => asset.path.endsWith("/Queued source.wav"));
+                    require(index >= 0, "the original queued source is missing");
+                    shell.chooseSource(index);
+                    stage = 101;
+                    return;
+                }
+                batchExporter.resume();
+                require(batchExporter.running, "could not resume the batch");
+                stage = 100;
+                return;
+            }
+            batchSources = shell.assets.filter(asset => asset.path.endsWith("/Queued source.wav")
+                || asset.path.endsWith("/Following source.wav"));
+            if (batchSources.length !== 2) {
+                independentEditor.importAudio([url("Queued source.wav"), url("Following source.wav")]);
+                stage = 99;
+                return;
+            }
+            startBatch();
+            return;
+        case 99:
+            if (independentEditor.busy || shell.assets.length < 14) return;
+            batchSources = shell.assets.filter(asset => asset.path.endsWith("/Queued source.wav")
+                || asset.path.endsWith("/Following source.wav"));
+            require(batchSources.length === 2, "could not admit the two synthetic sources");
+            startBatch();
+            return;
+        case 100:
+            if (phase === "delivery-batch-cancel" && !facts.cancel && batchExporter.running
+                    && batchExporter.completedCount === 1 && batchExporter.currentName.includes("Queued source")) {
+                const start = Date.now();
+                batchExporter.cancel();
+                facts.cancel = {requestMs: Date.now() - start, waitingForAcknowledgement: batchExporter.running};
+            }
+            if (batchExporter.running) return;
+            facts.batch = {completed: batchExporter.completedCount, failed: batchExporter.failedCount,
+                recoverable: batchExporter.recoverable, result: batchExporter.hasResult,
+                error: batchExporter.errorText};
+            finish();
+            return;
+        case 101:
+            singleEditor.adjustment.setGain(-1500);
+            require(singleEditor.dirty, "the independent source edit did not reach the waveform editor");
+            singleEditor.save();
+            require(!singleEditor.dirty && singleEditor.adjustment.gainCentibels === -1500,
+                "the independent source edit could not be saved before retrying");
+            facts.editedSourceBeforeRetry = true;
+            batchExporter.resume();
+            require(batchExporter.running, "could not resume the original batch snapshot");
+            stage = 100;
+            return;
+        }
+    }
+
+    function startBatch() {
+        const first = phase === "delivery-batch-cancel" ? "Queued source" : "Following source";
+        batchSources = batchSources.slice().sort((a, b) => Number(a.path.includes(first)) - Number(b.path.includes(first)));
+        batchExporter.exportOptions = {format: "wav_pcm24", sampleRate: 48000, channels: 2};
+        batchExporter.start(batchSources, url("batch"), "wav_pcm24");
+        require(batchExporter.running, batchExporter.errorText || "the batch did not start");
+        stage = 100;
+    }
+    function requestDeliveryCancel() {
+        const control = findItem(assembly, "cancelAssemblyDelivery") || findItem(assembly, "assemblyPreviewButton");
+        require(control?.enabled, "the export has no active cancel control");
+        const started = Date.now();
+        control.clicked();
+        facts.cancel = {requestMs: Date.now() - started, waitingForAcknowledgement: soundAssemblyController.running};
+    }
+
+    Connections {
+        target: soundAssemblyController
+        function onProgressChanged() {
+            const threshold = smoke.phase.endsWith("late") ? 1 : 0.25;
+            if (smoke.cancelValidation && smoke.stage === 111 && !smoke.facts.cancel
+                    && soundAssemblyController.running && soundAssemblyController.progress >= threshold) {
+                try { smoke.requestDeliveryCancel(); }
+                catch (error) { smoke.reportJson = JSON.stringify({ok: false, stage: smoke.stage, error: String(error), facts: smoke.facts}); }
+            }
+        }
+    }
+
+    function exportCancellationStep() {
+        const render = soundAssemblyController;
+        switch (stage) {
+        case 0:
+            if (!shell.ready || independentEditor.busy) return;
+            require(assembly.totalClipCount() === 344 && assembly.durationMillis === 2700000,
+                "the delivery cancellation requires the long synthetic interview");
+            assembly.seekTo(interviewRange.start);
+            assembly.preview();
+            stage = 110;
+            return;
+        case 110: {
+            if (render.errorText) throw new Error(render.errorText);
+            if (!player.playing || render.running) return;
+            player.armAuditionContinuityCheck();
+            samplePosition = player.position;
+            require(assembly.exportMix(interviewRange), "could not open the Wave export dialog");
+            const dialog = assembly.deliveryDialog;
+            dialog.applyPreset("package");
+            dialog.destination = url("delivery");
+            facts.revision = dialog.revision.revisionId;
+            require(dialog.requestExport() && render.running && player.playing, "export stopped the active device");
+            const before = assembly.tracks[0].gainCentibels;
+            assembly.setTrackValue(0, "gainCentibels", before - 250);
+            require(assembly.tracks[0].gainCentibels === before && shell.processing,
+                "an in-flight timeline delivery did not guard its project operations");
+            facts.projectOperationsGuarded = true;
+            stage = 111;
+            return;
+        }
+        case 111:
+            if (!facts.cancel && render.running && phase.endsWith("mid") && render.progress >= 0.25)
+                requestDeliveryCancel();
+            if (render.running) return;
+            require(!render.errorText, render.errorText);
+            facts.published = render.hasResult;
+            facts.output = render.outputPath;
+            if (phase.endsWith("mid") && render.exportCancelled) {
+                require(facts.cancel && !facts.published && assembly.exportMix(interviewRange), "could not retry the cancelled delivery");
+                const dialog = assembly.deliveryDialog;
+                dialog.applyPreset("package");
+                dialog.destination = url("retry");
+                require(dialog.revision.revisionId === facts.revision && dialog.requestExport() && render.running,
+                    "retry did not start from the original assembly revision");
+                stage = 112;
+                return;
+            }
+            facts.playback = player.finishAuditionContinuityCheck();
+            require(player.playing && player.position >= samplePosition && facts.playback.missing_frames === 0,
+                "background export or cancellation interrupted playback");
+            finish();
+            return;
+        case 112:
+            if (render.running) return;
+            require(render.hasResult, render.errorText || "retry could not publish the complete delivery");
+            facts.retryOutput = render.outputPath;
+            facts.playback = player.finishAuditionContinuityCheck();
+            require(player.playing && player.position >= samplePosition && facts.playback.missing_frames === 0,
+                "cancelling and retrying the background export interrupted playback");
+            finish();
+            return;
+        }
+    }
+    function singleDeliveryStep() {
+        const profile = {format: "wav_pcm24", sampleRate: 48000, channels: 2};
+        const source = shell.assets.findIndex(asset => asset.path.endsWith("/Queued source.wav"));
+        switch (stage) {
+        case 0:
+            if (!shell.ready || independentEditor.busy) return;
+            require(source < 0, "single-file test expects a fresh synthetic copy");
+            independentEditor.importAudio([url("Queued source.wav")]);
+            stage = 120;
+            return;
+        case 120:
+            if (independentEditor.busy || source < 0) return;
+            shell.chooseSource(source);
+            stage = 121;
+            return;
+        case 121:
+            require(shell.exportAudio(), "the native single-file export dialog did not open");
+            singleEditor.exportDialog.debugExport(url("Single.wav"), profile);
+            require(renderExporter.running, renderExporter.errorText || "single-file render did not start");
+            stage = 122;
+            return;
+        case 122:
+            if (renderExporter.running) return;
+            facts.single = {result: renderExporter.hasResult, path: renderExporter.outputPath, error: renderExporter.errorText};
+            singleEditor.exportDialog.debugExport(url("Single retry.wav"), profile);
+            require(renderExporter.running, renderExporter.errorText || "single-file retry did not start");
+            stage = 123;
+            return;
+        case 123:
+            if (renderExporter.running) return;
+            require(renderExporter.hasResult, renderExporter.errorText);
+            facts.retried = renderExporter.outputPath;
+            finish();
+            return;
+        }
+    }
     function step() {
+        if (batchValidation) { batchStep(); return; }
+        if (cancelValidation) { exportCancellationStep(); return; }
+        if (singleValidation) { singleDeliveryStep(); return; }
         const exporter = soundAssemblyController;
         switch (stage) {
         case 0:

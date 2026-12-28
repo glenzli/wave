@@ -108,6 +108,29 @@ fn publication_round_trips_and_rejects_stale_adjustment() {
         .with_transaction(|transaction| record_render_export(transaction, &evidence))
         .expect_err("stale revision is rejected");
     assert_eq!(error.kind, CatalogErrorKind::Constraint);
+
+    let mut queued = evidence.clone();
+    queued.output_path = PathBuf::from("/exports/queued-before-edit.wav");
+    let publication = catalog
+        .with_transaction(|transaction| record_queued_render_export(transaction, &queued))
+        .expect("a publication may finish from its original queued adjustment");
+    assert_eq!(
+        publication.evidence.adjustment_revision_id,
+        revision.revision_id
+    );
+
+    queued.output_path = PathBuf::from("/exports/queued-original.wav");
+    queued.adjustment_revision_id = 0;
+    catalog
+        .with_transaction(|transaction| record_queued_render_export(transaction, &queued))
+        .expect("an Original may have been queued before the first adjustment");
+
+    queued.adjustment_revision_id = i64::MAX;
+    assert!(
+        catalog
+            .with_transaction(|transaction| record_queued_render_export(transaction, &queued))
+            .is_err()
+    );
     let _ = std::fs::remove_dir_all(root);
 }
 

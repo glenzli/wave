@@ -10495,6 +10495,10 @@ Role: %6</source>
             <source>The project mix could not be prepared for audition.</source>
             <translation>无法准备工程混音试听。</translation>
         </message>
+        <message>
+            <source>The review could not be saved for later.</source>
+            <translation>未能保留审阅。</translation>
+        </message>
     </context>
     <context>
         <name>WaveAudioEditDialog</name>
@@ -10738,6 +10742,10 @@ Role: %6</source>
         <message>
             <source>Dismiss proposal</source>
             <translation>舍弃提案</translation>
+        </message>
+        <message>
+            <source>Keep review for later</source>
+            <translation>保留审阅</translation>
         </message>
         <message>
             <source>Original selection</source>

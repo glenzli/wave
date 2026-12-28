@@ -51,14 +51,19 @@ class WaveAudioEditController final : public QObject {
     Q_INVOKABLE bool requestDialogue(
         const QVariantList& jobs,
         const QVariantMap& savedAssembly,
-        const QString& endpoint
+        const QString& endpoint,
+        const QString& reviewId = {}
     );
+    Q_INVOKABLE QString savedDialogueReview(const QString& reviewId) const;
+    Q_INVOKABLE bool keepDialogueReview(const QString& reviewId, const QVariantMap& state);
+    Q_INVOKABLE void forgetDialogueReview(const QString& reviewId) const;
     Q_INVOKABLE bool acceptDialogue(const QVariantList& indices);
     Q_INVOKABLE QVariantMap
     dialoguePreview(const QVariantList& indices, const QVariantMap& savedAssembly) const;
   signals:
     void stateChanged();
     void accepted(const QVariantMap& result);
+    void dialogueReviewKept();
 
   private:
     void startRequest(
@@ -80,5 +85,5 @@ class WaveAudioEditController final : public QObject {
     std::shared_ptr<Candidate> candidate_;
     std::shared_ptr<std::atomic_bool> dialogue_stop_;
     QFutureWatcher<Result> watcher_;
-    bool running_ = false, accepting_ = false, stopping_ = false;
+    bool running_ = false, accepting_ = false, stopping_ = false, keeping_ = false;
 };

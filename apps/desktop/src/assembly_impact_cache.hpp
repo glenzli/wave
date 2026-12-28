@@ -4,6 +4,7 @@
 #include <QList>
 #include <QMap>
 #include <QVariant>
+#include <functional>
 #include <optional>
 
 // Completed full-mix measurements owned by one open review. No audio is retained.
@@ -20,6 +21,22 @@ class AssemblyImpactCache {
         const QVariantMap& candidate,
         const QVariantList& editedRanges,
         qint64 auditionEndMillis
+    );
+    // The project working copy and the prepared take get new paths on reopen.
+    // Off the UI thread, identify them by their bytes before trusting a saved result.
+    static QString portableFingerprint(
+        QVariantMap original,
+        QVariantMap candidate,
+        const QVariantList& editedRanges,
+        qint64 auditionEndFrame,
+        const QByteArray& renderer,
+        const std::function<QByteArray(const QString&)>& digest
+    );
+    static QVariantMap restorePortable(
+        const QVariantMap& saved,
+        const QString& fingerprint,
+        quint64 auditionEndFrame,
+        quint64 maximumEndFrame
     );
     [[nodiscard]] QVariantMap find(const Input& input);
     [[nodiscard]] bool remember(Input input, QVariantMap& impact);

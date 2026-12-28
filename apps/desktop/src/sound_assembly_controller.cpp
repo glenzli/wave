@@ -10,6 +10,7 @@
 #include "prepared_assembly_source_cache.hpp"
 #include "qt_render_byte_sink.hpp"
 
+#include <QCoreApplication>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -17,6 +18,7 @@
 #include <QJsonDocument>
 #include <QMetaObject>
 #include <QSaveFile>
+#include <QSysInfo>
 
 #include <algorithm>
 #include <array>
@@ -576,6 +578,19 @@ QVariantMap measure_preview_impact(
     return result;
 }
 
+QByteArray impact_renderer_identity(const echo::audio::OfflineRenderCallbacks& callbacks) {
+    // A cached result belongs to this implementation of the export and the
+    // platform on which it ran. Never reuse it after replacing the executable.
+    static const auto renderer = PreparedAssemblySourceCache::sourceDigest(
+                                     QCoreApplication::applicationFilePath(),
+                                     callbacks
+                                 )
+                                     .toHex()
+                                 + '|' + QSysInfo::currentCpuArchitecture().toUtf8() + '|'
+                                 + QSysInfo::kernelVersion().toUtf8() + '|' + qVersion();
+    return renderer;
+}
+
 } // namespace
 
 SoundAssemblyController::SoundAssemblyController(
@@ -674,7 +689,9 @@ void SoundAssemblyController::measureHandoffImpact(
     const QVariantMap& revision,
     const QVariantMap& alternate,
     const QVariantList& editedRanges,
-    qint64 auditionEndMillis
+    qint64 auditionEndMillis,
+    bool portable,
+    const QVariantMap& saved
 ) {
     if (alternate.isEmpty() || editedRanges.isEmpty() || auditionEndMillis <= 0
         || static_cast<std::uint64_t>(auditionEndMillis)
@@ -718,7 +735,8 @@ void SoundAssemblyController::measureHandoffImpact(
             editedRanges,
             false,
             static_cast<std::uint64_t>(auditionEndMillis) * 48,
-            std::move(input)
+            std::move(input),
+            portable ? std::optional(PortableImpact{alternate, saved}) : std::nullopt
         }
     );
 }
@@ -985,6 +1003,7 @@ void SoundAssemblyController::start(
             for (const auto& clip : track.clips)
                 pinned_sources.insert(QString::fromStdString(clip.path));
     auto impact_input = alternate ? std::move(alternate->impact_input) : std::nullopt;
+    auto portable_impact = alternate ? std::move(alternate->portable_impact) : std::nullopt;
     worker_ = std::jthread([this,
                             revision,
                             generation,
@@ -1001,6 +1020,7 @@ void SoundAssemblyController::start(
                             audition_end_frame =
                                 alternate ? alternate->audition_end_frame : std::nullopt,
                             impact_input = std::move(impact_input),
+                            portable_impact = std::move(portable_impact),
                             pinned_sources,
                             job = std::move(*projected)](std::stop_token stop_token) mutable {
         [[maybe_unused]] const AssemblyImpactActivity activity(audition_end_frame.has_value());
@@ -1030,6 +1050,75 @@ void SoundAssemblyController::start(
                     Qt::QueuedConnection
                 );
             };
+            const auto finish_preview = [&](QVariantMap mix_impact, int reused_sources) {
+                if (!preparing_playback)
+                    QDir(preparation_root).removeRecursively();
+                QMetaObject::invokeMethod(
+                    this,
+                    [this,
+                     generation,
+                     revision,
+                     plan = std::move(job.plan),
+                     alternate_plan = std::move(job.alternate),
+                     mix_impact = std::move(mix_impact),
+                     impact_input = std::move(impact_input),
+                     analysis_only = audition_end_frame.has_value(),
+                     reused_sources]() mutable {
+                        if (generation_.load() != generation)
+                            return;
+                        if (!analysis_only) {
+                            preview_plan_ = std::move(plan);
+                            alternate_preview_plan_ = std::move(alternate_plan);
+                            preview_revision_ = revision;
+                        }
+                        if (impact_input
+                            && !impact_cache_.remember(std::move(*impact_input), mix_impact))
+                            mix_impact = {{QStringLiteral("unavailable"), true}};
+                        preparing_playback_ = false;
+                        running_ = false;
+                        reused_source_count_ = reused_sources;
+                        progress_ = 1.0;
+                        // The UI owns admission to playback and its initial seek.
+                        emit progressChanged();
+                        emit stateChanged();
+                        if (!mix_impact.isEmpty() && generation_.load() == generation)
+                            emit previewImpactMeasured(mix_impact);
+                    },
+                    Qt::QueuedConnection
+                );
+            };
+            QString portable_key;
+            if (portable_impact && impact_input && audition_end_frame) {
+                try {
+                    const echo::audio::OfflineRenderCallbacks hashing{.cancelled = [&] {
+                        return stop_token.stop_requested();
+                    }};
+                    portable_key = AssemblyImpactCache::portableFingerprint(
+                        revision,
+                        std::move(portable_impact->candidate),
+                        edited_ranges,
+                        static_cast<qint64>(*audition_end_frame),
+                        impact_renderer_identity(hashing),
+                        [&](const QString& path) {
+                            return PreparedAssemblySourceCache::sourceDigest(path, hashing);
+                        }
+                    );
+                    auto restored = AssemblyImpactCache::restorePortable(
+                        portable_impact->saved,
+                        portable_key,
+                        *audition_end_frame,
+                        echo::audio::kMaximumAssemblyDurationMillis * 48
+                    );
+                    if (!restored.isEmpty()) {
+                        finish_preview(std::move(restored), 0);
+                        return;
+                    }
+                } catch (const echo::audio::OfflineRenderCancelled&) {
+                    throw;
+                } catch (const std::runtime_error& error) {
+                    qWarning("cannot verify saved mix impact: %s", error.what());
+                }
+            }
             const double preparation_share = audition_end_frame ? 0.30
                                              : preview          ? 1.0
                                              : stems            ? 0.25
@@ -1101,6 +1190,8 @@ void SoundAssemblyController::start(
                                                            .count())
                             );
                             mix_impact.insert(QStringLiteral("reused_sources"), reused_sources);
+                            if (!portable_key.isEmpty())
+                                mix_impact.insert(QStringLiteral("portable_key"), portable_key);
                         }
                     } catch (const echo::audio::OfflineRenderCancelled&) {
                         throw;
@@ -1109,41 +1200,7 @@ void SoundAssemblyController::start(
                         mix_impact.insert(QStringLiteral("unavailable"), true);
                     }
                 }
-                if (!preparing_playback)
-                    QDir(preparation_root).removeRecursively();
-                QMetaObject::invokeMethod(
-                    this,
-                    [this,
-                     generation,
-                     revision,
-                     plan = std::move(job.plan),
-                     alternate_plan = std::move(job.alternate),
-                     mix_impact = std::move(mix_impact),
-                     impact_input = std::move(impact_input),
-                     analysis_only = audition_end_frame.has_value(),
-                     reused_sources]() mutable {
-                        if (generation_.load() != generation)
-                            return;
-                        if (!analysis_only) {
-                            preview_plan_ = std::move(plan);
-                            alternate_preview_plan_ = std::move(alternate_plan);
-                            preview_revision_ = revision;
-                        }
-                        if (impact_input
-                            && !impact_cache_.remember(std::move(*impact_input), mix_impact))
-                            mix_impact = {{QStringLiteral("unavailable"), true}};
-                        preparing_playback_ = false;
-                        running_ = false;
-                        reused_source_count_ = reused_sources;
-                        progress_ = 1.0;
-                        // The UI owns admission to playback and its initial seek.
-                        emit progressChanged();
-                        emit stateChanged();
-                        if (!mix_impact.isEmpty() && generation_.load() == generation)
-                            emit previewImpactMeasured(mix_impact);
-                    },
-                    Qt::QueuedConnection
-                );
+                finish_preview(std::move(mix_impact), reused_sources);
                 return;
             }
 

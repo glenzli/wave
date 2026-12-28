@@ -37,7 +37,12 @@ class PublishingPcmSink final : public echo::audio::RenderByteSink {
     echo::audio::PreparedPcmSource& source_;
 };
 
-QByteArray sourceDigest(const QString& path, const echo::audio::OfflineRenderCallbacks& callbacks) {
+} // namespace
+
+QByteArray PreparedAssemblySourceCache::sourceDigest(
+    const QString& path,
+    const echo::audio::OfflineRenderCallbacks& callbacks
+) {
     QFile input(path);
     if (!input.open(QIODevice::ReadOnly))
         throw std::runtime_error(input.errorString().toStdString());
@@ -69,7 +74,6 @@ QByteArray sourceDigest(const QString& path, const echo::audio::OfflineRenderCal
     return hash.result();
 #endif
 }
-} // namespace
 
 PreparedAssemblySourceCache::PreparedAssemblySourceCache(QString root, QString peerRoot) :
     root_(std::move(root)), peer_root_(std::move(peerRoot)) {}

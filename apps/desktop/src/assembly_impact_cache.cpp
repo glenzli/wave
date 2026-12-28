@@ -133,6 +133,110 @@ std::optional<AssemblyImpactCache::Input> AssemblyImpactCache::capture(
     return input;
 }
 
+QString AssemblyImpactCache::portableFingerprint(
+    QVariantMap original,
+    QVariantMap candidate,
+    const QVariantList& editedRanges,
+    qint64 auditionEndFrame,
+    const QByteArray& renderer,
+    const std::function<QByteArray(const QString&)>& digest
+) {
+    if (renderer.isEmpty())
+        return {};
+    QHash<QString, QString> content;
+    for (auto* mix : {&original, &candidate}) {
+        auto sources = mix->value(QStringLiteral("clipSources")).toList();
+        for (auto& item : sources) {
+            auto source = item.toMap();
+            for (const auto& field :
+                 {QStringLiteral("path"), QStringLiteral("impulseResponsePreparedPath")}) {
+                const auto path = source.value(field).toString();
+                if (path.isEmpty())
+                    continue;
+                auto found = content.constFind(path);
+                if (found == content.cend()) {
+                    const auto hash = digest(path);
+                    if (hash.isEmpty())
+                        return {};
+                    found = content.insert(path, QString::fromLatin1(hash.toHex()));
+                }
+                source.insert(field, *found);
+            }
+            item = std::move(source);
+        }
+        mix->insert(QStringLiteral("clipSources"), std::move(sources));
+    }
+    auto normalized = candidate_identity(std::move(candidate));
+    if (!normalized || content.isEmpty())
+        return {};
+    const auto bytes = QJsonDocument::fromVariant(
+                           QVariantList{
+                               QStringLiteral("wave-full-mix-impact-v1"),
+                               QString::fromLatin1(renderer.toHex()),
+                               std::move(original),
+                               std::move(*normalized),
+                               editedRanges,
+                               auditionEndFrame
+                           }
+    )
+                           .toJson(QJsonDocument::Compact);
+    return QString::fromLatin1(QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex());
+}
+
+QVariantMap AssemblyImpactCache::restorePortable(
+    const QVariantMap& saved,
+    const QString& fingerprint,
+    quint64 auditionEndFrame,
+    quint64 maximumEndFrame
+) {
+    if (fingerprint.isEmpty() || saved.value(QStringLiteral("portable_key")) != fingerprint
+        || !saved.value(QStringLiteral("project_wide")).toBool()
+        || saved.value(QStringLiteral("unavailable")).toBool())
+        return {};
+    bool valid_start, valid_end, valid_count;
+    const auto start = saved.value(QStringLiteral("window_start_frame")).toULongLong(&valid_start);
+    const auto end = saved.value(QStringLiteral("window_end_frame")).toULongLong(&valid_end);
+    const auto count = saved.value(QStringLiteral("outside_frames")).toULongLong(&valid_count);
+    const auto spans = saved.value(QStringLiteral("outside"));
+    if (!valid_start || !valid_end || !valid_count || start != 0 || end == 0
+        || end > maximumEndFrame || count > end || spans.typeId() != QMetaType::QVariantList)
+        return {};
+
+    quint64 previous = 0, changed = 0;
+    std::optional<std::pair<quint64, quint64>> first_tail;
+    for (const auto& item : spans.toList()) {
+        const auto span = item.toMap();
+        bool valid_first, valid_last;
+        const auto first = span.value(QStringLiteral("start_frame")).toULongLong(&valid_first);
+        const auto last = span.value(QStringLiteral("end_frame")).toULongLong(&valid_last);
+        if (!valid_first || !valid_last || first < previous || first >= last || last > end)
+            return {};
+        previous = last;
+        changed += last - first;
+        if (!first_tail && last > auditionEndFrame)
+            first_tail = {std::max(first, auditionEndFrame), last};
+    }
+    const auto cue = saved.value(QStringLiteral("tail_cue_frame"));
+    bool valid_cue;
+    const auto cue_frame = cue.toULongLong(&valid_cue);
+    if (changed > count || valid_cue != first_tail.has_value()
+        || (first_tail && (cue_frame < first_tail->first || cue_frame >= first_tail->second)))
+        return {};
+
+    QVariantMap result{
+        {QStringLiteral("portable_key"), fingerprint},
+        {QStringLiteral("project_wide"), true},
+        {QStringLiteral("restored"), true},
+        {QStringLiteral("window_start_frame"), start},
+        {QStringLiteral("window_end_frame"), end},
+        {QStringLiteral("outside_frames"), count},
+        {QStringLiteral("outside"), spans}
+    };
+    if (first_tail)
+        result.insert(QStringLiteral("tail_cue_frame"), cue_frame);
+    return result;
+}
+
 QVariantMap AssemblyImpactCache::find(const Input& input) {
     const auto entry =
         std::ranges::find_if(entries_, [&](const auto& item) { return item.input == input; });

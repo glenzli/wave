@@ -68,7 +68,9 @@ class SoundAssemblyController : public QObject {
         const QVariantMap& revision,
         const QVariantMap& alternate,
         const QVariantList& editedRanges,
-        qint64 auditionEndMillis
+        qint64 auditionEndMillis,
+        bool portable = false,
+        const QVariantMap& saved = {}
     );
     Q_INVOKABLE QVariantMap cachedHandoffImpact(
         const QVariantMap& revision,
@@ -153,6 +155,10 @@ class SoundAssemblyController : public QObject {
     void memorySaved(const QString& assemblyId);
 
   private:
+    struct PortableImpact {
+        QVariantMap candidate;
+        QVariantMap saved;
+    };
     struct AlternatePreview {
         QVariantMap revision;
         qint64 end_millis;
@@ -160,6 +166,7 @@ class SoundAssemblyController : public QObject {
         bool keep_window_history = false;
         std::optional<std::uint64_t> audition_end_frame;
         std::optional<AssemblyImpactCache::Input> impact_input = std::nullopt;
+        std::optional<PortableImpact> portable_impact = std::nullopt;
     };
     QVariantMap export_options_;
     void exportFolder(

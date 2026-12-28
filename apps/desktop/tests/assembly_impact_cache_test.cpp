@@ -1,5 +1,7 @@
 #include "assembly_impact_cache.hpp"
 
+#include <QCryptographicHash>
+#include <QFile>
 #include <QSaveFile>
 #include <QTemporaryDir>
 #include <cassert>
@@ -60,6 +62,78 @@ int main() {
     const QVariantList another_range{QVariantMap{{"start_ms", 100}, {"end_ms", 201}}};
     const auto input = AssemblyImpactCache::capture(original, candidate, edits, 700);
     assert(input);
+
+    const auto portable = [&](const QVariantMap& base,
+                              const QVariantMap& take,
+                              const QVariantList& ranges,
+                              qint64 end = 700,
+                              const QByteArray& renderer = "renderer") {
+        return AssemblyImpactCache::portableFingerprint(
+            base,
+            take,
+            ranges,
+            end * 48,
+            renderer,
+            [](const QString& source) {
+                QFile file(source);
+                assert(file.open(QIODevice::ReadOnly));
+                return QCryptographicHash::hash(file.readAll(), QCryptographicHash::Sha256);
+            }
+        );
+    };
+    const auto fingerprint = portable(original, candidate, edits);
+    assert(!fingerprint.isEmpty());
+    const auto reopened_original = directory.filePath("reopened-original");
+    const auto reopened_candidate = directory.filePath("reopened-candidate");
+    const auto reopened_impulse = directory.filePath("reopened-response");
+    write_source(reopened_original, "ABCD");
+    write_source(reopened_candidate, "EFGH");
+    write_source(reopened_impulse, "IJKL");
+    const auto reopened = mix("clip", "asset", reopened_original, reopened_impulse);
+    const auto rebuilt = mix("split", "unadmitted", reopened_candidate, reopened_impulse);
+    assert(portable(reopened, rebuilt, edits) == fingerprint);
+    assert(portable(reopened, rebuilt, another_range) != fingerprint);
+    assert(portable(reopened, rebuilt, edits, 701) != fingerprint);
+    assert(portable(reopened, rebuilt, edits, 700, "another-renderer") != fingerprint);
+    assert(
+        portable(mix("clip", "asset", reopened_original, reopened_impulse, 6), rebuilt, edits)
+        != fingerprint
+    );
+    assert(
+        portable(mix("clip", "asset", reopened_original, reopened_impulse, 5, -1), rebuilt, edits)
+        != fingerprint
+    );
+    assert(
+        portable(mix("clip", "asset", reopened_original, reopened_impulse, 5, 0, 3), rebuilt, edits)
+        != fingerprint
+    );
+    write_source(reopened_candidate, "MNOP");
+    assert(portable(reopened, rebuilt, edits) != fingerprint);
+    write_source(reopened_candidate, "EFGH");
+    write_source(reopened_original, "ABCE");
+    assert(portable(reopened, rebuilt, edits) != fingerprint);
+    write_source(reopened_original, "ABCD");
+    write_source(reopened_impulse, "IJKM");
+    assert(portable(reopened, rebuilt, edits) != fingerprint);
+
+    QVariantMap saved{
+        {"portable_key", fingerprint},
+        {"project_wide", true},
+        {"window_start_frame", 0},
+        {"window_end_frame", 48000},
+        {"outside_frames", 43200},
+        {"outside", QVariantList{QVariantMap{{"start_frame", 32000}, {"end_frame", 37000}}}},
+        {"tail_cue_frame", 33700},
+        {"measurement_id", "previous-process"}
+    };
+    const auto restored = AssemblyImpactCache::restorePortable(saved, fingerprint, 33600, 48000);
+    assert(restored.value("restored").toBool());
+    assert(restored.value("tail_cue_frame").toULongLong() == 33700);
+    assert(!restored.contains("measurement_id"));
+    assert(AssemblyImpactCache::restorePortable(saved, "different", 33600, 48000).isEmpty());
+    assert(AssemblyImpactCache::restorePortable(saved, fingerprint, 33600, 47999).isEmpty());
+    saved.insert("tail_cue_frame", 37000);
+    assert(AssemblyImpactCache::restorePortable(saved, fingerprint, 33600, 48000).isEmpty());
 
     AssemblyImpactCache cache;
     assert(cache.find(*input).isEmpty());

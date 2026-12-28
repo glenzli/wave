@@ -9,6 +9,9 @@ mod wave_external_mcp;
 use wave_external_mcp::{WaveExternalMcp, wave_external_mcp_start};
 mod assistant;
 mod audio_edit;
+use audio_edit::timeline::pending_review::{
+    audio_edit_dialogue_forget, audio_edit_dialogue_review_state,
+};
 use audio_edit::timeline::{
     WaveDialogueCandidates, WaveTimelineEditCandidate, audio_edit_dialogue_accept,
     audio_edit_dialogue_preview, audio_edit_timeline_accept, audio_edit_timeline_preflight,
@@ -614,6 +617,14 @@ mod ffi {
             index: u32,
             clip_id: &str,
         ) -> Result<SoundAssemblyClipSourceWire>;
+        fn wave_dialogue_keep(
+            self: &WaveDialogueCandidates,
+            catalog_path: &str,
+            id: &str,
+            state: &str,
+        ) -> Result<()>;
+        fn audio_edit_dialogue_review_state(catalog_path: &str, id: &str) -> Result<String>;
+        fn audio_edit_dialogue_forget(catalog_path: &str, id: &str) -> Result<()>;
         fn audio_edit_dialogue_accept(
             catalog_path: &str,
             candidates: &WaveDialogueCandidates,
@@ -635,6 +646,7 @@ mod ffi {
             endpoint: &str,
             job_id: &str,
             dialogue: bool,
+            review_id: &str,
         ) -> Result<Box<WaveTimelineEditCandidate>>;
         fn wave_timeline_edit_details(self: &WaveTimelineEditCandidate) -> Result<String>;
         fn wave_timeline_edit_mix_source(

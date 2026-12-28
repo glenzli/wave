@@ -12,7 +12,8 @@ Item {
     readonly property bool continuous: !!fixture && fixture.length > 0 && fixture[0].duration === 480000
     readonly property string tailEffect: fixture && fixture.length ? fixture[0].tail_effect || "" : ""
     readonly property bool impactReuse: !!(tailEffect && fixture[0].impact_reuse)
-    readonly property int expectedAdoptions: tailEffect ? 1 : 3
+    readonly property string savedReviewMode: fixture && fixture.length ? fixture[0].saved_review_mode || "" : ""
+    readonly property int expectedAdoptions: tailEffect ? fixture[0].expected_adoptions || 1 : 3
     property int stage: 0
     property string reportJson: ""
     property var facts: ({})
@@ -253,6 +254,15 @@ Item {
                 return;
             }
             findDialogue();
+            if (savedReviewMode === "resume" && phase === "dialogue-resume-review") {
+                before = assembly.copyAssembly(assembly.document);
+                shell.assistantVisible = true;
+                const entry = waveAssistant.exchanges.find(e => e.id === fixture[0].kept_entry);
+                require(entry && !entry.resolution && !shell.assistantProposalIsCurrent(entry.id, entry.proposal),
+                    "the save did not reopen an unresolved proposal with a different default timeline selection");
+                prepareReview(entry);
+                return;
+            }
             assembly.clearTimeSelection();
             assembly.selectedClipIds = Array.from(new Set(targets.map(test => test.id)));
             assembly.selectedClipId = targets[0].id;
@@ -364,13 +374,29 @@ Item {
             break;
         }
         case 7:
-            if (review.running)
+            if (review.running || (savedReviewMode === "resume" && review.measuringFullImpact))
                 return;
             facts.preparationMillis = Date.now() - preparationStarted;
             facts.candidateErrors = review.clipRows.filter(row => row.error).map(row => ({start_ms: row.start, error: row.error}));
             facts.candidatePreparation = review.clipRows.map(row => ({start_ms: row.start, millis: row.preview.preparation_ms}));
             require(review.ready && review.listeningToMix && review.clipRows.length === facts.proposed
                 && review.clipRows.every(row => !row.error), review.notice || "some repair candidates could not be prepared: " + review.status);
+            if (savedReviewMode === "resume") {
+                const checked = review.includedClips.map(row => row.start);
+                require(review.batchAudition && JSON.stringify(checked) === JSON.stringify(fixture[0].kept_checks),
+                    "the checked batch did not restore");
+                require(shell.assistantProposalIsCurrent(facts.entry.id, facts.entry.proposal),
+                    "the saved chat action lost the original selection binding");
+                require(review.mixImpact && review.mixImpact.restored && waveProposalImpact.startedHandoffImpactScans() === 0,
+                    "the saved full mix impact could not be reused without scanning");
+                facts.reopenedImpact = {elapsed_ms: Date.now() - preparationStarted, scans: 0,
+                    finished_wall_ms: Date.now(), checked: checked, impact: readMixImpact(review.mixImpactEdits, true),
+                    restoredDenoise: review.clipRows.filter(row => row.preview.restored_denoise).map(row => row.start)};
+                require(facts.reopenedImpact.restoredDenoise.length === 2,
+                    "saved denoise audition bytes had to be regenerated");
+                require(review.focusClip(0), "could not reopen the first per-repair audition");
+                repairCheckboxIndex = review.clipRows.length;
+            }
             review.adopt();
             require(review.visible && assembly.undoStack.length === undoCount,
                 "an unheard batch could be applied");
@@ -392,9 +418,12 @@ Item {
             require(!review.notice && !materialPlayer.errorText, review.notice || materialPlayer.errorText);
             if (!review.heardEdit || review.preparingMix || !review.mixImpact)
                 return;
+            if (review.mixImpact.project_wide)
+                require(savedReviewMode === "resume" && review.mixImpact.measurement_id === facts.reopenedImpact.impact.measurement_id,
+                    "the individual audition restored another repair's full mix impact");
             rowContinuity.push({start_ms: review.clipRows[auditionIndex].start,
                 switch_ms: materialPlayer.firstDeviceReadWallMillis() - switchRequested,
-                mixImpact: readMixImpact(review.mixImpactEdits)});
+                mixImpact: readMixImpact(review.mixImpactEdits, review.mixImpact.project_wide)});
             compareTo("original");
             clickReview("auditionPlan-edit");
             require(materialPlayer.active, "rapid cancellation stopped the device stream");
@@ -453,6 +482,23 @@ Item {
             probes = selectedProbes(facts.acceptedPlans);
             clickReview("auditionSelectedDialogue");
             require(review.batchAudition, review.notice || "the checked subset could not be auditioned together");
+            if (savedReviewMode === "resume") {
+                facts.originalListeningEndMillis = review.mixEndMillis;
+                facts.fullMixImpact = readMixImpact(facts.acceptedPlans.map(edit => edit.plan), true);
+                require(facts.fullMixImpact.measurement_id === facts.reopenedImpact.impact.measurement_id,
+                    "per-repair audition displaced the restored batch result");
+                if (fixture[0].remeasure_after_reopen) {
+                    const other = review.clipRows.findIndex(row => !row.included);
+                    require(other >= 0 && review.focusClip(other) && !review.mixImpact,
+                        "a changed repair selection retained the reopened result");
+                    review.measureFullImpact(facts.fullMixImpact);
+                    require(review.measuringFullImpact, "a changed selection did not start measuring");
+                    stage = 62;
+                } else {
+                    auditionMeasuredTail();
+                }
+                break;
+            }
             require(!review.mixImpact, "the batch retained the previous individual mix impact");
             batchIndex = 0;
             clickReview("auditionPlan-original");
@@ -615,12 +661,36 @@ Item {
             require(facts.fullMixImpact.tail_cue_frame >= facts.originalListeningEndMillis * 48
                 && facts.fullMixImpact.outside.some(span => span.end_frame > (facts.originalListeningEndMillis + 500) * 48),
                 "the full mix report did not extend beyond the original listening window");
-            if (impactReuse) {
+            if (savedReviewMode === "keep") {
+                facts.kept = {checked: review.includedClips.map(row => row.start), revision: assembly.document.revisionId};
+                clickReview("keepDialogueReview");
+                stage = 61;
+            } else if (impactReuse) {
                 reuseSmoke.begin();
                 stage = 60;
             } else {
                 auditionMeasuredTail();
             }
+            break;
+        case 61:
+            if (review.running)
+                return;
+            require(!review.visible && shell.projectDirty && assembly.undoStack.length === undoCount
+                && shell.assistantProposalIsCurrent(facts.entry.id, facts.entry.proposal),
+                review.notice || "keeping the review changed the arrangement or lost the chat proposal");
+            require(shell.saveProject(false), "could not save the still-unapplied review from the editor");
+            stage = 2;
+            break;
+        case 62:
+            if (review.measuringFullImpact)
+                return;
+            require(!review.notice && review.mixImpact && review.mixImpact.project_wide && !review.mixImpact.restored
+                && waveProposalImpact.startedHandoffImpactScans() === 1,
+                review.notice || "a changed selection did not complete a fresh scan");
+            facts.changedSelectionScans = 1;
+            require(review.previewIncludedDialogue() && review.mixImpact.measurement_id === facts.fullMixImpact.measurement_id,
+                "the changed selection displaced the restored batch result");
+            auditionMeasuredTail();
             break;
         case 60:
             if (!reuseSmoke.advance())

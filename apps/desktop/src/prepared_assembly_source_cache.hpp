@@ -14,6 +14,8 @@ class PreparedAssemblySourceCache {
         QString path;
         bool reused = false;
     };
+    static QByteArray
+    sourceDigest(const QString& path, const echo::audio::OfflineRenderCallbacks& callbacks);
     // Cache hits and committed entries are complete. An optional private source
     // lets a single preview read the same PCM while its writer is still active.
     Result prepare(

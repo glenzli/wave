@@ -29,6 +29,7 @@ Popup {
     property int tailEndMillis: 0
     property var clipRows: []
     property bool dialogueBatch: false
+    property var pendingDialogueState: null
     property bool batchAudition: false
     property real batchCueMillis: 0
     property int focusedClip: -1
@@ -167,7 +168,7 @@ Popup {
         return true;
     }
 
-    function presentDialogue(id: string, draft: var): bool {
+    function presentDialogue(id: string, draft: var, saved: var): bool {
         if (visible || !workspace.hasDocument)
             return false;
         const jobs = [];
@@ -179,13 +180,14 @@ Popup {
         }
         startMixReview(id, draft, qsTr("Dialogue repairs"));
         dialogueBatch = true;
-        if (!waveExternalAudioEdit.requestDialogue(jobs, savedMix, inferencePrefs.runtimeEndpoint)) {
+        if (!waveExternalAudioEdit.requestDialogue(jobs, savedMix, inferencePrefs.runtimeEndpoint, saved ? id : "")) {
             proposal = null;
             savedMix = null;
             status = "";
             dialogueBatch = false;
             return false;
         }
+        pendingDialogueState = saved;
         status = "running";
         open();
         return true;
@@ -323,12 +325,13 @@ Popup {
         mixAudition.seek(batchCueMillis);
     }
 
-    function measureFullImpact(): void {
+    function measureFullImpact(saved: var): void {
         if (!ready || !listeningToMix || measuringFullImpact || !mixImpactEdits.length)
             return;
         notice = "";
         measuringFullImpact = true;
-        waveProposalImpact.measureHandoffImpact(savedMix, details.proposed_mix, mixImpactEdits, mixEndMillis);
+        waveProposalImpact.measureHandoffImpact(savedMix, details.proposed_mix, mixImpactEdits,
+            mixEndMillis, dialogueBatch, saved || ({}));
     }
 
     function cancelFullImpact(): void {
@@ -415,6 +418,63 @@ Popup {
         const rows = clipRows.slice();
         rows[index] = Object.assign({}, rows[index], changes);
         clipRows = rows;
+    }
+
+    function dialogueRange(row: var): var {
+        return {clip_id: row.preview.clip_id, start_ms: row.start, end_ms: row.end};
+    }
+
+    function matchesDialogueRange(row: var, range: var): bool {
+        return !!range && row.preview.clip_id === range.clip_id
+            && row.start === range.start_ms && row.end === range.end_ms;
+    }
+
+    function restoreDialogueReview(previews: var): void {
+        const saved = pendingDialogueState;
+        pendingDialogueState = null;
+        clipRows = previews.map(item => {
+            const location = workspace.clipLocation(item.clip_id);
+            const track = workspace.tracks[location.trackIndex];
+            const row = {preview: item, title: track.name + " / " + workspace.sourceName(track.clips[location.clipIndex]),
+                start: item.start_ms, end: item.end_ms, error: item.error || "",
+                included: false, heardOriginal: false, heardEdit: false};
+            row.included = !row.error && (!saved || saved.checked.some(range => matchesDialogueRange(row, range)));
+            return row;
+        }).sort((a, b) => a.start - b.start);
+        const focus = saved ? clipRows.findIndex(row => !row.error && matchesDialogueRange(row, saved.focus)) : -1;
+        const first = focus >= 0 ? focus : clipRows.findIndex(row => !row.error);
+        status = "review_required";
+        if (first < 0 || !focusClip(first)) {
+            status = "failed";
+            return;
+        }
+        const batchRestored = saved && saved.batch && previewIncludedDialogue();
+        if (saved && saved.impact && includedClips.length === saved.checked.length
+            && (saved.batch ? batchRestored : focus >= 0))
+            measureFullImpact(saved.impact);
+    }
+
+    function keepDialogueReview(): void {
+        if (!dialogueBatch || !ready || !proposal || !shell.assistantProposalIsCurrent(proposal.assistant_id, proposal.draft))
+            return;
+        const impact = mixImpact && mixImpact.portable_key && fullImpactSourcesAreCurrent()
+            ? Object.assign({}, mixImpact) : null;
+        if (impact) {
+            delete impact.measurement_id;
+            delete impact.preparation_ms;
+            delete impact.scan_ms;
+            delete impact.reused_sources;
+            delete impact.restored;
+        }
+        cancelFullImpact();
+        stopAudition();
+        status = "keeping";
+        if (!waveExternalAudioEdit.keepDialogueReview(proposal.assistant_id, {
+            checked: includedClips.map(dialogueRange),
+            focus: focusedClip >= 0 ? dialogueRange(clipRows[focusedClip]) : null,
+            batch: batchAudition, selection: shell.assistantReviewSelection(), impact: impact
+        }))
+            status = "review_required";
     }
 
     function report(state: string, result: var): void {
@@ -504,9 +564,11 @@ Popup {
     }
 
     function dismiss(): void {
-        if (accepting)
+        if (accepting || status === "keeping")
             return;
         cancelFullImpact();
+        if (proposal && dialogueBatch)
+            waveExternalAudioEdit.forgetDialogueReview(proposal.assistant_id);
         if (proposal && (status !== "failed" || proposal.assistant_id))
             report("dismissed", ({}));
         proposal = null;
@@ -604,18 +666,7 @@ Popup {
                     const previews = waveExternalAudioEdit.details.dialogue_rows;
                     if (!previews || !previews.length)
                         return;
-                    review.clipRows = previews.map(item => {
-                        const location = workspace.clipLocation(item.clip_id);
-                        const track = workspace.tracks[location.trackIndex];
-                        return {preview: item, title: track.name + " / " + workspace.sourceName(track.clips[location.clipIndex]),
-                            start: item.start_ms, end: item.end_ms, error: item.error || "",
-                            included: !item.error, heardOriginal: false, heardEdit: false};
-                    }).sort((a, b) => a.start - b.start);
-                    const first = review.clipRows.findIndex(row => !row.error);
-                    if (first >= 0 && review.focusClip(first))
-                        review.status = "review_required";
-                    else
-                        review.status = "failed";
+                    review.restoreDialogueReview(previews);
                 }
                 return;
             }
@@ -632,7 +683,15 @@ Popup {
                 review.report(review.status, ({}));
             }
         }
+        function onDialogueReviewKept(): void {
+            review.proposal = null;
+            review.status = "";
+            shell.projectDirty = true;
+            review.close();
+        }
         function onAccepted(result: var): void {
+            if (review.proposal && review.dialogueBatch)
+                waveExternalAudioEdit.forgetDialogueReview(review.proposal.assistant_id);
             review.report("applied", result);
             review.proposal = null;
             backend.refresh();
@@ -666,6 +725,7 @@ Popup {
         focusedClip = -1;
         clipRows = [];
         dialogueBatch = false;
+        pendingDialogueState = null;
         batchAudition = false;
     }
 
@@ -901,11 +961,19 @@ Popup {
         RowLayout {
             Layout.fillWidth: true
             spacing: Theme.spaceSm
+            EchoButton {
+                objectName: "keepDialogueReview"
+                text: qsTr("Keep review for later")
+                ghost: true
+                visible: review.dialogueBatch
+                enabled: review.ready
+                onClicked: review.keepDialogueReview()
+            }
             Item { Layout.fillWidth: true }
             EchoButton {
                 text: qsTr("Dismiss proposal")
                 ghost: true
-                enabled: !review.accepting
+                enabled: !review.accepting && review.status !== "keeping"
                 onClicked: review.dismiss()
             }
             EchoButton {

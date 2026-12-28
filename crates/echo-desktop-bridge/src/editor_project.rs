@@ -213,7 +213,9 @@ fn collect(
         // writers can rename staging files while a project snapshot is walking.
         if (relative == Path::new("cache/blobs") && name == "staging")
             || (relative.starts_with("cache/blobs/b3") && name.as_encoded_bytes().starts_with(b"."))
-            || (tool_handoff && relative == Path::new("cache") && name == "tool-previews")
+            || (tool_handoff
+                && relative == Path::new("cache")
+                && (name == "tool-previews" || name == "wave-dialogue-reviews"))
         {
             continue;
         }

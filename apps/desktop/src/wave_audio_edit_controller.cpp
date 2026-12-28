@@ -229,7 +229,8 @@ TimelinePreview prepareTimeline(
     const QVariantMap& savedAssembly,
     const QString& jobId,
     const QString& endpoint,
-    const std::atomic_bool* dialogueStop = nullptr
+    const std::atomic_bool* dialogueStop = nullptr,
+    const QString& reviewId = {}
 ) {
     const bool dialogue = dialogueStop != nullptr;
     const auto check = fromJson(
@@ -271,7 +272,8 @@ TimelinePreview prepareTimeline(
         check.value("source_blake3").toString().toStdString(),
         endpoint.toStdString(),
         jobId.toStdString(),
-        dialogue
+        dialogue,
+        reviewId.toStdString()
     );
     auto details = fromJson(handle->wave_timeline_edit_details());
     const auto preview = check.value("mix_preview").toMap();
@@ -333,9 +335,11 @@ WaveAudioEditController::WaveAudioEditController(QString catalog, QObject* paren
     connect(&watcher_, &QFutureWatcher<Result>::finished, this, [this] {
         const auto result = watcher_.result();
         const bool adopted = accepting_ && result.error.isEmpty();
+        const bool kept = keeping_ && result.error.isEmpty();
         const bool discarded = stopping_;
         running_ = false;
         accepting_ = false;
+        keeping_ = false;
         stopping_ = false;
         dialogue_stop_.reset();
         if (!discarded) {
@@ -344,6 +348,10 @@ WaveAudioEditController::WaveAudioEditController(QString catalog, QObject* paren
                 details_.clear();
                 candidate_.reset();
                 emit accepted(result.data);
+            } else if (kept) {
+                details_.clear();
+                candidate_.reset();
+                emit dialogueReviewKept();
             } else if (result.candidate) {
                 candidate_ = result.candidate;
                 details_ = result.data;
@@ -479,7 +487,8 @@ void WaveAudioEditController::startRequest(
 bool WaveAudioEditController::requestDialogue(
     const QVariantList& jobs,
     const QVariantMap& savedAssembly,
-    const QString& endpoint
+    const QString& endpoint,
+    const QString& reviewId
 ) {
     if (running_ || accepting_ || jobs.isEmpty() || jobs.size() > 24)
         return false;
@@ -488,62 +497,113 @@ bool WaveAudioEditController::requestDialogue(
     running_ = true;
     emit stateChanged();
     watcher_.setFuture(
-        QtConcurrent::run([catalog = catalog_,
-                           jobs,
-                           savedAssembly,
-                           endpoint,
-                           stop = dialogue_stop_] {
-            Result result;
-            QVariantList rows;
-            std::vector<std::shared_ptr<QTemporaryDir>> directories;
-            auto batch = echo::desktop::wave_dialogue_candidates();
-            QString lastError;
-            for (const auto& jobValue : jobs) {
-                if (stop->load())
-                    return result;
-                const auto job = jobValue.toMap();
-                const auto request = job.value("request").toMap();
-                const auto clipId = request.value("target").toMap().value("clip_id");
-                QVariantMap row{{"clip_id", clipId}};
-                QElapsedTimer preparation;
-                preparation.start();
-                try {
-                    auto prepared = prepareTimeline(
-                        catalog,
-                        request,
-                        job.value("source").toMap(),
-                        job.value("plan").toMap(),
-                        savedAssembly,
-                        job.value("jobId").toString(),
-                        endpoint,
-                        stop.get()
-                    );
-                    batch->wave_dialogue_push(std::move(prepared.candidate));
-                    row = std::move(prepared.details);
-                    row.insert(QStringLiteral("clip_id"), clipId);
-                    row.insert(QStringLiteral("batch_index"), static_cast<int>(directories.size()));
-                    directories.push_back(std::move(prepared.directory));
-                } catch (const std::exception& error) {
-                    lastError = QString::fromUtf8(error.what());
-                    row.insert(QStringLiteral("error"), lastError);
+        QtConcurrent::run(
+            [catalog = catalog_, jobs, savedAssembly, endpoint, reviewId, stop = dialogue_stop_] {
+                Result result;
+                QVariantList rows;
+                std::vector<std::shared_ptr<QTemporaryDir>> directories;
+                auto batch = echo::desktop::wave_dialogue_candidates();
+                QString lastError;
+                for (const auto& jobValue : jobs) {
+                    if (stop->load())
+                        return result;
+                    const auto job = jobValue.toMap();
+                    const auto request = job.value("request").toMap();
+                    const auto clipId = request.value("target").toMap().value("clip_id");
+                    QVariantMap row{{"clip_id", clipId}};
+                    QElapsedTimer preparation;
+                    preparation.start();
+                    try {
+                        auto prepared = prepareTimeline(
+                            catalog,
+                            request,
+                            job.value("source").toMap(),
+                            job.value("plan").toMap(),
+                            savedAssembly,
+                            job.value("jobId").toString(),
+                            endpoint,
+                            stop.get(),
+                            reviewId
+                        );
+                        batch->wave_dialogue_push(std::move(prepared.candidate));
+                        row = std::move(prepared.details);
+                        row.insert(QStringLiteral("clip_id"), clipId);
+                        row.insert(
+                            QStringLiteral("batch_index"),
+                            static_cast<int>(directories.size())
+                        );
+                        directories.push_back(std::move(prepared.directory));
+                    } catch (const std::exception& error) {
+                        lastError = QString::fromUtf8(error.what());
+                        row.insert(QStringLiteral("error"), lastError);
+                    }
+                    const auto plan = job.value("plan").toMap();
+                    row.insert(QStringLiteral("start_ms"), plan.value("start_ms"));
+                    row.insert(QStringLiteral("end_ms"), plan.value("end_ms"));
+                    row.insert(QStringLiteral("preparation_ms"), preparation.elapsed());
+                    rows.append(std::move(row));
                 }
-                const auto plan = job.value("plan").toMap();
-                row.insert(QStringLiteral("start_ms"), plan.value("start_ms"));
-                row.insert(QStringLiteral("end_ms"), plan.value("end_ms"));
-                row.insert(QStringLiteral("preparation_ms"), preparation.elapsed());
-                rows.append(std::move(row));
-            }
-            if (directories.empty()) {
-                result.error = lastError;
+                if (directories.empty()) {
+                    result.error = lastError;
+                    return result;
+                }
+                result.data.insert(QStringLiteral("dialogue_rows"), rows);
+                result.candidate = std::make_shared<Candidate>(
+                    Candidate{std::move(directories), std::move(batch)}
+                );
                 return result;
             }
-            result.data.insert(QStringLiteral("dialogue_rows"), rows);
-            result.candidate =
-                std::make_shared<Candidate>(Candidate{std::move(directories), std::move(batch)});
-            return result;
-        })
+        )
     );
     return true;
+}
+
+QString WaveAudioEditController::savedDialogueReview(const QString& reviewId) const {
+    try {
+        return fromRust(
+            echo::desktop::audio_edit_dialogue_review_state(
+                catalog_.toStdString(),
+                reviewId.toStdString()
+            )
+        );
+    } catch (const std::exception& error) {
+        qWarning("cannot restore the pending dialogue review: %s", error.what());
+        return QStringLiteral("{}");
+    }
+}
+
+bool WaveAudioEditController::keepDialogueReview(
+    const QString& reviewId,
+    const QVariantMap& state
+) {
+    if (running_ || accepting_ || !candidate_
+        || !std::holds_alternative<rust::Box<echo::desktop::WaveDialogueCandidates>>(
+            candidate_->handle
+        ))
+        return false;
+    keeping_ = running_ = true;
+    error_.clear();
+    emit stateChanged();
+    watcher_.setFuture(QtConcurrent::run([catalog = catalog_, reviewId, state, saved = candidate_] {
+        Result result;
+        try {
+            std::get<rust::Box<echo::desktop::WaveDialogueCandidates>>(saved->handle)
+                ->wave_dialogue_keep(catalog.toStdString(), reviewId.toStdString(), toJson(state));
+        } catch (const std::exception& error) {
+            qWarning("cannot keep the pending dialogue review: %s", error.what());
+            result.error = tr("The review could not be saved for later.");
+        }
+        return result;
+    }));
+    return true;
+}
+
+void WaveAudioEditController::forgetDialogueReview(const QString& reviewId) const {
+    try {
+        echo::desktop::audio_edit_dialogue_forget(catalog_.toStdString(), reviewId.toStdString());
+    } catch (const std::exception& error) {
+        qWarning("cannot release the pending dialogue review: %s", error.what());
+    }
 }
 
 bool WaveAudioEditController::acceptDialogue(const QVariantList& indices) {
@@ -623,7 +683,7 @@ QVariantMap WaveAudioEditController::dialoguePreview(
 }
 
 void WaveAudioEditController::discard() {
-    if (accepting_)
+    if (accepting_ || keeping_)
         return;
     if (running_) {
         stopping_ = true;

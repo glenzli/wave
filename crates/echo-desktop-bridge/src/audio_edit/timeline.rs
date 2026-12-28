@@ -24,6 +24,8 @@ use uuid::Uuid;
 
 const MAX_AUDITION_MILLIS: u64 = 60_000;
 
+pub(crate) mod pending_review;
+
 #[derive(Debug)]
 pub struct WaveTimelineEditCandidate {
     plan: Plan,
@@ -34,6 +36,7 @@ pub struct WaveTimelineEditCandidate {
     material: Option<TimelineMaterial>,
     job_id: Uuid,
     dialogue: bool,
+    restored_denoise: bool,
 }
 
 #[derive(Debug)]
@@ -415,6 +418,7 @@ pub(crate) fn audio_edit_timeline_prepare(
     endpoint: &str,
     job_id: &str,
     dialogue: bool,
+    review_id: &str,
 ) -> std::result::Result<Box<WaveTimelineEditCandidate>, String> {
     (|| -> Result<Box<_>> {
         let plan: Plan = serde_json::from_str(plan).map_err(error)?;
@@ -422,15 +426,35 @@ pub(crate) fn audio_edit_timeline_prepare(
         let request = pinned_request(request, &plan, &compiled)?;
         let job_id = Uuid::parse_str(job_id).map_err(error)?;
         let hash = source_hash.parse().map_err(error)?;
-        let denoised = if compiled.denoise {
-            Some(checked(audio_edit_generate(
+        let resumed = if dialogue && compiled.denoise && !review_id.is_empty() {
+            pending_review::resume(
                 catalog_path,
-                &serde_json::to_string(&request).map_err(error)?,
-                rendered,
-                directory,
-                source_hash,
-                endpoint,
-            ))?)
+                review_id,
+                &plan,
+                &request,
+                hash,
+                Path::new(directory),
+                Path::new(rendered),
+            )
+            .ok()
+            .flatten()
+        } else {
+            None
+        };
+        let restored_denoise = resumed.is_some();
+        let denoised = if compiled.denoise {
+            if let Some(candidate) = resumed {
+                Some(candidate)
+            } else {
+                Some(checked(audio_edit_generate(
+                    catalog_path,
+                    &serde_json::to_string(&request).map_err(error)?,
+                    rendered,
+                    directory,
+                    source_hash,
+                    endpoint,
+                ))?)
+            }
         } else {
             None
         };
@@ -462,6 +486,7 @@ pub(crate) fn audio_edit_timeline_prepare(
             material,
             job_id,
             dialogue,
+            restored_denoise,
         }))
     })()
     .map_err(|e| e.message)
@@ -479,6 +504,7 @@ impl WaveTimelineEditCandidate {
             "start_ms":compiled.start_ms,"end_ms":compiled.end_ms,"trim":compiled.trim,"denoise":compiled.denoise,"gain_delta":compiled.gain,
             "input_path":compiled.edits_selection().then_some(&self.input),"edited_path":compiled.edits_selection().then_some(audio),
             "audition_duration_ms":(compiled.end_ms - compiled.start_ms).min(MAX_AUDITION_MILLIS),
+            "restored_denoise":self.restored_denoise,
             "sound_path":self.material.as_ref().map(TimelineMaterial::path),"sound_duration_ms":compiled.sound.map(|sound| u64::from(sound.duration_seconds)*1000),
             "placement":compiled.placement,"replace_sound":compiled.replacement.is_some(),
             "replacement_asset_id":match compiled.replacement { Some(Replacement::Material(id)) => Some(id), _ => None }

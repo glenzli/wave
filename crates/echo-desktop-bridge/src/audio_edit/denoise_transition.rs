@@ -2,7 +2,7 @@
 //! The verified model bytes and the final, auditioned bytes have separate hashes.
 use super::{Result, error};
 use hound::{SampleFormat, WavReader, WavWriter};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     fs::File,
@@ -14,7 +14,7 @@ const SAMPLE_RATE: u32 = 48_000;
 const CHANNELS: u16 = 2;
 const EDGE_FRAMES: u32 = 15 * (SAMPLE_RATE / 1000);
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub(super) struct Evidence {
     pub(super) frames_per_edge: u32,
     pub(super) model_output_sha256: String,

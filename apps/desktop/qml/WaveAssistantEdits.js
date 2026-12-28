@@ -1,5 +1,6 @@
 .pragma library
 .import "SoundAutomation.js" as Automation
+.import "SoundAssemblyEditing.js" as Editing
 .import "WaveRoughCut.js" as RoughCut
 
 // Projected context uses source-time evidence and native parameters. Paths,
@@ -33,6 +34,35 @@ function sourceEnvelope(levels, duration, selection) {
             peakDbfs: Math.round(20 * Math.log10(Math.max(0.000001, peak)) * 10) / 10});
     }
     return {kind:"original_mono_peak_envelope", samplePeakDbfs:Math.round(20*Math.log10(Math.max(0.000001,maximum))*10)/10, windows:peaks};
+}
+
+function assemblyBase(assembly, document, scope, selectedTracks, fingerprint, expectedBase) {
+    const project = ["multitrack", document.id, document.revisionId, assembly.authoredJson(document), scope];
+    const targets = [assembly.timelineEditSelection, selectedTracks, assembly.selectedClipIds];
+    const base = fingerprint(JSON.stringify([...project, assembly.editingRange, ...targets]));
+    // Earlier projects keyed proposals to the transport.
+    if (expectedBase && expectedBase !== base && !assembly.timeSelection) {
+        const legacy = fingerprint(JSON.stringify(
+            [...project, assembly.selectionBounds, ...targets, Math.round(assembly.playheadMillis)]));
+        if (expectedBase === legacy)
+            return legacy;
+    }
+    return base;
+}
+
+function dialogueReviewInputs(document, edits) {
+    const targetIds = new Set(edits.map(edit => edit.clip_id));
+    const tracks = [];
+    for (const track of document.tracks) {
+        const clips = track.clips.filter(clip => targetIds.has(clip.id) || edits.some(edit =>
+            clip.timelineStartMillis < edit.plan.end_ms && Editing.end(clip) > edit.plan.start_ms));
+        if (clips.length || track.solo) {
+            const mix = Object.assign({}, track, {clips});
+            delete mix.name;
+            tracks.push(mix);
+        }
+    }
+    return JSON.stringify([document.master, document.buses || [], tracks]);
 }
 
 function context(shell, editor, assembly, scope, includeTranscript, fingerprint, expectedBase) {
@@ -73,17 +103,7 @@ function context(shell, editor, assembly, scope, includeTranscript, fingerprint,
         const filter = scope === "selection" ? {tracks: selectedTracks, clips: assembly.selectedClipIds, range: range} : null;
         const evidence = includeTranscript ? RoughCut.passages(document, shell.assets || [],
             assetId => shell.roughCutTranscript(assetId), filter) : {passages: [], total: 0};
-        const project = ["multitrack", document.id, document.revisionId, assembly.authoredJson(document), scope];
-        const targets = [timelineSelection, selectedTracks, assembly.selectedClipIds];
         const playhead = Math.round(assembly.playheadMillis);
-        let base = fingerprint(JSON.stringify([...project, range, ...targets]));
-        // Earlier projects keyed proposals to the transport. Honor those keys
-        // when the original project, selection and cursor still match.
-        if (expectedBase && expectedBase !== base && !assembly.timeSelection) {
-            const legacy = fingerprint(JSON.stringify([...project, assembly.selectionBounds, ...targets, playhead]));
-            if (expectedBase === legacy)
-                base = legacy;
-        }
         return {
             mode:"multitrack", scope:scope, durationMs:duration,
             selection:range ? {startMs:Math.round(range.start),endMs:Math.round(range.end)} : null,
@@ -92,7 +112,7 @@ function context(shell, editor, assembly, scope, includeTranscript, fingerprint,
                 roughCutSections:scope === "project" ? RoughCut.sections(document.markers, duration) : [],
                 timelineTranscriptTruncated:evidence.total > evidence.passages.length,
                 playheadMillis:playhead,master:document.master},
-            base:base
+            base:assemblyBase(assembly, document, scope, selectedTracks, fingerprint, expectedBase)
         };
     }
     if (!editor.hasAsset) {

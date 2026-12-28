@@ -171,7 +171,7 @@ Popup {
         return true;
     }
 
-    function presentDialogue(id: string, draft: var, saved: var): bool {
+    function presentDialogue(id: string, draft: var, saved: var, proposalRevision: real): bool {
         if (visible || !workspace.hasDocument)
             return false;
         const jobs = [];
@@ -182,6 +182,7 @@ Popup {
             jobs.push(job);
         }
         startMixReview(id, draft, qsTr("Dialogue repairs"));
+        proposal = Object.assign({}, proposal, {base_revision: proposalRevision});
         dialogueBatch = true;
         if (!waveExternalAudioEdit.requestDialogue(jobs, savedMix, inferencePrefs.runtimeEndpoint, saved ? id : "")) {
             proposal = null;
@@ -452,6 +453,11 @@ Popup {
             return;
         }
         const batchRestored = saved && saved.batch && previewIncludedDialogue();
+        if (batchRestored && saved.cue) {
+            const index = includedClips.findIndex(row => matchesDialogueRange(row, saved.cue));
+            if (index >= 0)
+                jumpToBatchRepair(index);
+        }
         if (saved && saved.impact && includedClips.length === saved.checked.length
             && (saved.batch ? batchRestored : focus >= 0))
             measureFullImpact(saved.impact);
@@ -474,12 +480,16 @@ Popup {
             delete impact.restored;
         }
         cancelFullImpact();
+        const cue = batchAudition ? includedClips.find(row =>
+            Math.max(0, row.start - 500 - mixStartMillis) === batchCueMillis) : null;
         stopAudition();
         saveAfterKeeping = typeof saveAs === "boolean" ? saveAs : null;
         status = "keeping";
         if (!waveExternalAudioEdit.keepDialogueReview(proposal.assistant_id, {
             checked: includedClips.map(dialogueRange),
             focus: focusedClip >= 0 ? dialogueRange(clipRows[focusedClip]) : null,
+            cue: cue ? dialogueRange(cue) : null,
+            proposal_revision_id: proposal.base_revision,
             batch: batchAudition, selection: shell.assistantReviewSelection(), impact: impact
         })) {
             saveAfterKeeping = null;

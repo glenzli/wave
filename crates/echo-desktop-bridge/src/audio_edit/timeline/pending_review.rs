@@ -1,7 +1,9 @@
 //! Unadmitted dialogue review material that follows an explicit project save.
 //! The ordinary timeline preflight and the acceptance transaction still own
 //! revision checks and admission of Originals.
-use super::{Plan, Request, Result, WaveDialogueCandidates, catalog, error, root_for, target};
+use super::{
+    Plan, Request, Result, Target, WaveDialogueCandidates, catalog, error, root_for, target,
+};
 use crate::audio_edit::{Artifact, WaveAudioEditCandidate, denoise_transition};
 use crate::timeline_plan::DialogueRange;
 use echo_domain::ContentHash;
@@ -24,6 +26,10 @@ const MAX_AUDIO: u64 = 60 * 48_000 * 8 + 65_536;
 struct State {
     checked: Vec<DialogueRange>,
     focus: Option<DialogueRange>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cue: Option<DialogueRange>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    proposal_revision_id: Option<i64>,
     batch: bool,
     selection: Value,
     impact: Option<Value>,
@@ -158,6 +164,10 @@ impl WaveDialogueCandidates {
                 .focus
                 .as_ref()
                 .is_some_and(|range| !ranges.contains(range))
+            || state
+                .cue
+                .as_ref()
+                .is_some_and(|range| !state.batch || !checked.contains(range))
         {
             return Err(error("checked repairs no longer match their candidates"));
         }
@@ -166,6 +176,12 @@ impl WaveDialogueCandidates {
             .first()
             .ok_or_else(|| error("no prepared dialogue"))?;
         let head = target(&first.request)?;
+        if state
+            .proposal_revision_id
+            .is_some_and(|revision| revision <= 0 || revision > head.revision_id)
+        {
+            return Err(error("invalid dialogue proposal revision"));
+        }
         let catalog = catalog(catalog_path)?;
         catalog.with_transaction(|tx| super::target_revision(tx, head))?;
         let root = root_for(&catalog)?;
@@ -282,14 +298,20 @@ pub(super) fn resume(
     let Some(review) = read_review(&saved) else {
         return Ok(None);
     };
-    if review.project_id != head.project_id
-        || review.revision_id != head.revision_id
-        || review.takes.is_empty()
-    {
+    if review.project_id != head.project_id || review.takes.is_empty() {
         return Ok(None);
     }
     let input_sha256 = denoise_transition::sha256(&read_bounded(rendered, MAX_AUDIO)?);
-    let key = take_key(plan, request, source_hash, &input_sha256)?;
+    // Match the exact earlier audio input. The reconstructed candidate below
+    // keeps the live revision so the normal acceptance transaction can fence it.
+    let saved_request = Request {
+        target: Some(Target {
+            revision_id: review.revision_id,
+            ..head
+        }),
+        ..request.clone()
+    };
+    let key = take_key(plan, &saved_request, source_hash, &input_sha256)?;
     let Some(take) = review.takes.get(&key) else {
         return Ok(None);
     };

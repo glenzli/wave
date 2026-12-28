@@ -255,17 +255,35 @@ ApplicationWindow {
         }
         return false;
     }
-    function assistantProposalIsCurrent(id: string, proposal: var): bool {
+    function assistantProposalIsCurrent(id: string, proposal: var, savedReview: var): bool {
         const pending=waveAssistant.exchanges.find(e=>e.id===id&&e.status==="completed"&&!e.resolution&&e.proposal);
         if (!pending || JSON.stringify(pending.proposal)!==JSON.stringify(proposal)) return false;
         const current=assistantContext(proposal.scope, assistantUsesRoughCut(proposal), proposal.base);
-        return !!current && current.base === proposal.base && current.mode === proposal.mode
-            && !draftConflict && waveAssistant.validate(id, current);
+        if (!current || current.mode !== proposal.mode || draftConflict)
+            return false;
+        if (current.base !== proposal.base && assistantUsesDialogueReview(proposal)) {
+            const saved = savedReview || JSON.parse(waveExternalAudioEdit.savedDialogueReview(id));
+            if (!saved.state || saved.project_id !== assembly.document.id)
+                return false;
+            const revision = saved.state.proposal_revision_id || saved.revision_id;
+            if (!Number.isSafeInteger(revision) || revision <= 0)
+                return false;
+            const original = backend.soundAssemblyAtRevision(assembly.document.id, revision);
+            if (original.id !== assembly.document.id || original.revisionId !== revision
+                || AssistantEdits.dialogueReviewInputs(original, proposal.edits)
+                    !== AssistantEdits.dialogueReviewInputs(assembly.document, proposal.edits))
+                return false;
+            // Prove the proposal still describes the original selection, then
+            // re-lint it against the live clips. Native adoption checks the new revision.
+            current.base = AssistantEdits.assemblyBase(assembly, original, proposal.scope, current.selectedTracks,
+                value => waveAssistant.fingerprint(value), proposal.base);
+        }
+        return current.base === proposal.base && waveAssistant.validate(id, current);
     }
     function assistantReviewSelection(): var {
         return { track: assembly.selectedTrackIndex, primary_clip: assembly.selectedClipId,
             clips: assembly.selectedClipIds.slice(), marker: assembly.selectedMarkerId,
-            time_range: assembly.timeSelection, playhead: assembly.playheadMillis };
+            time_range: assembly.timeSelection, preview_range: assembly.previewSelection, playhead: assembly.playheadMillis };
     }
     function restoreAssistantReviewSelection(selection: var): bool {
         if (!selection || !Array.isArray(selection.clips) || !Number.isInteger(selection.track)
@@ -284,6 +302,7 @@ ApplicationWindow {
         assembly.selectedClipIds = selection.clips;
         assembly.selectedMarkerId = selection.marker;
         assembly.timeSelection = range ? {start: range.start, end: range.end} : null;
+        assembly.previewSelection = typeof selection.preview_range === "boolean" ? selection.preview_range : !!range;
         assembly.playheadMillis = selection.playhead;
         return true;
     }
@@ -291,23 +310,24 @@ ApplicationWindow {
         if (processing || !proposal || !flushDrafts()) return false;
         const dialogue = assistantUsesDialogueReview(proposal);
         const saved = dialogue ? JSON.parse(waveExternalAudioEdit.savedDialogueReview(id)) : ({});
-        const state = saved.project_id === assembly.document.id && saved.revision_id === assembly.document.revisionId
-            ? saved.state : null;
-        if (!assistantProposalIsCurrent(id, proposal)) {
+        const state = dialogue && saved.project_id === assembly.document.id ? saved.state : null;
+        if (!assistantProposalIsCurrent(id, proposal, saved)) {
             if (!state)
                 return false;
             const previous = assistantReviewSelection();
             if (!restoreAssistantReviewSelection(state.selection))
                 return false;
-            if (!assistantProposalIsCurrent(id, proposal)) {
+            if (!assistantProposalIsCurrent(id, proposal, saved)) {
                 restoreAssistantReviewSelection(previous);
                 return false;
             }
         }
         if (assistantUsesRoughCut(proposal))
             return roughCutReview.present(id, proposal);
-        if (dialogue)
-            return externalReview.presentDialogue(id, proposal, state);
+        if (dialogue) {
+            const proposalRevision = state ? state.proposal_revision_id || saved.revision_id : assembly.document.revisionId;
+            return externalReview.presentDialogue(id, proposal, state, proposalRevision);
+        }
         const clipGains = AssistantEdits.batchClipGains(proposal);
         if (clipGains.length)
             return externalReview.presentClipGains(id, proposal, clipGains);

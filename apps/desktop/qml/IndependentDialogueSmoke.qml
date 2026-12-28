@@ -13,6 +13,7 @@ Item {
     readonly property string tailEffect: fixture && fixture.length ? fixture[0].tail_effect || "" : ""
     readonly property bool impactReuse: !!(tailEffect && fixture[0].impact_reuse)
     readonly property string savedReviewMode: fixture && fixture.length ? fixture[0].saved_review_mode || "" : ""
+    readonly property string editReviewCase: fixture && fixture.length ? fixture[0].edit_review_case || "" : ""
     readonly property int expectedAdoptions: tailEffect ? fixture[0].expected_adoptions || 1 : 3
     property int stage: 0
     property string reportJson: ""
@@ -172,6 +173,38 @@ Item {
         undoCount = assembly.undoStack.length;
         stage = 6;
     }
+    function editAroundPendingReview(entry, overlap) {
+        const track = 0;
+        const clip = assembly.tracks[track].clips.find(item =>
+            item.timelineStartMillis > 1200000 && item.sourceEndMillis - item.sourceStartMillis > 4000);
+        require(clip && !entry.proposal.edits.some(edit => edit.clip_id === clip.id),
+            "the synthetic manual edit must use a different clip");
+        assembly.selectClip(track, clip.id, 0, false);
+        const original = assembly.authoredJson(assembly.document);
+        const destination = overlap ? entry.proposal.edits[0].plan.start_ms + 100 : clip.timelineStartMillis + 650;
+        assembly.moveClip(track, clip.id, destination);
+        require(assembly.clipById(clip.id).timelineStartMillis === destination && shell.flushDrafts(),
+            "the manual move could not be checkpointed");
+        if (!overlap) {
+            assembly.seekTo(destination + 2000);
+            assembly.zoomBy(1.4);
+            assembly.splitSelectedClip();
+            require(assembly.totalClipCount() === 345 && shell.flushDrafts(), "the manual split failed");
+            const edited = assembly.authoredJson(assembly.document);
+            assembly.undo();
+            require(assembly.totalClipCount() === 344 && shell.flushDrafts(), "undo did not restore the moved clip");
+            assembly.undo();
+            require(assembly.authoredJson(assembly.document) === original && shell.flushDrafts(),
+                "undo did not restore the original arrangement");
+            assembly.redo();
+            assembly.redo();
+            require(assembly.authoredJson(assembly.document) === edited && shell.flushDrafts(),
+                "redo did not restore both manual edits");
+        }
+        assembly.selectTimeRange(destination + 250, destination + 750);
+        facts.manual = { id: clip.id, destination: destination, clips: assembly.totalClipCount(),
+            revision: assembly.document.revisionId, range: assembly.timeSelection };
+    }
     function selectedProbes(edits) {
         return edits.slice().sort((a, b) => a.plan.start_ms - b.plan.start_ms)
             .map(edit => ({start_ms: Math.max(0, edit.plan.start_ms - 1000),
@@ -241,7 +274,8 @@ Item {
                 stage = 14;
                 return;
             }
-            require(facts.clips === 344, "the original 344-clip interview is required");
+            require(facts.clips === (editReviewCase === "adopt" ? 345 : 344),
+                "the synthetic interview has the wrong clip count");
             if (phase === "dialogue-tail") {
                 const busIndex = assembly.document.buses.findIndex(bus => bus.name === "Dialogue");
                 require(busIndex >= 0, "the original dialogue bus is missing");
@@ -260,6 +294,31 @@ Item {
                 return;
             }
             findDialogue();
+            if (editReviewCase && phase === "dialogue-resume-review") {
+                const entry = waveAssistant.exchanges.find(item => item.id === fixture[0].kept_entry);
+                require(entry && !entry.resolution, "the saved chat proposal could not be reopened");
+                if (["outside", "overlap", "undo"].includes(editReviewCase))
+                    editAroundPendingReview(entry, editReviewCase !== "outside");
+                if (editReviewCase === "undo") {
+                    assembly.undo();
+                    require(shell.flushDrafts() && assembly.document.revisionId > facts.manual.revision,
+                        "undo did not checkpoint the repaired scope");
+                }
+                if (editReviewCase === "target") {
+                    const id = entry.proposal.edits[0].clip_id;
+                    const location = assembly.clipLocation(id);
+                    assembly.selectClip(location.trackIndex, id, 0, false);
+                    assembly.setClipValue("gainCentibels", assembly.clipById(id).gainCentibels + 100);
+                    require(shell.flushDrafts(), "the changed target was not saved");
+                    const start = entry.proposal.edits[0].plan.start_ms;
+                    assembly.selectTimeRange(start, start + 150);
+                    facts.manual = {id: id, revision: assembly.document.revisionId, range: assembly.timeSelection};
+                }
+                before = assembly.copyAssembly(assembly.document);
+                shell.assistantVisible = true;
+                prepareReview(entry);
+                return;
+            }
             if ((savedReviewMode === "resume" || savedReviewMode === "dismiss") && phase === "dialogue-resume-review") {
                 before = assembly.copyAssembly(assembly.document);
                 shell.assistantVisible = true;
@@ -272,6 +331,8 @@ Item {
             assembly.clearTimeSelection();
             assembly.selectedClipIds = Array.from(new Set(targets.map(test => test.id)));
             assembly.selectedClipId = targets[0].id;
+            if (editReviewCase === "seed")
+                assembly.selectTimeRange(targets[0].timeline + 30000, targets[0].timeline + 440000);
             if (continuous) {
                 require(assembly.selectedClipIds.length === 1, "continuous fixture selected more than one clip");
                 facts.continuousMillis = 480000;
@@ -389,8 +450,19 @@ Item {
                 return;
             preparationStarted = Date.now();
             prepare.clicked();
+            if (editReviewCase === "overlap" || editReviewCase === "target") {
+                const dock = control(shell.contentItem, "waveAssistantSidebar");
+                require(!review.visible && dock && dock.notice.length && !review.proposal
+                    && assembly.authoredJson(assembly.document) === assembly.authoredJson(before)
+                    && JSON.stringify(assembly.timeSelection) === JSON.stringify(facts.manual.range),
+                    "an overlapping edit was not rejected without disturbing the live selection");
+                facts.rejectNotice = dock.notice;
+                finish();
+                break;
+            }
             require(review.proposal && review.proposal.assistant_id === facts.entry.id,
-                "the native chat button did not open the selected proposal");
+                editReviewCase === "outside" ? "the unrelated move and split blocked the pending review"
+                    : "the native chat button did not open the selected proposal");
             facts.openedFromChat = true;
             stage = 7;
             break;
@@ -403,6 +475,56 @@ Item {
             facts.candidatePreparation = review.clipRows.map(row => ({start_ms: row.start, millis: row.preview.preparation_ms}));
             require(review.ready && review.listeningToMix && review.clipRows.length === facts.proposed
                 && review.clipRows.every(row => !row.error), review.notice || "some repair candidates could not be prepared: " + review.status);
+            if (editReviewCase === "seed") {
+                for (let index = 0; index < review.clipRows.length; ++index) {
+                    if (targets.find(test => test.timeline + test.start === review.clipRows[index].start).decline)
+                        review.setIncluded(index, false);
+                }
+                require(review.includedClips.length === 2 && review.previewIncludedDialogue(),
+                    "the seed review did not keep the intended two repairs");
+                const jump = control(review.contentItem, "jumpToDialogueRepair");
+                require(jump && jump.enabled, "the checked batch has no native cue control");
+                jump.activated(2);
+                facts.keptCue = review.batchCueMillis;
+                require(facts.keptCue > 0, "the seed review did not jump to the second repair");
+                facts.keptSelection = assembly.timeSelection;
+                facts.keptPreviewRange = assembly.previewSelection;
+                projectSaveCountBeforeReview = projectSaveCount;
+                require(shell.saveProject(false), "the pending review could not be saved from the project action");
+                stage = 63;
+                break;
+            }
+            if (editReviewCase) {
+                facts.restoredCue = review.batchCueMillis;
+                facts.restoredSelection = assembly.timeSelection;
+                facts.restoredPreviewRange = assembly.previewSelection;
+                facts.restoredChecked = review.includedClips.map(row => row.start);
+                facts.restoredTakes = review.clipRows.filter(row => row.preview.restored_denoise).length;
+                require(review.batchAudition && facts.restoredCue === fixture[0].kept_cue,
+                    "the saved batch opened at its first repair instead of the last cue");
+                const range = fixture[0].kept_selection;
+                require(facts.restoredSelection && facts.restoredSelection.start === range.start
+                    && facts.restoredSelection.end === range.end
+                    && facts.restoredPreviewRange === fixture[0].kept_preview_range
+                    && JSON.stringify(facts.restoredChecked) === JSON.stringify(fixture[0].kept_checks),
+                    "the saved time selection or checked repairs did not restore");
+                require(assembly.authoredJson(assembly.document) === assembly.authoredJson(before),
+                    "opening the review overwrote a manual edit");
+                require(facts.restoredTakes === 2, "unchanged denoise inputs did not reuse their cached takes");
+                if (editReviewCase === "outside") {
+                    projectSaveCountBeforeReview = projectSaveCount;
+                    require(shell.saveProject(false), "the reviewed manual revision could not be saved");
+                    stage = 63;
+                    break;
+                }
+                if (editReviewCase === "adopt") {
+                    clickReview("auditionPlan-original");
+                    stage = 80;
+                    break;
+                }
+                finish();
+                break;
+            }
             if (savedReviewMode === "resume") {
                 const checked = review.includedClips.map(row => row.start);
                 require(review.batchAudition && JSON.stringify(checked) === JSON.stringify(fixture[0].kept_checks),
@@ -425,6 +547,21 @@ Item {
             clickReview("auditionPlan-original");
             stage = 8;
             break;
+        case 80: {
+            require(!review.notice && !materialPlayer.errorText, review.notice || materialPlayer.errorText);
+            const cue = fixture[0].kept_cue;
+            if (!materialPlayer.playing || review.preparingMix || materialPlayer.position < cue + 600)
+                return;
+            require(review.activeAuditionStartMillis === cue && materialPlayer.position < cue + 3000
+                && materialPlayer.assemblyTrackPeaks.length === 12,
+                "the reopened selection did not audition the saved repair in the full mix");
+            facts.playedRestoredCue = {start_ms: cue, reached_ms: materialPlayer.position};
+            require(review.focusClip(0), "could not return to the first individual repair");
+            repairCheckboxIndex = review.clipRows.length;
+            clickReview("auditionPlan-original");
+            stage = 8;
+            break;
+        }
         case 8:
             require(!review.notice && !materialPlayer.errorText, review.notice || materialPlayer.errorText);
             if (!review.heardOriginal || review.preparingMix)
@@ -603,6 +740,12 @@ Item {
             if (!review.mixImpact)
                 return;
             facts.batchMixImpact = readMixImpact(facts.acceptedPlans.map(edit => edit.plan));
+            if (editReviewCase === "adopt") {
+                clickReview("adoptTimelinePlan");
+                require(review.accepting, review.notice || "the current revision could not adopt the batch");
+                stage = 10;
+                break;
+            }
             if (tailEffect) {
                 facts.originalListeningEndMillis = review.mixEndMillis;
                 clickReview("measureFullMixImpact");
@@ -832,6 +975,10 @@ Item {
             if (independentEditor.busy)
                 return;
             require(!independentEditor.errorText, independentEditor.errorText);
+            if (editReviewCase === "adopt") {
+                finish();
+                break;
+            }
             renderProbe("adopted", assembly.document, false);
             stage = 12;
             break;

@@ -19,6 +19,8 @@ struct SpectrogramDetailRequest {
     std::uint32_t rows = 384;
     float floor_decibels = -96;
     float ceiling_decibels = 0;
+
+    bool operator==(const SpectrogramDetailRequest&) const = default;
 };
 
 struct SpectrogramDetail {

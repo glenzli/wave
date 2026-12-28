@@ -1,5 +1,6 @@
 #include "echo/audio/spectral_repair_processor.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -104,6 +105,39 @@ int main() {
     const float stream_untouched = rms(streamed, sample_rate * 18 / 10, sample_rate * 19 / 10);
     if (!(stream_attenuated < before * 0.02F && stream_untouched > before * 0.7F)) {
         std::cerr << "streaming attenuation did not remain source-anchored\n";
+        return 1;
+    }
+    const auto outside_matches = [&](const std::vector<float>& a, const std::vector<float>& b) {
+        return std::equal(a.begin(), a.begin() + sample_rate / 5, b.begin())
+               && std::equal(
+                   a.begin() + sample_rate * 18 / 10,
+                   a.end(),
+                   b.begin() + sample_rate * 18 / 10
+               );
+    };
+    if (!outside_matches(stream_input, streamed)) {
+        std::cerr << "local repair changed PCM outside the selected half-open interval\n";
+        return 1;
+    }
+
+    echo::audio::ProfiledNoiseReduction profile;
+    profile.enabled = true;
+    profile.capture_end_millis = 100;
+    profile.power_centibels.assign(echo::audio::kNoiseProfileBins, -4500);
+    const auto render_profile =
+        [&](const std::vector<echo::audio::SpectralAttenuationRegion>& repairs) {
+            echo::audio::SpectralRepairStream processor(sample_rate, 1, repairs, profile);
+            processor.push_interleaved(stream_input.data(), stream_input.size(), 0);
+            processor.finish();
+            std::vector<float> result(stream_input.size());
+            result.resize(processor.drain_interleaved(result.data(), nullptr, result.size()));
+            return result;
+        };
+    const auto reduced = render_profile({});
+    const auto combined = render_profile(regions);
+    if (combined.size() != streamed.size() || reduced.size() != streamed.size()
+        || !outside_matches(reduced, combined)) {
+        std::cerr << "local repair changed the profiled-noise result outside the selection\n";
         return 1;
     }
     // The stream must reconstruct even a one-frame source or a seek boundary.

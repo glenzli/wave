@@ -31,7 +31,11 @@ QString makePreview(const echo::audio::SpectrogramDetail& detail) {
 }
 } // namespace
 
-SpectrogramPreviewController::SpectrogramPreviewController(QObject* parent) : QObject(parent) {}
+SpectrogramPreviewController::SpectrogramPreviewController(QObject* parent) : QObject(parent) {
+    debounce_.setSingleShot(true);
+    debounce_.setInterval(160);
+    connect(&debounce_, &QTimer::timeout, this, &SpectrogramPreviewController::startPending);
+}
 SpectrogramPreviewController::~SpectrogramPreviewController() {
     cancellation_.request_stop();
     if (watcher_)
@@ -55,7 +59,7 @@ void SpectrogramPreviewController::requestViewport(
         clear();
         return;
     }
-    pending_ = Request{
+    const Request request{
         sourcePath,
         sourceIdentity,
         {static_cast<std::uint64_t>(startMillis),
@@ -67,31 +71,37 @@ void SpectrogramPreviewController::requestViewport(
          1'024,
          384,
          static_cast<float>(floorDecibels),
-         static_cast<float>(ceilingDecibels)},
-        ++generation_
+         static_cast<float>(ceilingDecibels)}
     };
+    // Catalog and editor refreshes often describe the same immutable viewport.
+    if (requested_ == request && error_text_.isEmpty())
+        return;
+    requested_ = request;
+    ++generation_;
+    pending_ = true;
     cancellation_.request_stop();
     image_url_.clear();
     error_text_.clear();
     running_ = true;
     emit previewChanged();
     emit stateChanged();
-    startPending();
+    debounce_.start();
 }
 
 void SpectrogramPreviewController::startPending() {
-    if (watcher_ || !pending_)
+    if (watcher_ || !pending_ || !requested_ || debounce_.isActive())
         return;
-    const auto request = *pending_;
-    pending_.reset();
+    const auto request = *requested_;
+    const auto generation = generation_;
+    pending_ = false;
     cancellation_ = std::stop_source{};
     const auto token = cancellation_.get_token();
     watcher_ = new QFutureWatcher<QString>(this);
-    connect(watcher_, &QFutureWatcher<QString>::finished, this, [this, request] {
+    connect(watcher_, &QFutureWatcher<QString>::finished, this, [this, generation] {
         const QString result = watcher_->result();
         watcher_->deleteLater();
         watcher_ = nullptr;
-        if (request.generation == generation_) {
+        if (generation == generation_) {
             image_url_ = result;
             error_text_ = result.isEmpty() ? QStringLiteral("spectrogram unavailable") : QString{};
             running_ = false;
@@ -115,8 +125,12 @@ void SpectrogramPreviewController::startPending() {
 }
 
 void SpectrogramPreviewController::clear() {
+    if (!requested_)
+        return;
     ++generation_;
-    pending_.reset();
+    requested_.reset();
+    pending_ = false;
+    debounce_.stop();
     cancellation_.request_stop();
     image_url_.clear();
     error_text_.clear();

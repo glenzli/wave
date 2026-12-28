@@ -126,12 +126,10 @@ Rectangle {
     }
 
     function refreshSpectrogramPreview(): void {
-        spectrogramPreview.clear();
-        if (visible && spectralFocus && hasAsset && asset.pathStatus !== "missing") spectralPreviewTimer.restart();
-    }
-
-    function requestSpectrogramViewport(): void {
-        if (!visible || !spectralFocus || !hasAsset || asset.pathStatus === "missing") return;
+        if (!visible || !spectralFocus || !hasAsset || asset.pathStatus === "missing") {
+            spectrogramPreview.clear();
+            return;
+        }
         const copy=activeRenderedSpectralWorkingCopy();
         const path=renderedSpectralEraseMode && copy ? copy.cachePath : asset.path;
         const identity=asset.id+":"+path;
@@ -159,14 +157,20 @@ Rectangle {
         }
     }
 
-    onSpectralFocusChanged: { if (spectralFocus) { transcriptFocus=false; clickRepairFocus=false; } refreshSpectrogramPreview(); }
+    onSpectralFocusChanged: {
+        if (spectralFocus) { transcriptFocus=false; clickRepairFocus=false; }
+        else if (diagnosticMode === "source-band" || diagnosticMode === "noise-residue") {
+            player.stop();
+            diagnosticMode = "";
+        }
+        refreshSpectrogramPreview();
+    }
     onTranscriptFocusChanged: { if (transcriptFocus) { spectralFocus=false; clickRepairFocus=false; } }
     onClickRepairFocusChanged: { if (clickRepairFocus) { spectralFocus=false; transcriptFocus=false; } }
     onVisibleChanged: {
-        if(!visible) {spectrogramPreview.clear(); spectralPreviewTimer.stop(); noiseProfile.cancel(); noiseCaptureIdentity=""; if(diagnosticMode.length) player.stop();}
-        else refreshSpectrogramPreview();
+        if(!visible) {noiseProfile.cancel(); noiseCaptureIdentity=""; if(diagnosticMode.length) player.stop();}
+        refreshSpectrogramPreview();
     }
-    Timer { id: spectralPreviewTimer; interval: 160; onTriggered: workspace.requestSpectrogramViewport() }
 
     function captureNoise(startMillis: int, endMillis: int): void {
         if(!hasAsset || asset.pathStatus==="missing" || renderedSpectralEraseMode) return;
@@ -251,9 +255,9 @@ Rectangle {
     }
 
     function refreshAsset(): void {
-        renderedSpectralWorkingCopies = [];
-        spectrogramPreview.clear();
         if (!asset || !asset.id || asset.pathStatus === "missing") {
+            renderedSpectralWorkingCopies = [];
+            spectrogramPreview.clear();
             waveformSourceKey = "";
             waveformLevels = [];
             return;
@@ -508,6 +512,7 @@ Rectangle {
         const key=current ? JSON.stringify([current.id,current.path,current.pathStatus,current.durationMillis,backend.independentEditing === true ? 0 : current.adjustmentRevision,projectClipId]) : "";
         if(key===sourceIdentity) return;
         sourceIdentity=key;
+        spectrogramPreview.clear();
         if (projectRevisionConflict) processingRecipeNoticePopup.close();
         projectRevisionConflict=false;
         acceptedNarrationId="";
@@ -1174,12 +1179,15 @@ Rectangle {
 
                         SoundEditorTimeline {
                             id: editorTimeline
+                            objectName: "sourceEditorTimeline"
 
                             SplitView.fillWidth: true
                             SplitView.preferredHeight: waveformSplit.defaultWaveformHeight
                             SplitView.minimumHeight: workspace.hasSecondaryTool ? 148 : 172
                             SplitView.maximumHeight: workspace.hasSecondaryTool ? 420 : Infinity
                             toolsHost: timelineToolsHost
+                            alignedTimeAxisLeftInset: workspace.spectralFocus ? spectralView.timeAxisLeftInset : -1
+                            alignedTimeAxisRightInset: workspace.spectralFocus ? spectralView.timeAxisRightInset : -1
                             waveformLevels: workspace.waveformLevels
                             sourceDurationMillis: adjustmentDraft.sourceDurationMillis
                             trimStartMillis: adjustmentDraft.trimStartMillis
@@ -1211,6 +1219,7 @@ Rectangle {
 
                         SpectrogramView {
                             id: spectralView
+                            objectName: "sourceSpectrogram"
                             visible: workspace.spectralFocus
                             SplitView.fillWidth: true
                             SplitView.fillHeight: true

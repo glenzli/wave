@@ -20,9 +20,9 @@ Rectangle {
     property bool eraseMode: false
     property var gestureRegion: null
     readonly property var activeRegion: gestureRegion || selection
-    property real hoverHertz: 0
-    property real hoverMillis: 0
-    property bool hovered: input.containsMouse
+    readonly property real hoverHertz: frequencyAt(input.mouseY)
+    readonly property real hoverMillis: timeAt(input.mouseX)
+    readonly property bool hovered: input.containsMouse
     signal selectionChangedByUser(var value, int index)
     signal regionEdited(int index, var value)
     signal eraseRequested(var value)
@@ -32,8 +32,8 @@ Rectangle {
 
     function xAt(millis) { return (millis/durationMillis-startRatio)/Math.max(0.000001,endRatio-startRatio)*width; }
     function yAt(hertz) { return (1-Editing.frequencyRatio(hertz,lowHertz,highHertz,logarithmic))*height; }
-    function timeAt(x) { return Editing.clamp(Math.round((startRatio+Editing.clamp(x/width,0,1)*(endRatio-startRatio))*durationMillis),0,durationMillis); }
-    function frequencyAt(y) { return Math.round(Editing.hertzAt(1-y/height,lowHertz,highHertz,logarithmic)); }
+    function timeAt(x) { return Editing.clamp(Math.round((startRatio+Editing.clamp(x/Math.max(1,width),0,1)*(endRatio-startRatio))*durationMillis),0,durationMillis); }
+    function frequencyAt(y) { return Math.round(Editing.hertzAt(1-y/Math.max(1,height),lowHertz,highHertz,logarithmic)); }
     function edgeAt(value,x,y) {
         if (!value) return '';
         const left=xAt(value.startMillis), right=xAt(value.endMillis), top=yAt(value.highHertz), bottom=yAt(value.lowHertz);
@@ -116,7 +116,6 @@ Rectangle {
             if (!operation) { operation='draw'; index=-1; originalRegion=null; }
         }
         onPositionChanged: mouse => {
-            surface.hoverMillis=surface.timeAt(mouse.x); surface.hoverHertz=surface.frequencyAt(mouse.y);
             if (!pressed) return;
             if (operation==='draw') surface.gestureRegion=Editing.selection(surface.timeAt(originX),surface.timeAt(mouse.x),surface.frequencyAt(originY),surface.frequencyAt(mouse.y),surface.durationMillis);
             else if (operation==='move') surface.gestureRegion=Editing.move(originalRegion,surface.timeAt(mouse.x)-surface.timeAt(originX),surface.frequencyAt(mouse.y)-surface.frequencyAt(originY),surface.durationMillis);

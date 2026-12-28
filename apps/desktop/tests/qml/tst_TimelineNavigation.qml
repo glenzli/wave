@@ -19,8 +19,13 @@ TestCase {
         onPlayPauseRequested: ++test.plays
     }
     SignalSpy { id: fadeEdits; target: timeline; signalName: "fadeRequested" }
+    SignalSpy { id: seeks; target: timeline; signalName: "seekRequested" }
     RowLayout { id: testTransport; y: 350; width: parent.width; height: Theme.transportHeight }
-    function init() { draft.resetFromAsset();timeline.clearTimeSelection();fadeEdits.clear();plays=0;timeline.forceActiveFocus(); }
+    function init() {
+        draft.resetFromAsset();timeline.clearTimeSelection();fadeEdits.clear();seeks.clear();plays=0;timeline.forceActiveFocus();
+        timeline.alignedTimeAxisLeftInset = -1;
+        timeline.alignedTimeAxisRightInset = -1;
+    }
     function test_endpoint_gutters_keep_fade_handles_reachable() {
         timeline.fitAll();
         const surface = findChild(timeline, "sourceEditTrackSurface");
@@ -53,6 +58,16 @@ TestCase {
         compare(timeline.xToTime(x), time);
         compare(timeline.xToTime(1), Math.round(timeline.viewStartMillis));
         timeline.fitAll();
+    }
+    function test_spectral_inspector_gutter_does_not_seek() {
+        timeline.alignedTimeAxisLeftInset = 10;
+        timeline.alignedTimeAxisRightInset = 286;
+        timeline.fitAll();
+        const surface = findChild(timeline, "sourceEditTrackSurface");
+        mouseClick(surface, surface.width - 32, 40);
+        compare(seeks.count, 0);
+        mouseClick(surface, timeline.timeToX(3000000), 40);
+        compare(seeks.count, 1);
     }
     function test_timeline_tools_can_follow_the_transport() {
         const tools = findChild(timeline, "waveTimelineTools");

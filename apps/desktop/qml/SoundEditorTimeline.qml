@@ -23,6 +23,8 @@ Rectangle {
     required property bool isPlaying
     required property var draft
     property Item toolsHost: null
+    property real alignedTimeAxisLeftInset: -1
+    property real alignedTimeAxisRightInset: -1
 
     property real zoomFactor: 1.0
     property real viewStartMillis: 0.0
@@ -41,8 +43,12 @@ Rectangle {
     readonly property int minimumSelectionMillis: Math.min(1000, Math.max(50, Math.round(sourceDurationMillis / 10000)))
     readonly property real viewStartRatio: sourceDurationMillis > 0 ? viewStartMillis / sourceDurationMillis : 0
     readonly property real viewEndRatio: sourceDurationMillis > 0 ? viewEndMillis / sourceDurationMillis : 1
-    readonly property real timeAxisStart: Math.min(Theme.timelineEndPadding, trackSurface.width / 4)
-    readonly property real timeAxisWidth: trackSurface.width - 2 * timeAxisStart
+    readonly property real defaultTimeAxisInset: Math.min(Theme.timelineEndPadding, trackSurface.width / 4)
+    readonly property real timeAxisStart: alignedTimeAxisLeftInset < 0 ? defaultTimeAxisInset
+        : Math.min(alignedTimeAxisLeftInset, trackSurface.width)
+    readonly property real timeAxisRightInset: alignedTimeAxisRightInset < 0 ? defaultTimeAxisInset
+        : Math.min(alignedTimeAxisRightInset, trackSurface.width - timeAxisStart)
+    readonly property real timeAxisWidth: trackSurface.width - timeAxisStart - timeAxisRightInset
     readonly property real timeAxisEnd: timeAxisStart + timeAxisWidth
     readonly property bool hasAuthoredEnvelope: gainCentibels !== 0 || fadeInMillis > 0 || fadeOutMillis > 0
     readonly property color envelopeInk: hasAuthoredEnvelope || activeGesture === "gain" || activeGesture === "fade"
@@ -155,7 +161,7 @@ Rectangle {
         }
         // Hold the edge time across its gutter and retain motion from captured drags beyond the widget.
         const position = clamp(x - timeAxisStart, 0, timeAxisWidth);
-        const overshoot = x - clamp(x, 0, trackSurface.width);
+        const overshoot = x - clamp(x, 0, trackInput.width);
         const millis = viewStartMillis + (position + overshoot) / timeAxisWidth * viewDurationMillis;
         return Math.round(clamp(millis, 0, sourceDurationMillis));
     }
@@ -308,6 +314,8 @@ Rectangle {
     onGainCentibelsChanged: envelopeCanvas.requestPaint()
     onViewStartMillisChanged: envelopeCanvas.requestPaint()
     onViewDurationMillisChanged: envelopeCanvas.requestPaint()
+    onTimeAxisStartChanged: envelopeCanvas.requestPaint()
+    onTimeAxisWidthChanged: envelopeCanvas.requestPaint()
     onEnvelopeInkChanged: envelopeCanvas.requestPaint()
     onPlaybackPositionMillisChanged: {
         if (!isPlaying || !followPlayhead || zoomFactor <= 1) {
@@ -550,7 +558,7 @@ Rectangle {
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.leftMargin: timeline.timeAxisStart
-                anchors.rightMargin: timeline.timeAxisStart
+                anchors.rightMargin: timeline.timeAxisRightInset
                 y: timeline.gainToY(0)
                 height: 1
                 color: Theme.borderStrong
@@ -559,7 +567,7 @@ Rectangle {
 
             Text {
                 anchors.right: parent.right
-                anchors.rightMargin: timeline.timeAxisStart + 4
+                anchors.rightMargin: timeline.timeAxisRightInset + 4
                 y: timeline.gainToY(0) - height - 3
                 text: "0 dB"
                 color: Theme.textDisabled
@@ -570,7 +578,7 @@ Rectangle {
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.leftMargin: timeline.timeAxisStart
-                anchors.rightMargin: timeline.timeAxisStart
+                anchors.rightMargin: timeline.timeAxisRightInset
                 anchors.verticalCenter: parent.verticalCenter
                 height: Math.max(64, parent.height - 28)
                 levels: timeline.waveformLevels
@@ -600,6 +608,7 @@ Rectangle {
                 property bool draggedSelection: false
 
                 anchors.fill: parent
+                anchors.rightMargin: timeline.alignedTimeAxisRightInset < 0 ? 0 : timeline.timeAxisRightInset
                 z: 1
                 enabled: timeline.enabled
                 acceptedButtons: Qt.LeftButton
@@ -946,7 +955,7 @@ Rectangle {
             Layout.fillWidth: true
             Layout.preferredHeight: timeline.showNavigator ? 34 : 0
             Layout.leftMargin: timeline.timeAxisStart
-            Layout.rightMargin: timeline.timeAxisStart
+            Layout.rightMargin: timeline.timeAxisRightInset
             spacing: 10
             visible: timeline.showNavigator
 

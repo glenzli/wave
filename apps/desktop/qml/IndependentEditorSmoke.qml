@@ -1,6 +1,7 @@
 //! Opt-in packaged integration: private source admission, editing, portable save,
 //! multitrack export and the same rendering after reopening a moved project.
 import QtQuick
+import "SpectralEditing.js" as SpectralEditing
 Item {
     id: smoke
     required property var shell
@@ -8,6 +9,11 @@ Item {
     required property var assembly
     required property string fixtureRoot
     required property bool reopening
+    readonly property bool spectralValidation: waveAssistantTestCase.startsWith("spectral-")
+    property var spectrumView: null
+    property var spectrumTimeline: null
+    property var spectrumSurface: null
+    property real spectrumStarted: 0
     property int stage: 0
     property int ticks: 0
     property string reportJson: ""
@@ -299,7 +305,213 @@ Item {
         require(assembly.authoredJson(assembly.document) === before, "batch editing changed originals after undo");
         facts.batchEditing = {selection: true, move: true, duplicate: true, split: true, ripple: true, undoRedo: true};
     }
+    function finishSpectrum() {
+        reportJson = JSON.stringify({ok:true, facts:facts});
+    }
+
+    function exportSpectrum(name) {
+        if (!editor.exportDialog.visible) editor.openExport();
+        editor.exportDialog.debugExport("file://" + fixtureRoot + "/" + name,
+            {format:"wav_pcm24", sampleRate:48000, channels:2});
+        require(renderExporter.running, renderExporter.errorText || "spectral export did not start");
+    }
+
+    function spectralStep() {
+        const sourceName = "Engineering A.wav";
+        const edited = waveAssistantTestCase === "spectral-reopen";
+        switch (stage) {
+        case 0: {
+            if (!shell.ready || independentEditor.busy || shell.assets.length < 2) return;
+            const source = shell.assets.findIndex(asset => asset.path.endsWith("/" + sourceName));
+            require(source >= 0, "the synthetic test source is missing");
+            shell.chooseSource(source);
+            stage = 200;
+            return;
+        }
+        case 200:
+            if (!editor.hasAsset) return;
+            spectrumView = itemNamed(editor, "sourceSpectrogram");
+            spectrumTimeline = itemNamed(editor, "sourceEditorTimeline");
+            spectrumSurface = itemNamed(spectrumView, "spectralSurface");
+            require(spectrumView && spectrumTimeline && spectrumSurface, "the native spectral panel is missing");
+            facts.sourceMillis = editor.adjustment.sourceDurationMillis;
+            facts.selectedRange = {startMillis:110000, endMillis:112000, lowHertz:1250, highHertz:1450};
+            if (edited) {
+                facts.reopenedRepair = editor.adjustment.spectralRepair.regions[0];
+                require(facts.reopenedRepair?.startMillis === 110000 && facts.reopenedRepair?.highHertz === 1450,
+                    "the saved spectral repair did not reopen");
+                exportSpectrum("Reopened repair.wav");
+                stage = 209;
+                return;
+            }
+            spectrumView.logarithmic = false;
+            spectrumStarted = Date.now();
+            editor.spectralFocus = true;
+            stage = 201;
+            return;
+        case 201:
+            require(!spectrogramPreview.errorText, spectrogramPreview.errorText);
+            if (!spectrogramPreview.imageUrl) return;
+            facts.overviewMillis = Date.now() - spectrumStarted;
+            facts.overview = spectrogramPreview.imageUrl;
+            if (waveAssistantTestCase === "spectral-benchmark") { finishSpectrum(); return; }
+            spectrumTimeline.zoomFactor = facts.sourceMillis / 70000;
+            spectrumTimeline.setViewStart(180000,true);
+            spectrumStarted = Date.now();
+            stage = 202;
+            return;
+        case 202:
+            if (Date.now() - spectrumStarted < 210) return;
+            for (let index = 0; index < 24; ++index) {
+                spectrumTimeline.zoomFactor = facts.sourceMillis / 10000;
+                spectrumTimeline.setViewStart(20000 + index * 2100,true);
+                spectrumView.logarithmic = index % 2 !== 0;
+                spectrumView.windowFrames = index % 2 ? 8192 : 2048;
+            }
+            spectrumTimeline.setViewStart(106000,true);
+            spectrumView.lowHertz = 1000;
+            spectrumView.highHertz = 1800;
+            spectrumView.logarithmic = false;
+            spectrumView.windowFrames = 8192;
+            require(!spectrogramPreview.imageUrl, "the obsolete image remained visible under the new frequency grid");
+            stage = 203;
+            return;
+        case 203: {
+            require(!spectrogramPreview.errorText, spectrogramPreview.errorText);
+            if (!spectrogramPreview.imageUrl) return;
+            facts.finalImage = spectrogramPreview.imageUrl;
+            editor.refreshAsset();
+            facts.keptImageOnRefresh = spectrogramPreview.imageUrl === facts.finalImage && !spectrogramPreview.running;
+            facts.viewport = {startMillis:spectrumTimeline.viewStartMillis, endMillis:spectrumTimeline.viewStartMillis + spectrumTimeline.viewDurationMillis,
+                lowHertz:spectrumView.lowHertz, highHertz:spectrumView.highHertz, fft:spectrumView.windowFrames};
+            const waveform = itemNamed(spectrumTimeline, "sourceEditTrackSurface");
+            require(waveform, "the waveform time axis is missing");
+            facts.axisAlignmentPixels = [facts.viewport.startMillis, 110000, facts.viewport.endMillis].map(millis =>
+                Math.abs(waveform.mapToItem(editor, spectrumTimeline.timeToX(millis), 0).x
+                    - spectrumSurface.mapToItem(editor, spectrumSurface.xAt(millis), 0).x));
+            require(facts.axisAlignmentPixels.every(pixels => pixels < 1), "the waveform and spectrum disagree on horizontal time");
+            const range = facts.selectedRange;
+            const selection = SpectralEditing.selection(spectrumSurface.timeAt(spectrumSurface.xAt(range.startMillis)),
+                spectrumSurface.timeAt(spectrumSurface.xAt(range.endMillis)),
+                spectrumSurface.frequencyAt(spectrumSurface.yAt(range.lowHertz)),
+                spectrumSurface.frequencyAt(spectrumSurface.yAt(range.highHertz)), facts.sourceMillis);
+            require(Object.keys(range).every(key => selection[key] === range[key]), "the visible time or frequency axis disagrees with the repair");
+            spectrumSurface.selectionChangedByUser(selection,-1);
+            editor.adjustment.setTrimRange(108000,114000);
+            exportSpectrum("Unedited selection.wav");
+            stage = 204;
+            return;
+        }
+        case 204: {
+            if (renderExporter.running) return;
+            require(renderExporter.hasResult, renderExporter.errorText);
+            editor.exportDialog.close();
+            const apply = itemNamed(spectrumView,"applySpectralSelection");
+            require(apply && apply.enabled, "the local spectral repair action is unavailable");
+            apply.clicked();
+            require(editor.adjustment.spectralRepair.regions.length === 1, "the repair did not enter the draft");
+            editor.undo();
+            require(editor.adjustment.spectralRepair.regions.length === 0, "undo did not remove the repair");
+            facts.selectionAfterUndo = spectrumView.selection;
+            editor.redo();
+            require(editor.adjustment.spectralRepair.regions.length === 1, "redo did not restore the repair");
+            facts.selectedRepairAfterRedo = spectrumView.selectedIndex;
+            player.volume = 0;
+            spectrumView.auditionRequested(editor.adjustment.spectralRepair.regions[0],false);
+            require(player.playing, "the repair did not start auditioning");
+            stage = 205;
+            return;
+        }
+        case 205: {
+            if (player.position < 110050) return;
+            if (!facts.framesWhileAnalyzing) {
+                player.armAuditionContinuityCheck();
+                spectrumTimeline.fitAll();
+                require(spectrogramPreview.running, "the background analysis did not start during audition");
+                spectrumStarted = Date.now();
+                stage = 211;
+                return;
+            }
+            const cursor = player.position;
+            editor.setOriginalAudition(true);
+            require(player.playing && Math.abs(player.position - cursor) < 125, "original audition moved the source cursor");
+            editor.setOriginalAudition(false);
+            require(player.playing && Math.abs(player.position - cursor) < 125, "returning to the repair moved the source cursor");
+            spectrumView.auditionRequested(editor.adjustment.spectralRepair.regions[0],true);
+            require(player.playing && editor.diagnosticMode === "source-band", "the source-band audition did not start");
+            editor.spectralFocus = false;
+            facts.diagnosticContinuedAfterLeaving = player.playing && editor.diagnosticMode === "source-band";
+            player.stop();
+            editor.spectralFocus = true;
+            exportSpectrum("Edited selection.wav");
+            stage = 206;
+            return;
+        }
+        case 206:
+            if (renderExporter.running) return;
+            require(renderExporter.hasResult,renderExporter.errorText);
+            editor.exportDialog.close();
+            require(shell.flushDrafts(), "the spectral repair could not be checkpointed");
+            shell.saveProjectTo("file://" + fixtureRoot + "/Spectral repair.wave");
+            stage = 207;
+            return;
+        case 207: {
+            if (independentEditor.busy || !independentEditor.projectPath.endsWith("/Spectral repair.wave")) return;
+            const second = shell.assets.findIndex(asset => asset.path.endsWith("/Engineering B.wav"));
+            shell.chooseSource(second);
+            require(editor.adjustment.spectralRepair.regions.length === 0 && !spectrumView.selection,
+                "the spectral selection or repair leaked into another asset");
+            facts.otherAssetClean = true;
+            require(!spectrogramPreview.imageUrl, "the old source image survived the asset switch");
+            spectrumTimeline.zoomFactor = editor.adjustment.sourceDurationMillis / 10000;
+            spectrumTimeline.setViewStart(10000,true);
+            spectrumView.lowHertz = 4800;
+            spectrumView.highHertz = 5600;
+            stage = 208;
+            return;
+        }
+        case 208: {
+            require(!spectrogramPreview.errorText,spectrogramPreview.errorText);
+            if (!spectrogramPreview.imageUrl) return;
+            facts.otherImage = spectrogramPreview.imageUrl;
+            const first = shell.assets.findIndex(asset => asset.path.endsWith("/Engineering A.wav"));
+            shell.chooseSource(first);
+            const repair = editor.adjustment.spectralRepair.regions[0];
+            require(repair?.startMillis === 110000 && repair.endMillis === 112000 && !spectrumView.selection,
+                "returning from the shorter source changed the repair or kept the other selection");
+            facts.returnedSourceRepair = repair;
+            spectrumTimeline.zoomFactor = facts.sourceMillis / 10000;
+            spectrumTimeline.setViewStart(106000,true);
+            spectrumView.lowHertz = 1000;
+            spectrumView.highHertz = 1800;
+            itemNamed(spectrumView,"spectralRegionPicker").activated(1);
+            stage = 210;
+            return;
+        }
+        case 210:
+            require(!spectrogramPreview.errorText,spectrogramPreview.errorText);
+            if (!spectrogramPreview.imageUrl) return;
+            require(spectrumView.selectedIndex === 0 && spectrumView.selection.startMillis === 110000,
+                "the saved repair could not be selected again after returning to its source");
+            finishSpectrum();
+            return;
+        case 211:
+            if (Date.now() - spectrumStarted < 300) return;
+            facts.framesWhileAnalyzing = player.finishAuditionContinuityCheck();
+            require(player.playing && player.position > 110250 && facts.framesWhileAnalyzing.missing_frames === 0,
+                "the spectral overview interrupted the active audio device");
+            stage = 205;
+            return;
+        case 209:
+            if (renderExporter.running) return;
+            require(renderExporter.hasResult,renderExporter.errorText);
+            finishSpectrum();
+            return;
+        }
+    }
+
     function step() {
+        if (spectralValidation) { spectralStep(); return; }
         switch(stage) {
         case 0:
             if (independentEditor.busy || shell.assets.length < 2) return;
@@ -601,8 +813,8 @@ Item {
             reportJson=JSON.stringify({ok:true,reopening:reopening,facts:facts});break;
         }
     }
-    Timer { interval: 250; repeat: true; running: smoke.fixtureRoot.length>0 && !smoke.reportJson; onTriggered: {
-        try { if(++smoke.ticks>240) throw new Error('independent editor workflow timed out'); smoke.step(); }
+    Timer { interval: smoke.spectralValidation ? 25 : 250; repeat: true; running: smoke.fixtureRoot.length>0 && !smoke.reportJson; onTriggered: {
+        try { if(++smoke.ticks>(smoke.spectralValidation ? 4800 : 240)) throw new Error('independent editor workflow timed out'); smoke.step(); }
         catch(error) { player.stop(); smoke.reportJson=JSON.stringify({ok:false,stage:smoke.stage,error:String(error),facts:smoke.facts}); }
     } }
 }

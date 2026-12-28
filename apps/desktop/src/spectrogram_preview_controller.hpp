@@ -5,6 +5,7 @@
 #include <QFutureWatcher>
 #include <QObject>
 #include <QString>
+#include <QTimer>
 #include <optional>
 #include <stop_token>
 
@@ -45,14 +46,17 @@ class SpectrogramPreviewController : public QObject {
         QString path;
         QString identity;
         echo::audio::SpectrogramDetailRequest detail;
-        std::uint64_t generation;
+
+        bool operator==(const Request&) const = default;
     };
     void startPending();
     QString image_url_;
     QString error_text_;
     std::uint64_t generation_ = 0;
     bool running_ = false;
-    std::optional<Request> pending_;
+    std::optional<Request> requested_;
+    bool pending_ = false;
+    QTimer debounce_;
     QFutureWatcher<QString>* watcher_ = nullptr;
     std::stop_source cancellation_;
 };

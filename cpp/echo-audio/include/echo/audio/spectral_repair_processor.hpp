@@ -99,6 +99,7 @@ class SpectralRepairStream {
     std::size_t input_frames_ = 0;
     std::size_t priming_frames_ = 0;
     std::vector<float> overlap_add_;
+    std::vector<float> repair_overlap_add_;
     std::vector<float> normalization_;
     std::vector<float> ready_;
     std::size_t ready_offset_frames_ = 0;

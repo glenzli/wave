@@ -3,6 +3,7 @@
 #include "convolution/signalsmith_audiofft_adapter.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <numbers>
@@ -118,7 +119,10 @@ SpectralRepairStream::SpectralRepairStream(
         window_[frame] = 0.5F - 0.5F * std::cos(phase);
     }
     input_.resize(SpectralRepairProcessor::kWindowFrames * channel_count_);
-    overlap_add_.assign(SpectralRepairProcessor::kWindowFrames * channel_count_, 0.0F);
+    if (noise_reducer_)
+        overlap_add_.assign(input_.size(), 0.0F);
+    if (!regions_.empty())
+        repair_overlap_add_.assign(input_.size(), 0.0F);
     normalization_.assign(SpectralRepairProcessor::kWindowFrames, 0.0F);
 }
 
@@ -128,6 +132,7 @@ void SpectralRepairStream::reset() {
     input_frames_ = 0;
     priming_frames_ = 0;
     std::fill(overlap_add_.begin(), overlap_add_.end(), 0.0F);
+    std::fill(repair_overlap_add_.begin(), repair_overlap_add_.end(), 0.0F);
     std::fill(normalization_.begin(), normalization_.end(), 0.0F);
     ready_.clear();
     ready_offset_frames_ = 0;
@@ -204,26 +209,39 @@ void SpectralRepairStream::finish() {
 }
 
 void SpectralRepairStream::process_window() {
-    audiofft::AudioFFT fft;
-    fft.init(SpectralRepairProcessor::kWindowFrames);
-    std::vector<float> frame(SpectralRepairProcessor::kWindowFrames);
-    std::vector<float> real(kSpectrumBins * channel_count_);
-    std::vector<float> imaginary(kSpectrumBins * channel_count_);
-    std::vector<float> powers(kSpectrumBins, 0);
-    constexpr float scale = 4.0F / static_cast<float>(SpectralRepairProcessor::kWindowFrames);
     const float source_millis =
         static_cast<float>(
             static_cast<double>(next_output_source_frame_)
             + SpectralRepairProcessor::kWindowFrames / 2 - static_cast<double>(priming_frames_)
         )
         * 1000.0F / static_cast<float>(sample_rate_);
+    const bool repair_window =
+        std::any_of(regions_.begin(), regions_.end(), [&](const auto& region) {
+            return region.attenuation_centibels != 0
+                   && source_millis >= static_cast<float>(region.start_millis)
+                   && source_millis <= static_cast<float>(region.end_millis);
+        });
+    for (std::size_t index = 0; index < window_.size(); ++index)
+        normalization_[index] += window_[index] * window_[index];
+    // The unchanged source does not need an FFT round trip. Reconstruct only
+    // the spectral correction unless a learned noise profile also runs globally.
+    if (!repair_window && !noise_reducer_)
+        return;
+
+    audiofft::AudioFFT fft;
+    fft.init(SpectralRepairProcessor::kWindowFrames);
+    std::vector<float> frame(SpectralRepairProcessor::kWindowFrames);
+    std::vector<float> real(kSpectrumBins * channel_count_);
+    std::vector<float> imaginary(kSpectrumBins * channel_count_);
+    std::vector<float> powers(noise_reducer_ ? kSpectrumBins : 0, 0);
+    constexpr float scale = 4.0F / static_cast<float>(SpectralRepairProcessor::kWindowFrames);
     for (std::size_t channel = 0; channel < channel_count_; ++channel) {
         for (std::size_t index = 0; index < frame.size(); ++index)
             frame[index] = input_[index * channel_count_ + channel] * window_[index];
         auto* re = real.data() + channel * kSpectrumBins;
         auto* im = imaginary.data() + channel * kSpectrumBins;
         fft.fft(frame.data(), re, im);
-        for (std::size_t bin = 0; bin < kSpectrumBins; ++bin)
+        for (std::size_t bin = 0; bin < powers.size(); ++bin)
             powers[bin] =
                 std::max(powers[bin], (re[bin] * re[bin] + im[bin] * im[bin]) * scale * scale);
     }
@@ -231,23 +249,30 @@ void SpectralRepairStream::process_window() {
     for (std::size_t channel = 0; channel < channel_count_; ++channel) {
         auto* re = real.data() + channel * kSpectrumBins;
         auto* im = imaginary.data() + channel * kSpectrumBins;
-        for (std::size_t bin = 0; bin < kSpectrumBins; ++bin) {
-            const float gain = bin_gain(
-                                   source_millis,
-                                   static_cast<float>(bin) * static_cast<float>(sample_rate_)
-                                       / static_cast<float>(SpectralRepairProcessor::kWindowFrames),
-                                   regions_
-                               )
-                               * (noise_gains.empty() ? 1.0F : noise_gains[bin]);
-            re[bin] *= gain;
-            im[bin] *= gain;
+        const auto add_window = [&](std::vector<float>& output) {
+            fft.ifft(frame.data(), re, im);
+            for (std::size_t index = 0; index < frame.size(); ++index)
+                output[index * channel_count_ + channel] += frame[index] * window_[index];
+        };
+        if (noise_reducer_) {
+            for (std::size_t bin = 0; bin < noise_gains.size(); ++bin) {
+                re[bin] *= noise_gains[bin];
+                im[bin] *= noise_gains[bin];
+            }
+            add_window(overlap_add_);
         }
-        fft.ifft(frame.data(), re, im);
-        for (std::size_t index = 0; index < frame.size(); ++index)
-            overlap_add_[index * channel_count_ + channel] += frame[index] * window_[index];
+        if (repair_window) {
+            for (std::size_t bin = 0; bin < kSpectrumBins; ++bin) {
+                const float frequency =
+                    static_cast<float>(bin) * static_cast<float>(sample_rate_)
+                    / static_cast<float>(SpectralRepairProcessor::kWindowFrames);
+                const float correction = bin_gain(source_millis, frequency, regions_) - 1.0F;
+                re[bin] *= correction;
+                im[bin] *= correction;
+            }
+            add_window(repair_overlap_add_);
+        }
     }
-    for (std::size_t index = 0; index < frame.size(); ++index)
-        normalization_[index] += window_[index] * window_[index];
 }
 
 void SpectralRepairStream::emit_hop() {
@@ -263,11 +288,39 @@ void SpectralRepairStream::emit_hop() {
                             : SpectralRepairProcessor::kHopFrames;
     const std::size_t ready_frames = ready_.size() / channel_count_;
     ready_.resize((ready_frames + emitted_frames) * channel_count_);
+    std::array<float, SpectralRepairProcessor::kHopFrames> repair_mix{};
+    const auto source_frame = [this](std::uint64_t millis) {
+        return (millis * sample_rate_ + 999) / 1000;
+    };
+    const auto first = next_output_source_frame_;
+    for (const auto& region : regions_) {
+        if (region.attenuation_centibels == 0)
+            continue;
+        const auto start = source_frame(region.start_millis);
+        const auto end = source_frame(region.end_millis);
+        const auto ramp = std::max<std::uint64_t>(
+            1,
+            std::min<std::uint64_t>(SpectralRepairProcessor::kHopFrames, (end - start) / 2)
+        );
+        for (auto frame = std::max(first, start); frame < std::min(first + emitted_frames, end);
+             ++frame) {
+            const auto distance = std::min(frame - start, end - 1 - frame);
+            const float t = static_cast<float>(std::min(distance, ramp)) / static_cast<float>(ramp);
+            // Taper the STFT contribution inside the selected interval to keep its edges
+            // continuous.
+            auto& weight = repair_mix[frame - first];
+            weight = std::max(weight, t * t * (3.0F - 2.0F * t));
+        }
+    }
     for (std::size_t frame = 0; frame < emitted_frames; ++frame) {
         const float divisor = normalization_[frame];
         for (std::size_t channel = 0; channel < channel_count_; ++channel) {
-            ready_[(ready_frames + frame) * channel_count_ + channel] =
-                divisor > 1.0E-6F ? overlap_add_[frame * channel_count_ + channel] / divisor : 0.0F;
+            const auto index = frame * channel_count_ + channel;
+            float value =
+                noise_reducer_ && divisor > 1.0E-6F ? overlap_add_[index] / divisor : input_[index];
+            if (repair_mix[frame] > 0 && divisor > 1.0E-6F)
+                value += repair_overlap_add_[index] / divisor * repair_mix[frame];
+            ready_[ready_frames * channel_count_ + index] = value;
         }
     }
     const std::size_t hop_samples = SpectralRepairProcessor::kHopFrames * channel_count_;
@@ -276,20 +329,19 @@ void SpectralRepairStream::emit_hop() {
         input_.end(),
         input_.begin()
     );
-    std::move(
-        overlap_add_.begin() + static_cast<std::ptrdiff_t>(hop_samples),
-        overlap_add_.end(),
-        overlap_add_.begin()
-    );
+    const auto advance_overlap = [hop_samples](std::vector<float>& overlap) {
+        if (overlap.empty())
+            return;
+        const auto hop = static_cast<std::ptrdiff_t>(hop_samples);
+        std::move(overlap.begin() + hop, overlap.end(), overlap.begin());
+        std::fill(overlap.end() - hop, overlap.end(), 0.0F);
+    };
+    advance_overlap(overlap_add_);
+    advance_overlap(repair_overlap_add_);
     std::move(
         normalization_.begin() + static_cast<std::ptrdiff_t>(SpectralRepairProcessor::kHopFrames),
         normalization_.end(),
         normalization_.begin()
-    );
-    std::fill(
-        overlap_add_.end() - static_cast<std::ptrdiff_t>(hop_samples),
-        overlap_add_.end(),
-        0.0F
     );
     std::fill(
         normalization_.end() - static_cast<std::ptrdiff_t>(SpectralRepairProcessor::kHopFrames),

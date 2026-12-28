@@ -5,11 +5,9 @@
 #include "echo/audio/playback.hpp"
 
 #include <algorithm>
-#include <chrono>
 #include <cmath>
 #include <numbers>
 #include <stdexcept>
-#include <thread>
 
 namespace echo::audio {
 
@@ -49,7 +47,7 @@ SpectrogramDetail build_spectrogram_detail(
     PlaybackSession session(
         path,
         adjustment,
-        {.apply_output_guard = false, .collect_metering = false}
+        {.apply_output_guard = false, .collect_metering = false, .offline_buffering = true}
     );
     const std::size_t channels = session.channel_count();
     const std::size_t bins = window_size / 2 + 1;
@@ -155,15 +153,13 @@ SpectrogramDetail build_spectrogram_detail(
         }
     };
     while (!cancellation.stop_requested() && center < end) {
-        const auto count = session.read(buffer.data(), 4'096);
+        // Analysis can wait for its producer without polling a device-sized ring.
+        const auto count = session.read_for_render(buffer.data(), 4'096);
         for (std::size_t index = 0; index < count && center < end; ++index) {
             consume(buffer.data() + index * channels);
         }
-        if (count == 0) {
-            if (session.is_ended() || session.is_stopped())
-                break;
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        }
+        if (count == 0 && (session.is_ended() || session.is_stopped()))
+            break;
     }
     while (!cancellation.stop_requested() && center < end)
         consume(nullptr);

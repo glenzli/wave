@@ -28,6 +28,11 @@ TestCase {
     function init() {
         view.anchors.rightMargin = 0;
         view.anchors.bottomMargin = 0;
+        view.viewStartRatio = 0;
+        view.viewEndRatio = 1;
+        view.lowHertz = 20;
+        view.highHertz = 24000;
+        view.logarithmic = true;
         draft.asset=null;
         const asset=draft.assetSnapshot(); asset.durationMillis=8000; asset.trimEndMillis=8000; asset.id="fixture"; draft.asset=asset;
         draft.clearSpectralRepairRegions(); view.resetSelection(); view.noiseTools=false; captureSpy.clear(); wait(20);
@@ -71,6 +76,23 @@ TestCase {
         tryCompare(apply, "enabled", true);
         mouseClick(apply);
         compare(draft.spectralRepair.regions.length, 1);
+    }
+    function test_stationary_pointer_follows_time_and_frequency_viewport() {
+        view.viewEndRatio = 0.75;
+        view.logarithmic = false;
+        view.lowHertz = 100;
+        view.highHertz = 1100;
+        const surface = findChild(view, "spectralSurface");
+        mouseMove(surface, 160, 80);
+        tryCompare(surface, "hovered", true);
+        const millis = surface.hoverMillis;
+        const hertz = surface.hoverHertz;
+        view.viewStartRatio = 0.25;
+        view.viewEndRatio = 1;
+        view.lowHertz = 200;
+        view.highHertz = 1200;
+        compare(surface.hoverMillis, millis + 2000);
+        compare(surface.hoverHertz, hertz + 100);
     }
     function test_move_resize_and_single_undo() {
         view.setSelection({startMillis:1000,endMillis:3000,lowHertz:500,highHertz:3000,attenuationCentibels:2400,timeFeatherMillis:24,frequencyFeatherHertz:40},-1);

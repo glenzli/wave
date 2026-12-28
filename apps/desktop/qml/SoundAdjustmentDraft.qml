@@ -239,10 +239,12 @@ QtObject {
 
     function copySpectralRepair(value: var): var {
         const source = value || {};
+        // A source change can call this before the duration binding has re-evaluated.
+        const duration = asset ? Math.max(0, Number(asset.durationMillis)) : 0;
         const regions = (source.regions || []).slice(0, 64)
-            .map(value => SpectralEditing.region(value, sourceDurationMillis)).filter(value => value !== null);
+            .map(value => SpectralEditing.region(value, duration)).filter(value => value !== null);
         const result = { enabled: source.enabled === undefined ? true : Boolean(source.enabled), regions: regions };
-        const profile = NoiseEditing.copy(source.noiseProfile,sourceDurationMillis);
+        const profile = NoiseEditing.copy(source.noiseProfile,duration);
         if(profile) result.noiseProfile=profile;
         return result;
     }

@@ -42,6 +42,10 @@ int main(int argc,char** argv) {
         for(int request=0;request<20;++request)
             controller.requestViewport(source,QString::number(request),0,1000,20,24000,request%2==0,8192,-96,0);
         settle(controller);require(!controller.imageUrl().isEmpty(),"latest viewport did not complete");
+        const auto completed = controller.imageUrl();
+        controller.requestViewport(source,"19",0,1000,20,24000,false,8192,-96,0);
+        require(!controller.running() && controller.imageUrl() == completed,
+                "refreshing the same viewport discarded its ready image");
         const auto encoded=controller.imageUrl().section(',',1).toLatin1();
         const auto image=QImage::fromData(QByteArray::fromBase64(encoded));
         require(image.width()==1024 && image.height()==384,"viewport dimensions changed");

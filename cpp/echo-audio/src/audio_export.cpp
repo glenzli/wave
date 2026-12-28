@@ -380,23 +380,29 @@ OfflineRenderResult AudioExporter::render(
     PlaybackSession session(
         path,
         adjustment,
-        {.apply_output_guard = false, .collect_metering = false}
+        {.apply_output_guard = false, .collect_metering = false, .offline_buffering = true}
     );
-    std::vector<float> samples(8192);
+    constexpr std::size_t chunk_frames = 4096;
+    std::vector<float> samples(chunk_frames * 2);
     return encode(
         [&]() -> std::span<const float> {
-            for (;;) {
+            std::size_t filled = 0;
+            // Keep encoder and dither chunk boundaries independent of producer scheduling.
+            while (filled < chunk_frames) {
                 if (callbacks.cancelled && callbacks.cancelled())
                     throw OfflineRenderCancelled();
-                const auto frames = session.read(samples.data(), 4096);
-                if (frames)
-                    return {samples.data(), frames * 2};
+                const auto frames =
+                    session.read_for_render(samples.data() + filled * 2, chunk_frames - filled);
+                if (frames) {
+                    filled += frames;
+                    continue;
+                }
                 if (session.is_ended() && session.buffered_frames() == 0)
-                    return {};
+                    break;
                 if (session.is_stopped())
                     throw std::runtime_error("audio decoding stopped before delivery completed");
-                std::this_thread::sleep_for(std::chrono::milliseconds(1));
             }
+            return {samples.data(), filled * 2};
         },
         session.output_frame_count(),
         sink,

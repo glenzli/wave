@@ -33,6 +33,8 @@ Rectangle {
     property int floorDecibels: -96
     property int selectedIndex: -1
     property var selection: null
+    property bool followsSavedRegion: false
+    property int lastRegionCount: 0
     property bool showPostEffects: false
     property bool noiseTools: false
     property var noiseSettings: null
@@ -48,6 +50,8 @@ Rectangle {
     signal noiseAuditionRequested(bool residue)
     readonly property bool hasOverview: imageUrl.length>0
     readonly property bool hasSelection: selection!==null
+    readonly property real timeAxisLeftInset: body.x + plots.x + plotColumn.x + surface.x
+    readonly property real timeAxisRightInset: width - timeAxisLeftInset - surface.width
     signal viewportChanged()
     signal regionUpdated(int index, var value)
     signal regionsAppended(var values)
@@ -65,8 +69,12 @@ Rectangle {
     implicitHeight: 490
     clip: true
 
-    function resetSelection() { selectedIndex=-1; selection=null; lowHertz=20; highHertz=24000; }
-    function setSelection(value,index) { selectedIndex=index; selection=value; }
+    function resetSelection() { setSelection(null,-1); lowHertz=20; highHertz=24000; }
+    function setSelection(value,index) {
+        followsSavedRegion = index >= 0;
+        selectedIndex = index;
+        selection = value;
+    }
     function editField(key,value) {
         if (!selection) return;
         const next=Object.assign({},selection); next[key]=value;
@@ -76,7 +84,8 @@ Rectangle {
     function applySelection() {
         if (!selection || regions.length>=64 || renderedEraseMode) return;
         const index=regions.length;
-        regionsAppended([selection]); selectedIndex=index;
+        regionsAppended([selection]);
+        if (index < regions.length) setSelection(regions[index],index);
     }
     function addHarmonics(count) {
         if (!selection || renderedEraseMode) return;
@@ -94,7 +103,17 @@ Rectangle {
         const padding=Math.max(20,(selection.highHertz-selection.lowHertz)*0.5);
         lowHertz=Math.max(20,Math.floor(selection.lowHertz-padding)); highHertz=Math.min(24000,Math.ceil(selection.highHertz+padding));
     }
-    onRegionsChanged: { if(selectedIndex>=regions.length) {selectedIndex=-1; selection=null;} else if(selectedIndex>=0) selection=regions[selectedIndex]; }
+    onRegionsChanged: {
+        const countChanged = lastRegionCount !== regions.length;
+        lastRegionCount = regions.length;
+        if (!followsSavedRegion || !selection) return;
+        if (countChanged || selectedIndex < 0) {
+            selectedIndex = regions.findIndex(region => region.startMillis === selection.startMillis
+                && region.endMillis === selection.endMillis && region.lowHertz === selection.lowHertz
+                && region.highHertz === selection.highHertz);
+        }
+        if (selectedIndex >= 0) selection = regions[selectedIndex];
+    }
     onLowHertzChanged: viewportChanged()
     onHighHertzChanged: viewportChanged()
     onLogarithmicChanged: viewportChanged()
@@ -102,9 +121,10 @@ Rectangle {
     onFloorDecibelsChanged: viewportChanged()
     onViewStartRatioChanged: viewportChanged()
     onViewEndRatioChanged: viewportChanged()
-    onRenderedEraseModeChanged: { selectedIndex=-1; selection=null; }
+    onRenderedEraseModeChanged: setSelection(null,-1)
 
     ColumnLayout {
+        id: body
         anchors.fill: parent; anchors.margins: 10; spacing: 8
         RowLayout {
             Layout.fillWidth: true; spacing: 8
@@ -171,8 +191,10 @@ Rectangle {
             }
         }
         RowLayout {
+            id: plots
             Layout.fillWidth: true; Layout.fillHeight: true; spacing: 10
             ColumnLayout {
+                id: plotColumn
                 Layout.fillWidth: true; Layout.fillHeight: true; spacing: 5
                 SpectralRepairSurface {
                     id: surface; objectName: 'spectralSurface'

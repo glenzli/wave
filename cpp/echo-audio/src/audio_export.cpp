@@ -74,6 +74,43 @@ struct SwrDeleter {
         swr_free(&value);
     }
 };
+using DeliveryConverter = std::unique_ptr<SwrContext, SwrDeleter>;
+
+DeliveryConverter delivery_converter(
+    const AVChannelLayout& layout,
+    AVSampleFormat sample_format,
+    int sample_rate,
+    std::uint16_t bit_depth
+) {
+    SwrContext* raw = nullptr;
+    AVChannelLayout input = AV_CHANNEL_LAYOUT_STEREO;
+    const int status = swr_alloc_set_opts2(
+        &raw,
+        &layout,
+        sample_format,
+        sample_rate,
+        &input,
+        AV_SAMPLE_FMT_FLT,
+        48000,
+        0,
+        nullptr
+    );
+    DeliveryConverter swr(raw);
+    require_ffmpeg(status, "configure delivery conversion");
+    if (bit_depth == 16 || bit_depth == 24) {
+        require_ffmpeg(
+            av_opt_set_int(swr.get(), "dither_method", SWR_DITHER_TRIANGULAR, 0),
+            "configure dither"
+        );
+        require_ffmpeg(
+            av_opt_set_int(swr.get(), "output_sample_bits", bit_depth, 0),
+            "configure delivery precision"
+        );
+    }
+    require_ffmpeg(swr_init(swr.get()), "start delivery conversion");
+    return swr;
+}
+
 struct FifoDeleter {
     void operator()(AVAudioFifo* value) const {
         av_audio_fifo_free(value);
@@ -171,34 +208,12 @@ OfflineRenderResult encode(
     const int header_status = avformat_write_header(format.get(), &options);
     av_dict_free(&options);
     require_ffmpeg(header_status, "write delivery header");
-    SwrContext* raw_swr = nullptr;
-    AVChannelLayout input = AV_CHANNEL_LAYOUT_STEREO;
-    require_ffmpeg(
-        swr_alloc_set_opts2(
-            &raw_swr,
-            &codec->ch_layout,
-            codec->sample_fmt,
-            codec->sample_rate,
-            &input,
-            AV_SAMPLE_FMT_FLT,
-            48000,
-            0,
-            nullptr
-        ),
-        "configure delivery conversion"
+    const auto swr = delivery_converter(
+        codec->ch_layout,
+        codec->sample_fmt,
+        codec->sample_rate,
+        profile.bit_depth()
     );
-    std::unique_ptr<SwrContext, SwrDeleter> swr(raw_swr);
-    if (profile.bit_depth() == 16 || profile.bit_depth() == 24) {
-        require_ffmpeg(
-            av_opt_set_int(swr.get(), "dither_method", SWR_DITHER_TRIANGULAR, 0),
-            "configure dither"
-        );
-        require_ffmpeg(
-            av_opt_set_int(swr.get(), "output_sample_bits", profile.bit_depth(), 0),
-            "configure delivery precision"
-        );
-    }
-    require_ffmpeg(swr_init(swr.get()), "start delivery conversion");
     std::unique_ptr<AVAudioFifo, FifoDeleter> fifo(
         av_audio_fifo_alloc(codec->sample_fmt, static_cast<int>(profile.channels), 8192)
     );
@@ -403,5 +418,97 @@ OfflineRenderResult AudioExporter::render_assembly(
         callbacks,
         comment
     );
+}
+
+AssemblyMixImpact AudioExporter::measure_assembly_impact(
+    const AssemblyMixPlan& original,
+    const AssemblyMixPlan& candidate,
+    std::span<const AssemblyFrameRange> edits,
+    const OfflineRenderCallbacks& callbacks,
+    std::optional<std::uint64_t> preview_end_frame
+) {
+    if (original.render_start_millis != candidate.render_start_millis || edits.empty())
+        throw std::invalid_argument("a mix impact comparison needs the same window and an edit");
+    AssemblyMixer before(original), after(candidate);
+    if (before.frame_count() != after.frame_count())
+        throw std::invalid_argument("mix impact windows have different durations");
+    const auto start = original.render_start_millis * 48;
+    const auto end = start + before.frame_count();
+    AssemblyMixImpact impact{.window = {start, end}, .outside_differences = {}};
+
+    std::vector<AssemblyFrameRange> ordered(edits.begin(), edits.end()), gaps;
+    std::ranges::sort(ordered, {}, &AssemblyFrameRange::start_frame);
+    auto covered = start;
+    for (const auto& edit : ordered) {
+        const auto first = std::max(start, edit.start_frame);
+        const auto last = std::min(end, edit.end_frame);
+        if (first >= last)
+            continue;
+        if (covered < first)
+            gaps.push_back({covered, first});
+        covered = std::max(covered, last);
+    }
+    if (covered < end)
+        gaps.push_back({covered, end});
+    for (const auto& gap : gaps)
+        impact.outside_frame_count += gap.end_frame - gap.start_frame;
+    if (gaps.empty())
+        return impact;
+
+    constexpr std::size_t channels = 2;
+    const AVChannelLayout stereo = AV_CHANNEL_LAYOUT_STEREO;
+    const auto left_converter = delivery_converter(stereo, AV_SAMPLE_FMT_S32, 48000, 24);
+    const auto right_converter = delivery_converter(stereo, AV_SAMPLE_FMT_S32, 48000, 24);
+    std::array<std::int32_t, AssemblyMixer::block_frames * channels> left, right;
+    const auto convert = [](SwrContext* swr, std::span<const float> samples, auto& output) {
+        const int frames = static_cast<int>(samples.size() / channels);
+        const auto* input = reinterpret_cast<const uint8_t*>(samples.data());
+        auto* bytes = reinterpret_cast<uint8_t*>(output.data());
+        const int produced = swr_convert(swr, &bytes, frames, &input, frames);
+        require_ffmpeg(produced, "convert mix impact samples");
+        if (produced != frames)
+            throw std::runtime_error("mix impact conversion changed the frame count");
+    };
+    auto gap = gaps.begin();
+    bool found_in_gap = false;
+    for (auto frame = start; gap != gaps.end();) {
+        const auto a = before.next(callbacks);
+        const auto b = after.next(callbacks);
+        if (a.empty() || a.size() != b.size())
+            throw std::runtime_error("mix impact render lost alignment");
+        convert(left_converter.get(), a, left);
+        convert(right_converter.get(), b, right);
+        const auto block_end = frame + a.size() / channels;
+        while (gap != gaps.end() && gap->start_frame < block_end) {
+            const auto last = std::min(block_end, gap->end_frame);
+            for (auto cursor = std::max(frame, gap->start_frame); cursor < last; ++cursor) {
+                const auto offset = (cursor - frame) * channels;
+                // WAV24 writes the high 24 bits of each converted sample.
+                const auto changed =
+                    (left[offset] ^ right[offset]) | (left[offset + 1] ^ right[offset + 1]);
+                if ((static_cast<std::uint32_t>(changed) >> 8U) == 0)
+                    continue;
+                if (preview_end_frame && cursor >= *preview_end_frame
+                    && !impact.first_difference_after_preview)
+                    impact.first_difference_after_preview = cursor;
+                if (!found_in_gap) {
+                    impact.outside_differences.push_back({cursor, cursor + 1});
+                    found_in_gap = true;
+                } else {
+                    impact.outside_differences.back().end_frame = cursor + 1;
+                }
+            }
+            if (last != gap->end_frame)
+                break;
+            ++gap;
+            found_in_gap = false;
+        }
+        frame = block_end;
+        if (callbacks.progress)
+            callbacks.progress(
+                static_cast<double>(frame - start) / static_cast<double>(before.frame_count())
+            );
+    }
+    return impact;
 }
 } // namespace echo::audio

@@ -158,22 +158,27 @@ def pcm_process(path):
                             stdout=subprocess.PIPE)
 
 
-def compare_mixes(original, edited, plans, expected=2700000 * FRAMES_PER_MS):
+def compare_mixes(original, edited, plans, expected=2700000 * FRAMES_PER_MS, tail_millis=60):
     fences = []
+    selected_frames = 0
     for edit in sorted(plans, key=lambda value: value["plan"]["start_ms"]):
         plan = edit["plan"]
+        selected_frames += (plan["end_ms"] - plan["start_ms"]) * FRAMES_PER_MS
         fences.extend(((plan["start_ms"] * FRAMES_PER_MS, "unchanged"),
-                       (plan["end_ms"] * FRAMES_PER_MS, "edited"),
-                       ((plan["end_ms"] + 60) * FRAMES_PER_MS, "effect_tail")))
+                       (plan["end_ms"] * FRAMES_PER_MS, "edited")))
+        if tail_millis:
+            fences.append((min(expected, (plan["end_ms"] + tail_millis) * FRAMES_PER_MS), "effect_tail"))
     fences.append((expected, "unchanged"))
     before, after = pcm_process(original), pcm_process(edited)
     frame = 0
     edited_differences = 0
     effect_peak = 0
     effect_frames = 0
+    last_effect_frame = 0
     try:
         for end, kind in fences:
             assert frame <= end, "repair intervals overlap in this fixture"
+            interval_start = frame
             changed = False
             while frame < end:
                 count = min(end - frame, 48000)
@@ -186,7 +191,10 @@ def compare_mixes(original, edited, plans, expected=2700000 * FRAMES_PER_MS):
                     else:
                         left, right = array("i", a), array("i", b)
                         effect_peak = max(effect_peak, max(abs(x - y) for x, y in zip(left, right)))
-                        effect_frames += sum(left[i:i + 2] != right[i:i + 2] for i in range(0, len(left), 2))
+                        for i in range(0, len(left), 2):
+                            if left[i:i + 2] != right[i:i + 2]:
+                                effect_frames += 1
+                                last_effect_frame = max(last_effect_frame, frame - interval_start + i // 2 + 1)
                 frame += count
             if kind == "edited":
                 assert changed, "an adopted repair did not change the signal"
@@ -201,8 +209,41 @@ def compare_mixes(original, edited, plans, expected=2700000 * FRAMES_PER_MS):
     if plans:
         assert edited_differences >= len(plans), "repairs did not change the expected signal"
     return {"frames": frame, "unselected_pcm_equal_after_bus_tail": True,
+            "outside_selection_pcm_identical": effect_frames == 0,
+            "outside_selection_equal_frames": frame - selected_frames - effect_frames,
+            "last_bus_tail_difference_ms": round(last_effect_frame / FRAMES_PER_MS, 3),
             "bus_tail_different_frames": effect_frames, "bus_tail_peak_difference_dbfs":
             round(20 * math.log10(effect_peak / 2 ** 31), 2) if effect_peak else None}
+
+
+def compare_track_probes(root, review):
+    pairs = review.get("trackProbes", [])
+    if not pairs:
+        return []
+    results = []
+    untouched = set(review["untouchedTrackNames"])
+    for pair, bounds, edit in zip(pairs, review["probes"], review["acceptedPlans"], strict=True):
+        before, after = (Path(pair[role]).resolve(strict=True) for role in ("before", "after"))
+        assert before.is_relative_to(root) and after.is_relative_to(root)
+        indexes = [json.loads((folder / "stems.json").read_text()) for folder in (before, after)]
+        frames = (bounds["end_ms"] - bounds["start_ms"]) * FRAMES_PER_MS
+        for index in indexes:
+            assert index["mode"] == "tracks" and index["frames"] == frames
+            assert index["sampleRate"] == 48000 and index["channels"] == 2
+        offset = bounds["start_ms"]
+        plan = edit["plan"]
+        selection = {"plan": {"start_ms": plan["start_ms"] - offset, "end_ms": plan["end_ms"] - offset}}
+        original, edited = (index["files"] for index in indexes)
+        assert len(original) == len(edited) == 12
+        tracks = []
+        for old, new in zip(original, edited, strict=True):
+            assert old["name"] == new["name"]
+            unchanged = old["name"] in untouched
+            result = compare_mixes(before / old["file"], after / new["file"],
+                                   [] if unchanged else [selection], frames, tail_millis=0)
+            tracks.append({"track": old["name"], "untouched": unchanged, **result})
+        results.append({"start_ms": offset, "end_ms": bounds["end_ms"], "tracks": tracks})
+    return results
 
 
 def render_saved(args, project, output):
@@ -347,7 +388,8 @@ def verify(args):
         audition = []
     report = {"review": review, "reopen": reopen, "scope_pcm": scope,
               "untouched_tracks_pcm": other, "saved_reopened_pcm": reopened, "batch_preview_pcm": audition,
-              "denoise_quality": measure_denoise(args, review["acceptedPlans"])}
+              "denoise_quality": measure_denoise(args, review["acceptedPlans"]),
+              "individual_track_pcm": compare_track_probes(root, review)}
     if review.get("continuousMillis"):
         report["continuous_clip"] = inspect_continuous_export(root, review["acceptedPlans"])
     (root / "verification.json").write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n")

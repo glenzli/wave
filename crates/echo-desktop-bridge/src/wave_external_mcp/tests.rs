@@ -33,6 +33,7 @@ fn selected_project() -> (Session, Proposal) {
                 Operation::GenerateSound {
                     prompt: "A brief sweep of air".into(),
                     duration_seconds: 3,
+                    ambience: false,
                 },
                 Operation::PlaceSound {
                     start_ms: 4200,

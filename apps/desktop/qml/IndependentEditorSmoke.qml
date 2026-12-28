@@ -252,8 +252,8 @@ Item {
     function checkWaveforms() {
         const counts = [];
         for (const [id, levels] of Object.entries(assemblyWaveforms.waveforms)) {
-            require(JSON.stringify(assemblyWaveforms.sourceWaveforms[id]) === JSON.stringify(levels),
-                "clip and inspector waveform data diverged");
+            require(assemblyWaveforms.sourceWaveforms[id] === levels,
+                "clip and inspector did not share the same source waveform");
             require(levels.length > 1 && levels[0].mins.length <= 8192, "source waveform pyramid missing or unbounded");
             counts.push(levels.map(level => level.mins.length));
             for (let l = 1; l < levels.length; ++l) {

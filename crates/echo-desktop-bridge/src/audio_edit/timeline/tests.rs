@@ -59,6 +59,7 @@ fn trim_denoise_gain_and_sound_form_one_new_timeline() {
             Operation::GenerateSound {
                 prompt: "Soft sweep".into(),
                 duration_seconds: 2,
+                ambience: false,
             },
             Operation::PlaceSound {
                 start_ms: 6500,

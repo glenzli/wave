@@ -1,5 +1,6 @@
 .pragma library
 .import "SoundAutomation.js" as Automation
+.import "WaveRoughCut.js" as RoughCut
 
 // Projected context uses source-time evidence and native parameters. Paths,
 // media bytes, source metadata and runtime credentials stay in the editor.
@@ -58,8 +59,20 @@ function context(shell, editor, assembly, scope, includeTranscript, fingerprint,
         const buses = (document.buses || []).map(bus => ({id:bus.id, name:bus.name,
             gainCentibels:bus.gainCentibels, panPercent:bus.panPercent, muted:bus.muted, inserts:bus.inserts || [],
             volumeAutomation:volumeContext(bus.volumeAutomation)}));
+        const projectMaterials = (shell.assets || [])
+            .filter(asset => asset.pathStatus === "present" && Number(asset.durationMillis) > 0)
+            .slice(0, 128)
+            .map(asset => ({
+                id: asset.id,
+                name: String(asset.sourceTitle || String(asset.path || "").split("/").pop() || "").slice(0, 120),
+                durationMs: Number(asset.durationMillis)
+            }));
         const range = assembly.editingRange;
         const timelineSelection = assembly.timelineEditSelection;
+        const duration = Math.round(assembly.durationMillis);
+        const filter = scope === "selection" ? {tracks: selectedTracks, clips: assembly.selectedClipIds, range: range} : null;
+        const evidence = includeTranscript ? RoughCut.passages(document, shell.assets || [],
+            assetId => shell.roughCutTranscript(assetId), filter) : {passages: [], total: 0};
         const project = ["multitrack", document.id, document.revisionId, assembly.authoredJson(document), scope];
         const targets = [timelineSelection, selectedTracks, assembly.selectedClipIds];
         const playhead = Math.round(assembly.playheadMillis);
@@ -72,10 +85,12 @@ function context(shell, editor, assembly, scope, includeTranscript, fingerprint,
                 base = legacy;
         }
         return {
-            mode:"multitrack", scope:scope, durationMs:Math.round(assembly.durationMillis),
+            mode:"multitrack", scope:scope, durationMs:duration,
             selection:range ? {startMs:Math.round(range.start),endMs:Math.round(range.end)} : null,
-            selectedTracks:selectedTracks, selectedClips:assembly.selectedClipIds.slice(), transcript:[],
-            state:{tracks:tracks,buses:buses,timelineSelection:timelineSelection,timeSelection:assembly.selectedTimeRange,
+            selectedTracks:selectedTracks, selectedClips:assembly.selectedClipIds.slice(), transcript:evidence.passages,
+            state:{tracks:tracks,buses:buses,projectMaterials:projectMaterials,timelineSelection:timelineSelection,timeSelection:assembly.selectedTimeRange,
+                roughCutSections:scope === "project" ? RoughCut.sections(document.markers, duration) : [],
+                timelineTranscriptTruncated:evidence.total > evidence.passages.length,
                 playheadMillis:playhead,master:document.master},
             base:base
         };

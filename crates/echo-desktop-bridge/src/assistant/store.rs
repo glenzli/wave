@@ -29,6 +29,8 @@ pub struct Exchange {
     pub applied_clip_ids: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub applied_dialogue_ranges: Vec<DialogueRange>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub applied_rough_cut_ranges: Vec<super::draft::Range>,
     pub turn_id: String,
 }
 #[derive(Debug, Serialize, Deserialize)]
@@ -120,7 +122,8 @@ pub fn recent_context(history: &Conversation) -> Value {
             "reply":row.reply.chars().take(6000).collect::<String>(),
             "proposalResolution":row.resolution,
             "appliedClipIds":row.applied_clip_ids,
-            "appliedDialogueRanges":row.applied_dialogue_ranges
+            "appliedDialogueRanges":row.applied_dialogue_ranges,
+            "appliedRoughCutRanges":row.applied_rough_cut_ranges
         }));
     }
     result.reverse();

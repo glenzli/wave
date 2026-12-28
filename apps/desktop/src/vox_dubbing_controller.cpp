@@ -122,6 +122,23 @@ QVariantMap VoxDubbingController::launch(const QString& requestId) const {
         return error(QString::fromUtf8(e.what()));
     }
 }
+QVariantMap VoxDubbingController::reference(const QString& requestId, bool publish) const {
+    try {
+        const auto path = echo::desktop::vox_dubbing_reference(
+            session_,
+            taskHome_.toStdString(),
+            requestId.toStdString(),
+            publish
+        );
+        return {
+            {QStringLiteral("url"),
+             QUrl::fromLocalFile(QString::fromUtf8(path.data(), path.size()))}
+        };
+    } catch (const rust::Error& failure) {
+        return error(QString::fromUtf8(failure.what()));
+    }
+}
+
 QVariantMap VoxDubbingController::cancel(const QString& requestId) const {
     try {
         echo::desktop::vox_dubbing_cancel(

@@ -1,6 +1,17 @@
 use super::*;
 use crate::{TranscriptSegment, TranscriptWord};
 
+#[test]
+fn source_offset_does_not_push_a_valid_end_past_the_selection() {
+    let seconds = |millis| std::time::Duration::from_millis(millis).as_secs_f64();
+    let start = seconds(211_300);
+    let duration = seconds(8_723);
+    let end = seconds(220_023);
+    assert!(start + duration > end);
+    assert_eq!(original_seconds(duration, start, duration, end), end);
+    assert!(original_seconds(duration + 0.001, start, duration, end) > end);
+}
+
 fn evidence() -> SelectionTranscript {
     SelectionTranscript { schema_version: 1, alignment: None, source_hash: ContentHash::new([1; 32]), start_millis: 1000, end_millis: 3000,
         transcript: TranscriptPayload { model: "audio.transcribe".into(), language: Some("en".into()), text: "one sentence".into(),

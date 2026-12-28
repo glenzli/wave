@@ -20,16 +20,25 @@ constexpr std::uint64_t kReaders = ~kClosed;
 } // namespace
 class AssemblyPlaybackSession::Impl {
   public:
-    Impl(AssemblyMixPlan plan, bool guard) :
+    Impl(AssemblyMixPlan plan, bool guard, std::uint64_t start_millis) :
         track_count_(plan.tracks.size()), bus_count_(plan.buses.size()), mixer_(std::move(plan)),
         frames_(mixer_.frame_count()), ring_(capacity_frames, 2), guard_(48000), meter_(48000, 2),
         use_guard_(guard) {
+        if (start_millis > 0) {
+            mixer_.seek(start_millis);
+            position_.store(mixer_.position_frames());
+        }
         thread_ = std::jthread([this] { produce(); });
     }
     ~Impl() {
         stop();
     }
-    std::size_t read(float* output, std::size_t budget) {
+    std::size_t read(
+        float* output,
+        std::size_t budget,
+        std::optional<std::uint64_t> first_frame = std::nullopt,
+        std::size_t lookahead = 0
+    ) {
         if (stopped_.load() || failed_.load() || paused_.load())
             return 0;
         auto gate = gate_.load();
@@ -41,6 +50,22 @@ class AssemblyPlaybackSession::Impl {
         }
         if (gate & kClosed)
             return 0;
+        if (first_frame) {
+            const auto next = position_.load();
+            if (*first_frame < next || *first_frame >= frames_) {
+                budget = 0;
+            } else {
+                const auto skipped = ring_.discard(static_cast<std::size_t>(*first_frame - next));
+                position_.store(next + skipped);
+                const auto remaining = frames_ - *first_frame;
+                const auto read_count = std::min<std::uint64_t>(budget, remaining);
+                const auto required =
+                    read_count + std::min<std::uint64_t>(lookahead, remaining - read_count);
+                budget = next + skipped == *first_frame && ring_.available() >= required
+                             ? static_cast<std::size_t>(read_count)
+                             : 0;
+            }
+        }
         std::uint64_t last = kNoSourceFrame;
         const auto count = ring_.read(output, budget, &last);
         if (last != kNoSourceFrame)
@@ -214,11 +239,22 @@ class AssemblyPlaybackSession::Impl {
     std::string error_;
     std::jthread thread_;
 };
-AssemblyPlaybackSession::AssemblyPlaybackSession(AssemblyMixPlan plan, bool guard) :
-    impl_(std::make_unique<Impl>(std::move(plan), guard)) {}
+AssemblyPlaybackSession::AssemblyPlaybackSession(
+    AssemblyMixPlan plan,
+    bool guard,
+    std::uint64_t start_millis
+) : impl_(std::make_unique<Impl>(std::move(plan), guard, start_millis)) {}
 AssemblyPlaybackSession::~AssemblyPlaybackSession() = default;
 std::size_t AssemblyPlaybackSession::read(float* output, std::size_t budget) {
     return impl_->read(output, budget);
+}
+std::size_t AssemblyPlaybackSession::read_aligned(
+    float* output,
+    std::size_t budget,
+    std::uint64_t first_frame,
+    std::size_t lookahead_frames
+) {
+    return impl_->read(output, budget, first_frame, lookahead_frames);
 }
 void AssemblyPlaybackSession::pause() {
     std::lock_guard lock(impl_->control_);
@@ -256,8 +292,20 @@ bool AssemblyPlaybackSession::is_stopped() const {
 bool AssemblyPlaybackSession::is_ended() const {
     return impl_->ended_.load();
 }
+std::uint64_t AssemblyPlaybackSession::position_frames() const {
+    return impl_->position_.load();
+}
+std::optional<std::uint64_t> AssemblyPlaybackSession::handoff_frame() const {
+    if (impl_->gate_.load() & kClosed)
+        return std::nullopt;
+    return position_frames();
+}
+std::uint64_t AssemblyPlaybackSession::handoff_start_millis() const {
+    std::lock_guard lock(impl_->control_);
+    return (impl_->gate_.load() & kClosed) ? impl_->pending_seek_ : position_millis();
+}
 std::uint64_t AssemblyPlaybackSession::position_millis() const {
-    return impl_->position_.load() / 48;
+    return position_frames() / 48;
 }
 std::uint64_t AssemblyPlaybackSession::duration_millis() const {
     return impl_->frames_ / 48;

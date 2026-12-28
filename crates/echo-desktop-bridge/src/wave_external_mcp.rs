@@ -107,6 +107,7 @@ impl From<LegacyProposal> for Proposal {
                     Operation::GenerateSound {
                         prompt: old.sound_prompt,
                         duration_seconds: 3,
+                        ambience: false,
                     },
                     Operation::PlaceSound {
                         start_ms: old.end_ms,

@@ -41,6 +41,51 @@ fn portable_project_preserves_database_and_multichunk_resources() {
 }
 
 #[test]
+fn portable_project_carries_published_cache_blobs_but_excludes_staging_files() {
+    let base = fixture();
+    let source = base.join("source");
+    drop(crate::editor_session::open(&source).unwrap());
+    let cache = source.join("cache");
+    let published_bytes = b"published waveform";
+    let hash = blake3::hash(published_bytes)
+        .to_hex()
+        .as_str()
+        .parse()
+        .unwrap();
+    let published = echo_cache::blob_path(&cache, &hash);
+    let writing = published.with_file_name(format!(
+        ".{}.tmp-42",
+        published.file_name().unwrap().to_str().unwrap()
+    ));
+    let streaming = cache.join("blobs/staging/publish-42-1234");
+    fs::create_dir_all(published.parent().unwrap()).unwrap();
+    fs::create_dir_all(streaming.parent().unwrap()).unwrap();
+    fs::write(&published, published_bytes).unwrap();
+    fs::write(&writing, b"unfinished direct write").unwrap();
+    fs::write(&streaming, b"unfinished streamed write").unwrap();
+    let project = base.join("saved.wave");
+    save(&source, &project).unwrap();
+    let reopened = base.join("reopened");
+    open(&project, &reopened).unwrap();
+    assert_eq!(
+        fs::read(reopened.join(published.strip_prefix(&source).unwrap())).unwrap(),
+        published_bytes
+    );
+    assert!(
+        !reopened
+            .join(writing.strip_prefix(&source).unwrap())
+            .exists()
+    );
+    assert!(
+        !reopened
+            .join(streaming.strip_prefix(&source).unwrap())
+            .exists()
+    );
+    assert!(writing.is_file() && streaming.is_file());
+    fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
 fn foreign_destinations_and_resource_path_escape_are_rejected() {
     let base = fixture();
     let source = base.join("source");

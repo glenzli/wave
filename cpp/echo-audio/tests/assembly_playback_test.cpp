@@ -1,5 +1,6 @@
 #include "echo/audio/assembly_mixer.hpp"
 #include "echo/audio/assembly_playback.hpp"
+#include "echo/audio/audio_export.hpp"
 #include "echo/audio/offline_assembly_wav_renderer.hpp"
 #include "echo/audio/offline_wav_renderer.hpp"
 #include "echo/audio/prepared_pcm_source.hpp"
@@ -441,6 +442,119 @@ void repeated_boundary_recovery(AssemblyClipSource clip) {
               << " clips passed\n";
 }
 
+void mix_impact(const AssemblyClipSource& source) {
+    AssemblyMixPlan original;
+    original.limiter_enabled = false;
+    original.render_start_millis = 200;
+    original.render_end_millis = 900;
+    original.tracks = {AssemblyTrackMix{.clips = {source}, .output_bus_index = 0}};
+    original.buses = {
+        AssemblyBusMix{.inserts = {AssemblyInsert{.settings = AssemblyHighPass{80}}}}
+    };
+    auto candidate = original;
+    auto local = source;
+    local.timeline_start_millis = 400;
+    local.source_end_millis = 450 - 400;
+    candidate.tracks.front().clips.push_back(local);
+    const std::array edits{AssemblyFrameRange{400 * 48, 450 * 48}};
+    const auto impact = AudioExporter::measure_assembly_impact(original, candidate, edits);
+    assert(impact.window.start_frame == 200 * 48 && impact.window.end_frame == 900 * 48);
+    assert(impact.outside_frame_count == 650 * 48 && impact.outside_differences.size() == 1);
+
+    MemorySink reference, edited;
+    const auto a = AudioExporter::render_assembly(original, reference, {});
+    const auto b = AudioExporter::render_assembly(candidate, edited, {});
+    assert(a.frame_count == 700 * 48 && b.frame_count == a.frame_count);
+    constexpr std::size_t frame_bytes = 6;
+    // With no trailing metadata the data chunk ends at the end of the container.
+    const auto reference_pcm = reference.bytes_.size() - a.frame_count * frame_bytes;
+    const auto edited_pcm = edited.bytes_.size() - b.frame_count * frame_bytes;
+    std::uint64_t first = 0, last = 0;
+    for (std::uint64_t index = 0; index < a.frame_count; ++index) {
+        const auto frame = impact.window.start_frame + index;
+        if (frame >= edits.front().start_frame && frame < edits.front().end_frame)
+            continue;
+        if (std::memcmp(
+                reference.bytes_.data() + reference_pcm + index * frame_bytes,
+                edited.bytes_.data() + edited_pcm + index * frame_bytes,
+                frame_bytes
+            )
+            == 0)
+            continue;
+        if (first == 0)
+            first = frame;
+        last = frame + 1;
+    }
+    assert(
+        first == impact.outside_differences.front().start_frame && first >= edits.front().end_frame
+    );
+    assert(last == impact.outside_differences.front().end_frame && last > first);
+
+    original.buses.front().inserts.front().enabled = false;
+    candidate.buses.front().inserts.front().enabled = false;
+    assert(
+        AudioExporter::measure_assembly_impact(original, candidate, edits)
+            .outside_differences.empty()
+    );
+}
+
+void effect_tail_impact(const AssemblyClipSource& source) {
+    constexpr std::uint64_t audition_end = 950;
+    const std::array edits{AssemblyFrameRange{400 * 48, 450 * 48}};
+    auto last = source;
+    last.timeline_start_millis = 19'000;
+    AssemblyMixPlan original;
+    original.limiter_enabled = false;
+    original.tracks = {AssemblyTrackMix{.clips = {source, last}, .output_bus_index = 0}};
+    original.buses = {AssemblyBusMix{
+        .inserts = {AssemblyInsert{
+            .settings =
+                EchoAdjustment{.delay_millis = 1200, .feedback_percent = 75, .mix_percent = 100}
+        }}
+    }};
+    auto candidate = original;
+    auto local = source;
+    local.timeline_start_millis = 400;
+    local.source_end_millis = 50;
+    candidate.tracks.front().clips.push_back(local);
+
+    original.render_end_millis = candidate.render_end_millis = audition_end;
+    assert(
+        AudioExporter::measure_assembly_impact(original, candidate, edits)
+            .outside_differences.empty()
+    );
+    original.render_end_millis = candidate.render_end_millis = 0;
+    const auto delay =
+        AudioExporter::measure_assembly_impact(original, candidate, edits, {}, audition_end * 48);
+    assert(delay.window.end_frame == 20'000 * 48 && delay.outside_differences.size() == 1);
+    assert(delay.first_difference_after_preview == (400 + 1200) * 48);
+    assert(delay.outside_differences.front().start_frame == *delay.first_difference_after_preview);
+    assert(delay.outside_differences.front().end_frame > 12'000 * 48);
+
+    // A jump well past the default warmup still receives the repaired input.
+    constexpr std::uint64_t cue_millis = 16'384;
+    candidate.keep_window_history = true;
+    AssemblyMixer played_through(candidate), jumped(candidate);
+    while (played_through.position_frames() < cue_millis * 48)
+        (void)played_through.next();
+    jumped.seek(cue_millis);
+    assert(std::ranges::equal(played_through.next(), jumped.next()));
+
+    const AssemblyInsert reverb{
+        .settings = ReverbAdjustment{
+            .enabled = true,
+            .mix_percent = 65,
+            .pre_delay_millis = 120,
+            .decay_millis = 4200
+        }
+    };
+    original.buses.front().inserts.front() = candidate.buses.front().inserts.front() = reverb;
+    const auto room =
+        AudioExporter::measure_assembly_impact(original, candidate, edits, {}, audition_end * 48);
+    assert(room.first_difference_after_preview.has_value() && room.outside_differences.size() == 1);
+    assert(room.outside_differences.front().end_frame > audition_end * 48);
+}
+
 int main() {
     const auto root =
         std::filesystem::temp_directory_path()
@@ -455,6 +569,8 @@ int main() {
     growing_pcm(root);
     live_mixing(clip, root);
     bus_routing(clip);
+    mix_impact(clip);
+    effect_tail_impact(clip);
     repeated_boundary_recovery(clip);
     AssemblyMixPlan plan;
     plan.tracks = {
@@ -562,6 +678,23 @@ int main() {
     longPlan.limiter_enabled = false;
     longPlan.tracks = {AssemblyTrackMix{.clips = {clip, clip}}};
     longPlan.tracks[0].clips[1].timeline_start_millis = 14399000;
+    {
+        AssemblyPlaybackSession standby(longPlan, false);
+        std::array<float, 128> aligned{};
+        constexpr std::uint64_t target_frame = 47'995;
+        // The target is beyond the ring capacity and between whole milliseconds.
+        // Repeated reads discard stale data until a full aligned block is ready.
+        until([&] { return standby.read_aligned(aligned.data(), 64, target_frame, 128) == 64; });
+        assert(standby.position_frames() == target_frame + 64);
+        for (std::size_t frame = 0; frame < aligned.size() / 2; ++frame)
+            assert(std::abs(aligned[frame * 2] - (frame < 5 ? 0.3F : 0.0F)) < 0.001F);
+        assert(standby.read_aligned(aligned.data(), 64, target_frame, 128) == 0);
+        assert(standby.position_frames() == target_frame + 64);
+        AssemblyPlaybackSession at_cursor(longPlan, false, 750);
+        assert(at_cursor.position_frames() == 750 * 48);
+        until([&] { return at_cursor.read_aligned(aligned.data(), 64, 750 * 48, 128) == 64; });
+        assert(std::abs(aligned[0] - 0.3F) < 0.001F);
+    }
     auto started = Clock::now();
     AssemblyPlaybackSession stream(longPlan, false);
     until([&] { return stream.buffered_frames() >= 4096; });
@@ -573,7 +706,8 @@ int main() {
     stream.pause();
     assert(stream.read(buffer.data(), 1024) == 0);
     stream.seek(2000);
-    until([&] { return stream.position_millis() == 2000; });
+    assert(stream.handoff_start_millis() == 2000);
+    until([&] { return stream.handoff_frame() == 2000 * 48; });
     stream.resume();
     until([&] { return stream.buffered_frames() >= 4096; });
     assert(stream.read(buffer.data(), 1024) == 1024);

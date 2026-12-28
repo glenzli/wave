@@ -114,7 +114,7 @@ Rectangle {
     onVisibleChanged: { if (!visible) { materialPlayer.stop(); auditionId = ""; auditionAsset = null; materialSearch.clear(); } else { refresh(); semanticTimer.restart(); } }
     onSourceTabChanged: { category = ""; eventFilter = ""; }
     Component.onCompleted: refresh()
-    Connections { target: backend; function onAssetsChanged(): void { browser.refresh(); } }
+    Connections { target: backend; function onAssetsChanged(): void { if (browser.visible) browser.refresh(); } }
     SoundPlaybackSource { id: savedSound; asset: browser.auditionAsset; transport: materialPlayer }
     SourceDisclosureDialog { id: disclosure; catalogBackend: backend }
 

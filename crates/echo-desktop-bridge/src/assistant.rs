@@ -201,6 +201,7 @@ impl WaveAssistant {
         status: &str,
         clip_ids: &str,
         dialogue_ranges: &str,
+        rough_cut_ranges: &str,
     ) -> Result<String, String> {
         let _busy = self.begin()?;
         if !matches!(status, "applied" | "dismissed" | "started") {
@@ -254,8 +255,23 @@ impl WaveAssistant {
         } else if !applied.is_empty() {
             return Err("invalid_editor_operation".into());
         }
+        let cuts: Vec<draft::Range> =
+            serde_json::from_str(rough_cut_ranges).map_err(|_| "invalid_editor_operation")?;
+        let rough_cut = exchange
+            .proposal
+            .as_ref()
+            .and_then(|p| p.reviewed_rough_cut_targets());
+        if let Some(targets) = rough_cut.filter(|_| status == "applied") {
+            let unique: std::collections::BTreeSet<_> = cuts.iter().copied().collect();
+            if unique.is_empty() || unique.len() != cuts.len() || !unique.is_subset(&targets) {
+                return Err("invalid_editor_operation".into());
+            }
+        } else if !cuts.is_empty() {
+            return Err("invalid_editor_operation".into());
+        }
         exchange.applied_clip_ids = applied;
         exchange.applied_dialogue_ranges = ranges;
+        exchange.applied_rough_cut_ranges = cuts;
         exchange.resolution = status.to_owned();
         store::write(&self.catalog, &history)?;
         self.history()
@@ -316,6 +332,7 @@ impl WaveAssistant {
             resolution: String::new(),
             applied_clip_ids: Vec::new(),
             applied_dialogue_ranges: Vec::new(),
+            applied_rough_cut_ranges: Vec::new(),
             turn_id: String::new(),
         });
         store::write(&self.catalog, &history)?;
@@ -424,8 +441,9 @@ impl WaveAssistant {
         status: &str,
         clip_ids: &str,
         dialogue_ranges: &str,
+        rough_cut_ranges: &str,
     ) -> Result<String, String> {
-        self.resolve(id, status, clip_ids, dialogue_ranges)
+        self.resolve(id, status, clip_ids, dialogue_ranges, rough_cut_ranges)
     }
     pub(crate) fn wave_assistant_cancel(&self) {
         self.cancel();

@@ -47,6 +47,12 @@ pub enum AssemblyInsert {
         decay_millis: u16,
         pre_delay_millis: u16,
     },
+    Delay {
+        enabled: bool,
+        delay_millis: u16,
+        feedback_percent: u8,
+        mix_percent: u8,
+    },
 }
 
 impl AssemblyInsert {
@@ -101,6 +107,14 @@ impl AssemblyInsert {
                     && (limits::MIN_REVERB_DECAY_MILLIS..=limits::MAX_REVERB_DECAY_MILLIS)
                         .contains(&decay_millis)
                     && pre_delay_millis <= limits::MAX_REVERB_PRE_DELAY_MILLIS
+            }
+            Self::Delay {
+                delay_millis,
+                feedback_percent,
+                mix_percent,
+                ..
+            } => {
+                (80..=2_000).contains(&delay_millis) && feedback_percent <= 90 && mix_percent <= 100
             }
         }
     }

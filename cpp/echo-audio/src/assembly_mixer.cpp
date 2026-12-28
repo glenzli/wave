@@ -509,6 +509,8 @@ class AssemblyMixer::Impl {
             return {};
         if (needs_warmup_) {
             const auto target = cursor_;
+            if (plan_.keep_window_history)
+                cursor_ = start_;
             cursor_ -= std::min(cursor_, warmup_frames_);
             // Render the preceding context without exposing it to the device or file.
             while (cursor_ < target) {
@@ -616,7 +618,8 @@ class AssemblyMixer::Impl {
             chain.reset();
         for (auto& chain : bus_inserts_)
             chain.reset();
-        needs_warmup_ = cursor_ > 0 && warmup_frames_ > 0;
+        needs_warmup_ =
+            (cursor_ > 0 && warmup_frames_ > 0) || (plan_.keep_window_history && cursor_ > start_);
         reset_ramps();
         peaks_ = {};
     }

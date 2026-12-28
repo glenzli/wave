@@ -19,6 +19,7 @@
 #include "playback_controller.hpp"
 #include "render_export_controller.hpp"
 #include "rendered_spectral_working_copy_controller.hpp"
+#include "rhythm_cue_controller.hpp"
 #include "selection_transcription_controller.hpp"
 #include "semantic_search_controller.hpp"
 #include "sound_assembly_controller.hpp"
@@ -33,10 +34,13 @@
 
 #if defined(Q_OS_MACOS)
 #include "mac_titlebar.hpp"
+#include <QOperatingSystemVersion>
 #include <QQuickItem>
+#include <QSurfaceFormat>
 #endif
 
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
@@ -52,7 +56,9 @@
 
 #include <cstdlib>
 #include <iostream>
+#include <memory>
 #include <string>
+#include <utility>
 
 #include "echo-desktop-bridge/src/lib.rs.h"
 #include "rust/cxx.h"
@@ -61,6 +67,17 @@ int main(int argc, char* argv[]) {
     for (int index = 1; index < argc; ++index)
         if (std::string_view(argv[index]) == "--editor-stdio")
             return runEditorStdio(argc, argv);
+#if defined(Q_OS_MACOS)
+    const auto renderBackend = qgetenv("QSG_RHI_BACKEND");
+    if (QOperatingSystemVersion::current().majorVersion() == 27
+        && (renderBackend.isEmpty() || renderBackend == "metal")) {
+        // A visible-to-occluded transition on macOS 27 can leave a vsync-paced
+        // Metal frame waiting for a drawable while Qt waits on the GUI thread.
+        auto format = QSurfaceFormat::defaultFormat();
+        format.setSwapInterval(0);
+        QSurfaceFormat::setDefaultFormat(format);
+    }
+#endif
     QGuiApplication application(argc, argv);
     QGuiApplication::setApplicationName(QStringLiteral("Wave"));
     QGuiApplication::setOrganizationName(QStringLiteral("Wave"));
@@ -107,12 +124,15 @@ int main(int argc, char* argv[]) {
         const auto& private_session = *session;
         DesktopBackend backend(std::move(session));
         VoxDubbingController vox_dubbing(private_session);
+        RhythmCueController rhythm_cue(private_session, backend);
         PlaybackController player;
         PlaybackController material_player;
         ClipSpeedController clip_speed(backend);
         PlaybackController candidate_player;
         SoundAssemblyController sound_assembly(backend, player);
         SoundAssemblyController proposal_mix(backend, material_player);
+        PlaybackController collaboration_guide_player;
+        SoundAssemblyController collaboration_guide(backend, collaboration_guide_player);
         PlaybackController assembly_history_player;
         SoundAssemblyController assembly_history(backend, assembly_history_player);
         AssemblyWaveformController assembly_waveforms(
@@ -199,7 +219,12 @@ int main(int argc, char* argv[]) {
             &wave_external_audio_edit
         );
         engine.rootContext()->setContextProperty(QStringLiteral("waveProposalMix"), &proposal_mix);
+        engine.rootContext()->setContextProperty(
+            QStringLiteral("waveCollaborationGuide"),
+            &collaboration_guide
+        );
         engine.rootContext()->setContextProperty(QStringLiteral("voxDubbing"), &vox_dubbing);
+        engine.rootContext()->setContextProperty(QStringLiteral("rhythmCue"), &rhythm_cue);
         engine.rootContext()->setContextProperty(
             QStringLiteral("transcriptExporter"),
             &transcript_exporter
@@ -232,6 +257,7 @@ int main(int argc, char* argv[]) {
             QStringLiteral("independentEditor"),
             &independent_editor
         );
+        QQmlEngine::setContextForObject(&assembly_waveforms, engine.rootContext());
         engine.rootContext()->setContextProperty(
             QStringLiteral("assemblyWaveforms"),
             &assembly_waveforms
@@ -388,9 +414,63 @@ int main(int argc, char* argv[]) {
             && !engine.rootObjects().isEmpty()) {
             const QString reportPath = qEnvironmentVariable("ECHO_DEBUG_INDEPENDENT_REPORT");
             QObject* root = engine.rootObjects().first();
+            struct TransferHeartbeat {
+                QElapsedTimer clock;
+                qint64 previous = 0;
+                qint64 peak = 0;
+                qint64 peakStart = 0;
+                void observe() {
+                    const auto now = clock.elapsed();
+                    if (now - previous > peak) {
+                        peak = now - previous;
+                        peakStart = previous;
+                    }
+                    previous = now;
+                }
+            };
+            const auto review = std::make_shared<TransferHeartbeat>();
+            const auto adoption = std::make_shared<TransferHeartbeat>();
+            if (qEnvironmentVariable("WAVE_DEBUG_ASSISTANT_CASE")
+                    .startsWith(QStringLiteral("collaboration-rhythm-transfer"))) {
+                // The QML heartbeat also sees render cadence. Use a precise
+                // native timer to measure the event loop independently.
+                for (const auto& [operation, heartbeat] :
+                     {std::pair(QStringLiteral("review"), review),
+                      std::pair(QStringLiteral("apply"), adoption)}) {
+                    auto* pulse = new QTimer(root);
+                    pulse->setTimerType(Qt::PreciseTimer);
+                    pulse->setInterval(20);
+                    QObject::connect(pulse, &QTimer::timeout, pulse, [heartbeat] {
+                        heartbeat->observe();
+                    });
+                    QObject::connect(
+                        &rhythm_cue,
+                        &RhythmCueController::transferChanged,
+                        pulse,
+                        [&rhythm_cue, pulse, operation, heartbeat] {
+                            if (rhythm_cue.transferName() == operation) {
+                                *heartbeat = {};
+                                heartbeat->clock.start();
+                                pulse->start();
+                            }
+                        }
+                    );
+                    QObject::connect(
+                        &rhythm_cue,
+                        &RhythmCueController::transferFinished,
+                        pulse,
+                        [pulse, operation, heartbeat](const QString& finished) {
+                            if (operation == finished) {
+                                heartbeat->observe();
+                                pulse->stop();
+                            }
+                        }
+                    );
+                }
+            }
             auto* timer = new QTimer(root);
             timer->setInterval(200);
-            QObject::connect(timer, &QTimer::timeout, root, [root, reportPath] {
+            QObject::connect(timer, &QTimer::timeout, root, [root, reportPath, review, adoption] {
                 const int stage = root->property("independentSmokeStage").toInt();
                 if ((stage == 3 || stage == 6)
                     && !QFile::exists(reportPath + QStringLiteral(".%1.png").arg(stage))) {
@@ -405,6 +485,21 @@ int main(int argc, char* argv[]) {
                     return;
                 QJsonObject object = QJsonDocument::fromJson(report).object();
                 object.insert(QStringLiteral("workspace"), QDir::currentPath());
+                if (review->clock.isValid()) {
+                    object.insert(QStringLiteral("native_review_ms"), review->previous);
+                    object.insert(QStringLiteral("native_review_gap_ms"), review->peak);
+                    object.insert(QStringLiteral("native_review_gap_start_ms"), review->peakStart);
+                    if (const auto* window = qobject_cast<QQuickWindow*>(root))
+                        object.insert(
+                            QStringLiteral("window_swap_interval"),
+                            window->requestedFormat().swapInterval()
+                        );
+                }
+                if (adoption->clock.isValid()) {
+                    object.insert(QStringLiteral("native_adopt_ms"), adoption->previous);
+                    object.insert(QStringLiteral("native_adopt_gap_ms"), adoption->peak);
+                    object.insert(QStringLiteral("native_adopt_gap_start_ms"), adoption->peakStart);
+                }
                 QFile file(reportPath);
                 if (file.open(QIODevice::WriteOnly))
                     file.write(QJsonDocument(object).toJson());

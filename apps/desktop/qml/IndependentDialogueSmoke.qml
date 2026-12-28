@@ -10,6 +10,8 @@ Item {
     required property string phase
     required property var fixture
     readonly property bool continuous: !!fixture && fixture.length > 0 && fixture[0].duration === 480000
+    readonly property string tailEffect: fixture && fixture.length ? fixture[0].tail_effect || "" : ""
+    readonly property int expectedAdoptions: tailEffect ? 1 : 3
     property int stage: 0
     property string reportJson: ""
     property var facts: ({})
@@ -26,6 +28,10 @@ Item {
     property var batchMarks: []
     property real batchPlaybackStart: 0
     property real preparationStarted: 0
+    property real switchRequested: 0
+    property real batchSeekTarget: 0
+    property real impactMeasureStarted: 0
+    property var rowContinuity: []
     onStageChanged: if (fixtureRoot.length) console.info("Dialogue rehearsal stage " + stage)
 
     function require(condition, message) {
@@ -34,6 +40,49 @@ Item {
     }
     function output(name) { return "file://" + fixtureRoot + "/" + name; }
     function finish() { reportJson = JSON.stringify({ok: true, facts: facts}); }
+    function control(item, name) {
+        if (!item) return null;
+        if (item.objectName === name && item.visible) return item;
+        for (const child of item.children || []) {
+            const found = control(child, name);
+            if (found) return found;
+        }
+        return null;
+    }
+    function clickReview(name) {
+        const button = control(review.contentItem, name);
+        require(button && button.enabled, "review control unavailable: " + name);
+        button.clicked();
+    }
+    function compareTo(role) {
+        switchRequested = Date.now();
+        clickReview("auditionPlan-" + role);
+    }
+    function readContinuity(minimumSwitches) {
+        const continuity = materialPlayer.finishAuditionContinuityCheck();
+        require(continuity.switches >= minimumSwitches, "a requested device handoff did not complete");
+        require(continuity.missing_frames === 0, "a switch padded the audio buffer");
+        require(continuity.max_frame_delta === 0, "a switch moved the device playhead");
+        return continuity;
+    }
+    function readMixImpact(edits, fullProject) {
+        const impact = review.mixImpact;
+        const label = control(review.contentItem, "mixImpactSummary");
+        require(impact && !impact.unavailable && impact.outside_frames > 0 && label && label.text.length > 0,
+            "the AI review did not display a measured mix impact");
+        const start = fullProject ? 0 : review.mixStartMillis;
+        const end = fullProject ? assembly.durationMillis : review.mixEndMillis;
+        require(impact.window_start_frame === start * 48 && impact.window_end_frame === end * 48,
+            "the mix impact came from another window");
+        for (const span of impact.outside) {
+            require(span.start_frame < span.end_frame
+                && edits.every(edit => span.end_frame <= edit.start_ms * 48 || span.start_frame >= edit.end_ms * 48),
+                "a measured outside range overlaps the edit");
+            const shownRange = review.range(Math.floor(span.start_frame / 48), Math.ceil(span.end_frame / 48));
+            require(label.text.includes(shownRange), "the measured range is missing from the AI review");
+        }
+        return Object.assign({}, impact, {displayed: label.text});
+    }
     function at(items, track) {
         const clips = items.filter(value => value.track === track.name);
         return track.clips.map(clip => ({clip: clip, test: clips.find(test => test.timeline === clip.timelineStartMillis)}))
@@ -102,9 +151,7 @@ Item {
         facts.effort = entry.effort;
         inspectProposal(entry);
         undoCount = assembly.undoStack.length;
-        preparationStarted = Date.now();
-        require(shell.applyAssistantProposal(entry.id, entry.proposal), "the chat review did not open");
-        stage = 7;
+        stage = 6;
     }
     function selectedProbes(edits) {
         return edits.slice().sort((a, b) => a.plan.start_ms - b.plan.start_ms)
@@ -147,6 +194,10 @@ Item {
     function renderProbe(kind, document, other) {
         render(kind + "-" + probeIndex + ".flac", document, other, probes[probeIndex]);
     }
+    function renderTrackProbe(document) {
+        const bounds = probes[probeIndex];
+        soundAssemblyController.exportStems(document, output("."), false, bounds.start_ms, bounds.end_ms);
+    }
     function step() {
         switch (stage) {
         case 0:
@@ -160,7 +211,7 @@ Item {
             if (phase === "dialogue-reopen") {
                 const entry = waveAssistant.exchanges.filter(e => e.resolution === "applied" && e.proposal
                     && e.proposal.edits.some(edit => edit.operation === "dialogue_repair")).pop();
-                require(entry && acceptedRanges(entry).length === 3, "selective repair receipt did not reopen");
+                require(entry && acceptedRanges(entry).length === expectedAdoptions, "selective repair receipt did not reopen");
                 facts.applied = entry.applied_clip_ids;
                 facts.appliedRanges = acceptedRanges(entry);
                 require(!shell.applyAssistantProposal(entry.id, entry.proposal), "a saved proposal reopened as actionable");
@@ -172,6 +223,18 @@ Item {
                 return;
             }
             require(facts.clips === 344, "the original 344-clip interview is required");
+            if (phase === "dialogue-tail") {
+                const busIndex = assembly.document.buses.findIndex(bus => bus.name === "Dialogue");
+                require(busIndex >= 0, "the original dialogue bus is missing");
+                const bus = assembly.document.buses[busIndex];
+                const insert = tailEffect === "reverb"
+                    ? {kind: "reverb", enabled: true, mixPercent: 42, decayMillis: 4200, preDelayMillis: 120}
+                    : {kind: "delay", enabled: true, mixPercent: 32, delayMillis: 1200, feedbackPercent: 60};
+                assembly.setBusValue(busIndex, "inserts", bus.inserts.concat(insert));
+                require(assembly.document.buses[busIndex].inserts.length === bus.inserts.length + 1,
+                    "the native insert could not be added");
+                facts.effect = insert;
+            }
             if (phase === "dialogue-fixture") {
                 independentEditor.importAudio(Array.from(new Set(fixture.map(test => output("inputs/" + test.file)))));
                 stage = 1;
@@ -191,6 +254,11 @@ Item {
             if (phase === "dialogue-resume-review") {
                 prepareReview(waveAssistant.exchanges.filter(e => !e.resolution
                     && e.proposal && e.proposal.edits.some(edit => edit.operation === "dialogue_repair")).pop());
+                return;
+            }
+            if (phase === "dialogue-tail") {
+                independentEditor.saveProject(output("Blind interview.wave"));
+                stage = 31;
                 return;
             }
             waveAssistant.loadModels(waveAssistantValidation);
@@ -228,6 +296,13 @@ Item {
                 finish();
             }
             break;
+        case 31:
+            if (independentEditor.busy)
+                return;
+            require(!independentEditor.errorText, independentEditor.errorText);
+            waveAssistant.loadModels(waveAssistantValidation);
+            stage = 3;
+            break;
         case 3: {
             if (waveAssistant.busy)
                 return;
@@ -236,7 +311,8 @@ Item {
             const models = catalog && catalog.models || [];
             const row = waveAssistantTestModel ? models.find(model => model.model === waveAssistantTestModel)
                 : models.find(model => model.isDefault) || models[0];
-            require(row && row.model !== "wave-local-fixture", waveAssistant.modelErrors[provider] || "real model unavailable");
+            require(row && (tailEffect || row.model !== "wave-local-fixture"),
+                waveAssistant.modelErrors[provider] || "the dialogue proposal provider is unavailable");
             const effort = waveAssistantTestEffort || row.defaultReasoningEffort || "";
             waveAssistant.selectModel(provider, row.model, effort);
             facts.model = row.model;
@@ -245,7 +321,9 @@ Item {
             const exchanges = waveAssistant.exchanges;
             previousExchange = exchanges.length ? exchanges[exchanges.length - 1].id : "";
             shell.notice = "";
-            require(shell.sendDialogueMessage("请根据 Wave 的本地测量检查所选访谈对白。判断哪些片段有突发电平变化或局部持续底噪，正常停顿和干净对白应保留。用 wave_stage_dialogue_repair 提出有依据的局部增益或降噪，使用工程时间和真实片段 ID，避免整段套用。简述每项依据。"),
+            const message = tailEffect ? "Wave effect tail fixture. Replay the recorded local dialogue repair suggestions."
+                : "请根据 Wave 的本地测量检查所选访谈对白。判断哪些片段有突发电平变化或局部持续底噪，正常停顿和干净对白应保留。用 wave_stage_dialogue_repair 提出有依据的局部增益或降噪，使用工程时间和真实片段 ID，避免整段套用。简述每项依据。";
+            require(shell.sendDialogueMessage(message),
                 "could not send the native dialogue request");
             stage = 4;
             break;
@@ -261,6 +339,18 @@ Item {
             prepareReview(entry);
             break;
         }
+        case 6: {
+            const prepare = control(shell.contentItem, "applyAssistantTurn");
+            if (!prepare || !prepare.enabled)
+                return;
+            preparationStarted = Date.now();
+            prepare.clicked();
+            require(review.proposal && review.proposal.assistant_id === facts.entry.id,
+                "the native chat button did not open the selected proposal");
+            facts.openedFromChat = true;
+            stage = 7;
+            break;
+        }
         case 7:
             if (review.running)
                 return;
@@ -272,7 +362,7 @@ Item {
             review.adopt();
             require(review.visible && assembly.undoStack.length === undoCount,
                 "an unheard batch could be applied");
-            review.audition("original", "");
+            clickReview("auditionPlan-original");
             stage = 8;
             break;
         case 8:
@@ -280,35 +370,64 @@ Item {
             if (!review.heardOriginal || review.preparingMix)
                 return;
             require(materialPlayer.assemblyTrackPeaks.length === 12, "A/B did not play the full twelve-track mix");
-            review.audition("edit", "");
+            materialPlayer.armAuditionContinuityCheck();
+            compareTo("edit");
             require(review.auditionStartMillis > 0, "A/B did not preserve the playback position");
+            require(review.playingRole === "original" && materialPlayer.active, "A stopped before B was ready");
             stage = 9;
             break;
         case 9:
             require(!review.notice && !materialPlayer.errorText, review.notice || materialPlayer.errorText);
-            if (!review.heardEdit || review.preparingMix)
+            if (!review.heardEdit || review.preparingMix || !review.mixImpact)
                 return;
+            rowContinuity.push({start_ms: review.clipRows[auditionIndex].start,
+                switch_ms: materialPlayer.firstDeviceReadWallMillis() - switchRequested,
+                mixImpact: readMixImpact(review.mixImpactEdits)});
+            compareTo("original");
+            clickReview("auditionPlan-edit");
+            require(materialPlayer.active, "rapid cancellation stopped the device stream");
+            stage = 19;
+            break;
+        case 19:
+            if (review.preparingMix || review.playingRole !== "edit")
+                return;
+            compareTo("original");
+            stage = 20;
+            break;
+        case 20:
+            require(!review.notice && !materialPlayer.errorText, review.notice || materialPlayer.errorText);
+            if (review.preparingMix || review.playingRole !== "original"
+                || materialPlayer.position < review.activeAuditionStartMillis + 60)
+                return;
+            rowContinuity[auditionIndex].device = readContinuity(2);
             if (++auditionIndex < review.clipRows.length) {
                 require(review.focusClip(auditionIndex), "could not focus the next repair");
-                review.audition("original", "");
+                require(!review.mixImpact, "the previous repair's mix impact remained visible");
+                clickReview("auditionPlan-original");
                 stage = 8;
                 return;
             }
             facts.auditioned = auditionIndex;
+            facts.individualAuditions = rowContinuity;
             require(review.clipRows.every(row => row.heardOriginal && row.heardEdit), "A/B did not reach a repair interval");
             for (let index = 0; index < review.clipRows.length; ++index) {
                 const row = review.clipRows[index];
                 const target = matchingCase(row.preview.clip_id, row.start, row.end);
-                if (target.decline)
-                    review.setIncluded(index, false);
+                if (target.decline) {
+                    const checkbox = control(review.contentItem, "includeDialogueRepair-" + index);
+                    require(checkbox && checkbox.enabled && checkbox.checked, "repair checkbox unavailable");
+                    checkbox.click();
+                }
             }
-            require(review.includedClips.length === 3, "the batch must include three repairs and decline one");
+            require(review.includedClips.length === expectedAdoptions, "the batch did not retain its checked repairs");
             facts.acceptedPlans = review.includedClips.map(row => facts.entry.proposal.edits.find(edit =>
                 edit.clip_id === row.preview.clip_id && edit.plan.start_ms === row.start && edit.plan.end_ms === row.end));
             probes = selectedProbes(facts.acceptedPlans);
-            require(review.previewIncludedDialogue(), review.notice || "the checked subset could not be auditioned together");
+            clickReview("auditionSelectedDialogue");
+            require(review.batchAudition, review.notice || "the checked subset could not be auditioned together");
+            require(!review.mixImpact, "the batch retained the previous individual mix impact");
             batchIndex = 0;
-            review.audition("original", "");
+            clickReview("auditionPlan-original");
             batchPlaybackStart = review.auditionStartMillis;
             stage = 16;
             break;
@@ -327,28 +446,120 @@ Item {
                     review.jumpToBatchRepair(++batchIndex);
                     batchPlaybackStart = review.batchCueMillis;
                 } else {
-                    review.audition("edit", "");
+                    materialPlayer.armAuditionContinuityCheck();
+                    compareTo("edit");
                     require(review.auditionStartMillis > row.start - review.mixStartMillis, "batch A/B lost the current position");
                     batchPlaybackStart = review.auditionStartMillis;
                     stage = 17;
                 }
-            } else if (batchIndex > 0) {
-                review.jumpToBatchRepair(--batchIndex);
-                batchPlaybackStart = review.batchCueMillis;
             } else {
-                facts.batchAuditioned = batchMarks;
-                review.stopAudition();
-                renderProbe("preview", review.mixReview.proposed_mix, false);
-                stage = 18;
+                if (!facts.batchContinuity) {
+                    facts.batchSwitchMillis = materialPlayer.firstDeviceReadWallMillis() - switchRequested;
+                    facts.batchContinuity = readContinuity(1);
+                }
+                if (batchIndex > 0) {
+                    review.jumpToBatchRepair(--batchIndex);
+                    batchPlaybackStart = review.batchCueMillis;
+                } else {
+                    review.jumpToBatchRepair(review.includedClips.length - 1);
+                    stage = 21;
+                }
             }
             break;
         }
+        case 21:
+            if (materialPlayer.position < review.batchCueMillis + 500)
+                return;
+            review.jumpToBatchRepair(0);
+            batchSeekTarget = review.batchCueMillis;
+            compareTo("original");
+            stage = 22;
+            break;
+        case 22:
+            require(!review.notice && !materialPlayer.errorText, review.notice || materialPlayer.errorText);
+            if (!facts.batchSeekSwitch) {
+                require(Date.now() - switchRequested < 6000, "a switch waited for the abandoned position after a backward seek");
+                if (review.preparingMix || review.playingRole !== "original")
+                    return;
+                require(review.activeAuditionStartMillis >= batchSeekTarget
+                    && review.activeAuditionStartMillis < batchSeekTarget + 1000,
+                    "switching immediately after a backward seek used the old cue");
+                facts.batchAuditioned = batchMarks;
+                facts.batchSeekSwitch = {cue_ms: batchSeekTarget, started_ms: review.activeAuditionStartMillis};
+            }
+            if (!review.mixImpact)
+                return;
+            facts.batchMixImpact = readMixImpact(facts.acceptedPlans.map(edit => edit.plan));
+            if (tailEffect) {
+                facts.originalListeningEndMillis = review.mixEndMillis;
+                clickReview("measureFullMixImpact");
+                require(review.measuringFullImpact, "the review did not start the full mix measurement");
+                require(!control(review.contentItem, "auditionPlan-original").enabled
+                    && !control(review.contentItem, "auditionPlan-edit").enabled,
+                    "audition controls could replace the running measurement");
+                facts.measurementOwnsPreview = true;
+                clickReview("measureFullMixImpact");
+                require(!review.measuringFullImpact && !waveProposalMix.running, "the measurement could not be cancelled");
+                impactMeasureStarted = Date.now();
+                clickReview("measureFullMixImpact");
+                stage = 25;
+                break;
+            }
+            review.stopAudition();
+            renderProbe("preview", review.mixReview.proposed_mix, false);
+            stage = 18;
+            break;
+        case 25:
+            if (review.measuringFullImpact)
+                return;
+            require(!review.notice && review.mixImpact && review.mixImpact.project_wide && review.hasTailCue,
+                review.notice || "the full mix did not locate a late effect tail");
+            facts.fullMixImpact = readMixImpact(facts.acceptedPlans.map(edit => edit.plan), true);
+            facts.fullMixMeasurementMillis = Date.now() - impactMeasureStarted;
+            require(facts.fullMixImpact.tail_cue_frame >= facts.originalListeningEndMillis * 48
+                && facts.fullMixImpact.outside.some(span => span.end_frame > (facts.originalListeningEndMillis + 500) * 48),
+                "the full mix report did not extend beyond the original listening window");
+            clickReview("auditionMixTail");
+            require(review.tailCueMillis === Math.floor(facts.fullMixImpact.tail_cue_frame / 48),
+                "tail audition did not seek to the reported cue");
+            stage = 26;
+            break;
+        case 26:
+            require(!review.notice && !materialPlayer.errorText, review.notice || materialPlayer.errorText);
+            if (review.preparingMix || review.playingRole !== "original" || !materialPlayer.firstDeviceReadWallMillis()
+                || review.mixStartMillis + materialPlayer.position < review.tailCueMillis + 100)
+                return;
+            require(review.mixStartMillis + review.activeAuditionStartMillis === review.tailCueMillis,
+                "the device started the tail at another timeline position");
+            facts.tailAudition = {cue_ms: review.tailCueMillis};
+            materialPlayer.armAuditionContinuityCheck();
+            compareTo("edit");
+            stage = 27;
+            break;
+        case 27:
+            require(!review.notice && !materialPlayer.errorText, review.notice || materialPlayer.errorText);
+            if (review.preparingMix || review.playingRole !== "edit" || !materialPlayer.active)
+                return;
+            facts.tailAudition.candidate_ms = review.mixStartMillis + review.activeAuditionStartMillis;
+            facts.tailAudition.switch_ms = materialPlayer.firstDeviceReadWallMillis() - switchRequested;
+            compareTo("original");
+            stage = 28;
+            break;
+        case 28:
+            require(!review.notice && !materialPlayer.errorText, review.notice || materialPlayer.errorText);
+            if (review.preparingMix || review.playingRole !== "original" || !materialPlayer.active)
+                return;
+            facts.tailAudition.device = readContinuity(2);
+            review.stopAudition();
+            renderProbe("preview", review.mixReview.proposed_mix, false);
+            stage = 18;
+            break;
         case 18:
             if (soundAssemblyController.running) return;
             assertRender();
             if (++probeIndex < probes.length) { renderProbe("preview", review.mixReview.proposed_mix, false); return; }
             probeIndex = 0;
-            review.adopt();
+            clickReview("adoptTimelinePlan");
             require(review.accepting, review.notice || "review did not start atomic adoption");
             review.adopt();
             stage = 10;
@@ -369,8 +580,10 @@ Item {
             require(assembly.authoredJson(edited) === assembly.authoredJson(assembly.document)
                 && shell.flushDrafts(), "Redo did not restore exactly the chosen edits");
             facts.singleUndoRedo = true;
+            facts.untouchedTrackNames = before.tracks.filter(track => untouched.includes(track.id)).map(track => track.name);
+            facts.trackProbes = [];
             const accepted = waveAssistant.exchanges.find(entry => entry.id === facts.entry.id);
-            require(accepted && accepted.resolution === "applied" && acceptedRanges(accepted).length === 3,
+            require(accepted && accepted.resolution === "applied" && acceptedRanges(accepted).length === expectedAdoptions,
                 "conversation did not retain the selected repairs");
             facts.applied = accepted.applied_clip_ids;
             facts.appliedRanges = acceptedRanges(accepted);
@@ -416,6 +629,24 @@ Item {
             if (soundAssemblyController.running)
                 return;
             assertRender();
+            renderTrackProbe(before);
+            stage = 23;
+            break;
+        case 23:
+            if (soundAssemblyController.running)
+                return;
+            assertRender();
+            require(soundAssemblyController.stemCount === 12, "reference track export was incomplete");
+            facts.trackProbes.push({before: soundAssemblyController.outputPath});
+            renderTrackProbe(assembly.document);
+            stage = 24;
+            break;
+        case 24:
+            if (soundAssemblyController.running)
+                return;
+            assertRender();
+            require(soundAssemblyController.stemCount === 12, "edited track export was incomplete");
+            facts.trackProbes[probeIndex].after = soundAssemblyController.outputPath;
             if (++probeIndex < probes.length) {
                 renderProbe("adopted", assembly.document, false);
                 stage = 12;

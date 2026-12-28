@@ -96,6 +96,17 @@ impl Drop for TemporaryProxy {
     }
 }
 
+fn original_seconds(relative: f64, offset: f64, duration: f64, end: f64) -> f64 {
+    let shifted = offset + relative;
+    if (0.0..=duration).contains(&relative) {
+        // Adding two rounded seconds values can land one ULP past the
+        // independently converted absolute end of this exact selection.
+        shifted.min(end)
+    } else {
+        shifted
+    }
+}
+
 /// Runs exactly one source range through the existing local-only Infer consumer.
 /// # Errors
 /// Rejects invalid ranges, changed sources, unavailable Runtime or malformed timing.
@@ -138,13 +149,16 @@ pub fn transcribe_selection(
         return Err(rejected("original source changed"));
     }
     let offset = std::time::Duration::from_millis(start).as_secs_f64();
+    let duration = std::time::Duration::from_millis(end - start).as_secs_f64();
+    let absolute_end = std::time::Duration::from_millis(end).as_secs_f64();
+    let original_time = |seconds| original_seconds(seconds, offset, duration, absolute_end);
     for segment in &mut transcript.segments {
-        segment.start += offset;
-        segment.end += offset;
+        segment.start = original_time(segment.start);
+        segment.end = original_time(segment.end);
         if let Some(words) = &mut segment.words {
             for word in words {
-                word.start += offset;
-                word.end += offset;
+                word.start = original_time(word.start);
+                word.end = original_time(word.end);
             }
         }
     }
@@ -164,8 +178,8 @@ pub fn transcribe_selection(
     };
     if let Some(evidence) = &mut alignment {
         for item in &mut evidence.items {
-            item.start += offset;
-            item.end += offset;
+            item.start = original_time(item.start);
+            item.end = original_time(item.end);
         }
     }
     let mut result = SelectionTranscript {

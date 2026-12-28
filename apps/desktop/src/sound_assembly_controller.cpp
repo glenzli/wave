@@ -13,6 +13,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QHash>
+#include <QJsonDocument>
 #include <QMetaObject>
 #include <QSaveFile>
 
@@ -30,6 +31,7 @@
 #include <utility>
 #include <vector>
 
+#include "echo/audio/audio_export.hpp"
 #include "echo/audio/offline_assembly_wav_renderer.hpp"
 #include "echo/audio/offline_wav_renderer.hpp"
 
@@ -49,6 +51,15 @@ struct AssemblyJob {
     qint64 revision_id = 0;
     std::vector<PreparedSourceJob> sources;
     echo::audio::AssemblyMixPlan plan;
+    std::optional<echo::audio::AssemblyMixPlan> alternate;
+    std::size_t primary_source_count = 0;
+    std::size_t initial_source_count = 0;
+
+    void for_each_plan(const auto& visit) {
+        visit(plan);
+        if (alternate)
+            visit(*alternate);
+    }
 };
 
 void attach_preparing_sources(AssemblyJob& job, std::uint64_t first_play_millis) {
@@ -58,26 +69,42 @@ void attach_preparing_sources(AssemblyJob& job, std::uint64_t first_play_millis)
             std::make_shared<echo::audio::PreparedPcmSource>(source.prepared_path.toStdString());
         sources.insert(source.prepared_path, source.preparing_source);
     }
+    const auto history_start =
+        job.plan.keep_window_history ? job.plan.render_start_millis : first_play_millis;
     const auto context =
-        first_play_millis
-        - std::min(first_play_millis, std::uint64_t{echo::audio::kMaximumAssemblyWarmupMillis});
+        history_start
+        - std::min(history_start, std::uint64_t{echo::audio::kMaximumAssemblyWarmupMillis});
     // Put the clips needed at the initial position and for immediate playback
     // ahead of material used only later in the timeline.
     constexpr std::uint64_t initial_lookahead_millis = 250;
-    QSet<QString> first_sources;
-    for (auto& track : job.plan.tracks)
-        for (auto& clip : track.clips) {
-            const auto path = QString::fromStdString(clip.path);
-            clip.preparing_source = sources.value(path);
-            const auto end =
-                clip.timeline_start_millis + clip.source_end_millis - clip.source_start_millis;
-            if (end > context
-                && clip.timeline_start_millis < first_play_millis + initial_lookahead_millis)
-                first_sources.insert(path);
+    QSet<QString> primary_sources, initial_sources;
+    job.for_each_plan([&](auto& plan) {
+        for (auto& track : plan.tracks) {
+            for (auto& clip : track.clips) {
+                const auto path = QString::fromStdString(clip.path);
+                clip.preparing_source = sources.value(path);
+                const auto end =
+                    clip.timeline_start_millis + clip.source_end_millis - clip.source_start_millis;
+                if (end <= context
+                    || clip.timeline_start_millis >= first_play_millis + initial_lookahead_millis)
+                    continue;
+                initial_sources.insert(path);
+                if (&plan == &job.plan)
+                    primary_sources.insert(path);
+            }
         }
-    std::stable_partition(job.sources.begin(), job.sources.end(), [&](const auto& source) {
-        return first_sources.contains(source.prepared_path);
     });
+    const auto first_alternate_source =
+        std::stable_partition(job.sources.begin(), job.sources.end(), [&](const auto& source) {
+            return primary_sources.contains(source.prepared_path);
+        });
+    job.primary_source_count =
+        static_cast<std::size_t>(first_alternate_source - job.sources.begin());
+    const auto first_later_source =
+        std::stable_partition(first_alternate_source, job.sources.end(), [&](const auto& source) {
+            return initial_sources.contains(source.prepared_path);
+        });
+    job.initial_source_count = static_cast<std::size_t>(first_later_source - job.sources.begin());
 }
 
 void discard_source_preparation(const AssemblyJob& job, const QString& preparation_root) {
@@ -94,12 +121,22 @@ int prepare_assembly_sources(
     const PreparedAssemblySourceCache& cache,
     AssemblyRenderSpace& space,
     std::stop_token stop,
-    const std::function<void(double)>& progress
+    const std::function<void(double)>& progress,
+    const std::function<bool()>& primary_is_audible
 ) {
-    constexpr std::size_t max_workers = 3;
+    constexpr std::size_t regular_workers = 3;
+    constexpr std::size_t max_startup_workers = 8;
     const auto count = job.sources.size();
     if (count == 0)
         return 0;
+    const std::size_t hardware_threads = std::thread::hardware_concurrency();
+    const auto startup_budget = std::min(max_startup_workers, hardware_threads / 2 + 2);
+    const auto worker_count = std::min(
+        count,
+        std::max(regular_workers, std::min(job.initial_source_count, startup_budget))
+    );
+    const auto primary_workers =
+        std::max(regular_workers, std::min(job.primary_source_count, startup_budget));
 
     std::vector<PreparedAssemblySourceCache::Result> results(count);
     std::vector<double> source_progress(count);
@@ -122,12 +159,18 @@ int prepare_assembly_sources(
         }
     };
 
-    const auto prepare = [&] {
+    const auto prepare = [&](std::size_t limit, bool wait_for_primary) {
         try {
+            // The normal pool keeps progressing even if the device is unavailable.
+            while (wait_for_primary && !cancelled()
+                   && next_source.load(std::memory_order_relaxed) < limit && !primary_is_audible())
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
             while (!cancelled()) {
-                const auto index = next_source.fetch_add(1, std::memory_order_relaxed);
-                if (index >= count)
+                auto index = next_source.load(std::memory_order_relaxed);
+                if (index >= limit)
                     return;
+                if (!next_source.compare_exchange_weak(index, index + 1, std::memory_order_relaxed))
+                    continue;
                 const auto& source = job.sources[index];
                 results[index] = cache.prepare(
                     source.source_path,
@@ -160,13 +203,19 @@ int prepare_assembly_sources(
 
     std::vector<std::jthread> workers;
     try {
-        for (std::size_t worker = 1; worker < std::min(max_workers, count); ++worker)
-            workers.emplace_back(prepare);
+        // An audition needs all overlapping sources before the first mixed frame.
+        // Extra workers leave once those sources are assigned to keep later decoding bounded.
+        for (std::size_t worker = 1; worker < worker_count; ++worker)
+            workers.emplace_back(
+                prepare,
+                worker < regular_workers ? count : job.initial_source_count,
+                job.alternate && worker >= primary_workers
+            );
     } catch (...) {
         preparation_stop.request_stop();
         throw;
     }
-    prepare();
+    prepare(count, false);
     for (auto& worker : workers)
         worker.join();
     if (failure)
@@ -182,15 +231,17 @@ int prepare_assembly_sources(
         if (results[index].reused)
             ++reused_sources;
     }
-    for (auto& track : job.plan.tracks) {
-        for (auto& clip : track.clips) {
-            const auto path = prepared_paths.constFind(QString::fromStdString(clip.path));
-            if (path != prepared_paths.cend() && *path != QString::fromStdString(clip.path)) {
-                clip.path = path->toStdString();
-                clip.preparing_source.reset();
+    job.for_each_plan([&](auto& plan) {
+        for (auto& track : plan.tracks) {
+            for (auto& clip : track.clips) {
+                const auto path = prepared_paths.constFind(QString::fromStdString(clip.path));
+                if (path != prepared_paths.cend() && *path != QString::fromStdString(clip.path)) {
+                    clip.path = path->toStdString();
+                    clip.preparing_source.reset();
+                }
             }
         }
-    }
+    });
     return reused_sources;
 }
 
@@ -277,8 +328,12 @@ std::optional<echo::audio::AssemblyFadeCurve> assembly_fade_curve(const QVariant
     return std::nullopt;
 }
 
-std::optional<AssemblyJob>
-assembly_job(const QVariantMap& revision, const QString& preparation_root, QString& error) {
+std::optional<AssemblyJob> assembly_job(
+    const QVariantMap& revision,
+    const QString& preparation_root,
+    QString& error,
+    std::size_t source_offset = 0
+) {
     AssemblyJob job;
     job.assembly_id = revision.value(QStringLiteral("assemblyId")).toString();
     job.revision_id = revision.value(QStringLiteral("revisionId")).toLongLong();
@@ -289,8 +344,20 @@ assembly_job(const QVariantMap& revision, const QString& preparation_root, QStri
     const QVariantList source_values = revision.value(QStringLiteral("clipSources")).toList();
     QHash<QString, QVariantMap> source_by_clip;
     for (const QVariant& item : source_values) {
-        const QVariantMap source = item.toMap();
-        source_by_clip.insert(source.value(QStringLiteral("clipId")).toString(), source);
+        auto source = item.toMap();
+        const auto clip_id = source.value(QStringLiteral("clipId")).toString();
+        if (source.contains(QStringLiteral("unadjustedPreviewMillis"))) {
+            // A reviewed take is not registered yet. Project it exactly as an
+            // admitted Original with no adjustment revision.
+            source = DesktopBackend::assemblyClipSourceForQml(
+                echo::desktop::wave_unadjusted_preview_source(
+                    clip_id.toStdString(),
+                    source.value(QStringLiteral("path")).toString().toStdString(),
+                    source.value(QStringLiteral("unadjustedPreviewMillis")).toULongLong()
+                )
+            );
+        }
+        source_by_clip.insert(clip_id, source);
     }
 
     QHash<QString, QString> prepared_by_key;
@@ -326,7 +393,9 @@ assembly_job(const QVariantMap& revision, const QString& preparation_root, QStri
                 }
                 prepared_path =
                     QDir(preparation_root)
-                        .filePath(QStringLiteral("source-%1.wav").arg(job.sources.size()));
+                        .filePath(
+                            QStringLiteral("source-%1.wav").arg(source_offset + job.sources.size())
+                        );
                 prepared_by_key.insert(source_key, prepared_path);
                 job.sources.push_back({source_path, prepared_path, *adjustment, source});
             }
@@ -399,6 +468,113 @@ assembly_job(const QVariantMap& revision, const QString& preparation_root, QStri
     return job;
 }
 
+void attach_alternate(AssemblyJob& primary, AssemblyJob alternate) {
+    const auto identity = [](const PreparedSourceJob& source) {
+        auto fields = source.identity;
+        fields.remove(QStringLiteral("clipId"));
+        return QJsonDocument::fromVariant(fields).toJson(QJsonDocument::Compact);
+    };
+    QHash<QByteArray, QString> shared_sources;
+    for (const auto& source : primary.sources)
+        shared_sources.insert(identity(source), source.prepared_path);
+    QHash<QString, QString> aliases;
+    for (auto& source : alternate.sources) {
+        const auto shared = shared_sources.constFind(identity(source));
+        if (shared == shared_sources.cend())
+            primary.sources.push_back(std::move(source));
+        else
+            aliases.insert(source.prepared_path, *shared);
+    }
+    for (auto& track : alternate.plan.tracks)
+        for (auto& clip : track.clips)
+            if (const auto shared = aliases.constFind(QString::fromStdString(clip.path));
+                shared != aliases.cend())
+                clip.path = shared->toStdString();
+    primary.alternate = std::move(alternate.plan);
+}
+
+bool restrict_mix_range(
+    echo::audio::AssemblyMixPlan& plan,
+    std::uint64_t start,
+    std::uint64_t end,
+    QHash<QString, std::uint64_t>& source_ends
+) {
+    plan.render_start_millis = start;
+    plan.render_end_millis = end;
+    if (end == 0)
+        return true;
+    // The mixer reads sources before the requested window to warm up inserts.
+    const auto warmup_start =
+        start - std::min(start, std::uint64_t{echo::audio::kMaximumAssemblyWarmupMillis});
+    bool in_bounds = false;
+    for (const auto& track : plan.tracks) {
+        for (const auto& clip : track.clips) {
+            const auto clip_end =
+                clip.timeline_start_millis + clip.source_end_millis - clip.source_start_millis;
+            in_bounds |= clip_end >= end;
+            if (clip.timeline_start_millis >= end || clip_end <= warmup_start)
+                continue;
+            auto& source_end = source_ends[QString::fromStdString(clip.path)];
+            source_end = std::max(
+                source_end,
+                clip.source_start_millis + std::min(end, clip_end) - clip.timeline_start_millis
+            );
+        }
+    }
+    return in_bounds;
+}
+
+QVariantMap measure_preview_impact(
+    const AssemblyJob& job,
+    const QVariantList& edited_ranges,
+    const echo::audio::OfflineRenderCallbacks& callbacks,
+    std::optional<std::uint64_t> audition_end_frame
+) {
+    constexpr std::uint64_t frames_per_millis = 48;
+    std::vector<echo::audio::AssemblyFrameRange> ranges;
+    ranges.reserve(static_cast<std::size_t>(edited_ranges.size()));
+    for (const auto& entry : edited_ranges) {
+        const auto range = entry.toMap();
+        bool start_valid, end_valid;
+        const auto start = range.value(QStringLiteral("start_ms")).toULongLong(&start_valid);
+        const auto end = range.value(QStringLiteral("end_ms")).toULongLong(&end_valid);
+        if (!start_valid || !end_valid || end <= start
+            || end > echo::audio::kMaximumAssemblyDurationMillis)
+            throw std::invalid_argument("invalid mix impact edit range");
+        ranges.push_back({start * frames_per_millis, end * frames_per_millis});
+    }
+    const auto impact = echo::audio::AudioExporter::measure_assembly_impact(
+        job.plan,
+        *job.alternate,
+        ranges,
+        callbacks,
+        audition_end_frame
+    );
+    QVariantList outside;
+    for (const auto& range : impact.outside_differences)
+        outside.push_back(
+            QVariantMap{
+                {QStringLiteral("start_frame"), static_cast<qulonglong>(range.start_frame)},
+                {QStringLiteral("end_frame"), static_cast<qulonglong>(range.end_frame)}
+            }
+        );
+    QVariantMap result{
+        {QStringLiteral("outside"), outside},
+        {QStringLiteral("outside_frames"), static_cast<qulonglong>(impact.outside_frame_count)},
+        {QStringLiteral("window_start_frame"), static_cast<qulonglong>(impact.window.start_frame)},
+        {QStringLiteral("window_end_frame"), static_cast<qulonglong>(impact.window.end_frame)}
+    };
+    if (audition_end_frame) {
+        result.insert(QStringLiteral("project_wide"), true);
+        if (impact.first_difference_after_preview)
+            result.insert(
+                QStringLiteral("tail_cue_frame"),
+                static_cast<qulonglong>(*impact.first_difference_after_preview)
+            );
+    }
+    return result;
+}
+
 } // namespace
 
 SoundAssemblyController::SoundAssemblyController(
@@ -449,6 +625,79 @@ void SoundAssemblyController::prepareRangePreview(
     );
 }
 
+void SoundAssemblyController::prepareHandoffPreview(
+    const QVariantMap& revision,
+    const QVariantMap& alternate,
+    qint64 startMillis,
+    qint64 endMillis,
+    qint64 alternateEndMillis,
+    qint64 firstPlayMillis,
+    const QVariantList& editedRanges,
+    bool keepWindowHistory
+) {
+    if (alternate.isEmpty()) {
+        prepareRangePreview(revision, startMillis, endMillis, firstPlayMillis);
+        return;
+    }
+    if (startMillis < 0 || endMillis <= startMillis || alternateEndMillis <= startMillis
+        || firstPlayMillis < startMillis || firstPlayMillis >= endMillis) {
+        reject(tr("The preview range is invalid."));
+        return;
+    }
+    if (!preview_directory_.isValid()) {
+        reject(tr("Cannot create the private assembly preview directory."));
+        return;
+    }
+    start(
+        revision,
+        preview_directory_.path(),
+        true,
+        false,
+        startMillis,
+        endMillis,
+        std::nullopt,
+        firstPlayMillis,
+        false,
+        AlternatePreview{alternate, alternateEndMillis, editedRanges, keepWindowHistory, {}}
+    );
+}
+
+void SoundAssemblyController::measureHandoffImpact(
+    const QVariantMap& revision,
+    const QVariantMap& alternate,
+    const QVariantList& editedRanges,
+    qint64 auditionEndMillis
+) {
+    if (alternate.isEmpty() || editedRanges.isEmpty() || auditionEndMillis <= 0
+        || static_cast<std::uint64_t>(auditionEndMillis)
+               > echo::audio::kMaximumAssemblyDurationMillis) {
+        reject(tr("The preview range is invalid."));
+        return;
+    }
+    if (!preview_directory_.isValid()) {
+        reject(tr("Cannot create the private assembly preview directory."));
+        return;
+    }
+    start(
+        revision,
+        preview_directory_.path(),
+        true,
+        false,
+        0,
+        0,
+        std::nullopt,
+        -1,
+        false,
+        AlternatePreview{
+            alternate,
+            0,
+            editedRanges,
+            false,
+            static_cast<std::uint64_t>(auditionEndMillis) * 48
+        }
+    );
+}
+
 void SoundAssemblyController::exportAssembly(
     const QVariantMap& revision,
     const QUrl& destination,
@@ -489,6 +738,29 @@ void SoundAssemblyController::saveToMemory(const QVariantMap& revision) {
         return;
     }
     start(revision, destination.value(QStringLiteral("path")).toString(), false, true);
+}
+
+void SoundAssemblyController::renderReference(
+    const QVariantMap& revision,
+    const QUrl& destination,
+    qint64 startMillis,
+    qint64 endMillis
+) {
+    if (!destination.isLocalFile() || startMillis < 0 || endMillis <= startMillis) {
+        reject(tr("Choose a valid range for the reference mix."));
+        return;
+    }
+    start(
+        revision,
+        destination.toLocalFile(),
+        false,
+        false,
+        startMillis,
+        endMillis,
+        std::nullopt,
+        -1,
+        true
+    );
 }
 
 void SoundAssemblyController::exportStems(
@@ -544,14 +816,21 @@ void SoundAssemblyController::start(
     qint64 startMillis,
     qint64 endMillis,
     std::optional<AssemblyStemMode> stems,
-    qint64 firstPlayMillis
+    qint64 firstPlayMillis,
+    bool privateReference,
+    std::optional<AlternatePreview> alternate
 ) {
     echo::audio::AudioExportProfile profile;
     try {
+        const QVariantMap reference_options{
+            {QStringLiteral("format"), QStringLiteral("wav_pcm16")}
+        };
         profile = AudioExportOptions::profile(
-            preview || preserveMemory ? QVariantMap{} : export_options_
+            privateReference            ? reference_options
+            : preview || preserveMemory ? QVariantMap{}
+                                        : export_options_
         );
-        if (!preview && !preserveMemory
+        if (!preview && !preserveMemory && !privateReference
             && export_options_.value(QStringLiteral("includeMemoryInfo")).toBool())
             AudioExportOptions::attachMemory(
                 profile,
@@ -575,8 +854,11 @@ void SoundAssemblyController::start(
     stopWorker();
     if (preview) {
         preview_plan_.reset();
+        alternate_preview_plan_.reset();
         preview_revision_.clear();
         player_.stop();
+        if (alternate)
+            player_.armFirstDeviceReadTiming();
     }
     const std::uint64_t generation = generation_.fetch_add(1) + 1;
     const QString preparation_root =
@@ -593,51 +875,54 @@ void SoundAssemblyController::start(
         return;
     }
 
-    projected->plan.render_start_millis = static_cast<std::uint64_t>(startMillis);
-    projected->plan.render_end_millis = static_cast<std::uint64_t>(endMillis);
-    if (endMillis > 0) {
-        const auto clip_end = [](const auto& clip) {
-            return clip.timeline_start_millis + clip.source_end_millis - clip.source_start_millis;
-        };
-        const auto end = projected->plan.render_end_millis;
-        const bool in_bounds = std::ranges::any_of(projected->plan.tracks, [&](const auto& track) {
-            return std::ranges::any_of(track.clips, [&](const auto& clip) {
-                return clip_end(clip) >= end;
-            });
-        });
-        if (!in_bounds) {
+    if (alternate) {
+        auto comparison = assembly_job(
+            alternate->revision,
+            preparation_root,
+            projection_error,
+            projected->sources.size()
+        );
+        if (!comparison) {
             QDir(preparation_root).removeRecursively();
-            reject(tr("The selected range extends beyond the mix."));
+            reject(projection_error);
             return;
         }
-        // The mixer also reads sources before the requested window to warm up inserts.
-        const auto start = projected->plan.render_start_millis;
-        const auto warmup_start =
-            start - std::min(start, std::uint64_t{echo::audio::kMaximumAssemblyWarmupMillis});
-        QHash<QString, std::uint64_t> source_ends;
-        for (const auto& track : projected->plan.tracks) {
-            for (const auto& clip : track.clips) {
-                const auto end_of_clip = clip_end(clip);
-                if (clip.timeline_start_millis >= end || end_of_clip <= warmup_start)
-                    continue;
-                auto& source_end = source_ends[QString::fromStdString(clip.path)];
-                source_end = std::max(
-                    source_end,
-                    clip.source_start_millis + std::min(end, end_of_clip)
-                        - clip.timeline_start_millis
-                );
-            }
-        }
+        attach_alternate(*projected, std::move(*comparison));
+        projected->plan.keep_window_history = alternate->keep_window_history;
+        projected->alternate->keep_window_history = alternate->keep_window_history;
+    }
+
+    QHash<QString, std::uint64_t> source_ends;
+    const auto start = static_cast<std::uint64_t>(startMillis);
+    if (!restrict_mix_range(
+            projected->plan,
+            start,
+            static_cast<std::uint64_t>(endMillis),
+            source_ends
+        )
+        || (alternate
+            && !restrict_mix_range(
+                *projected->alternate,
+                start,
+                static_cast<std::uint64_t>(alternate->end_millis),
+                source_ends
+            ))) {
+        QDir(preparation_root).removeRecursively();
+        reject(tr("The selected range extends beyond the mix."));
+        return;
+    }
+    if (endMillis > 0) {
         for (auto& source : projected->sources)
             source.required_end_millis = source_ends.value(source.prepared_path);
         std::erase_if(projected->sources, [](const PreparedSourceJob& source) {
             return source.required_end_millis == 0;
         });
     }
-    std::optional<echo::audio::AssemblyMixPlan> early_plan;
+    std::optional<echo::audio::AssemblyMixPlan> early_plan, early_alternate;
     if (firstPlayMillis >= 0) {
         attach_preparing_sources(*projected, static_cast<std::uint64_t>(firstPlayMillis));
         early_plan = projected->plan;
+        early_alternate = projected->alternate;
     }
     running_ = true;
     has_result_ = false;
@@ -658,10 +943,15 @@ void SoundAssemblyController::start(
                             destination,
                             preview,
                             preserveMemory,
+                            privateReference,
                             stems,
                             profile,
                             preparation_root,
                             preparing_playback = early_plan.has_value(),
+                            edited_ranges =
+                                alternate ? std::move(alternate->edited_ranges) : QVariantList{},
+                            audition_end_frame =
+                                alternate ? alternate->audition_end_frame : std::nullopt,
                             pinned_sources,
                             job = std::move(*projected)](std::stop_token stop_token) mutable {
         PreparedAssemblySourceCache source_cache(
@@ -677,35 +967,72 @@ void SoundAssemblyController::start(
                 }
                 space.reserveDelivery(QFileInfo(destination).absolutePath(), job.plan, profile);
             }
-            const double preparation_share = preview ? 1.0 : stems ? 0.25 : 0.6;
+            const auto report_progress = [this, generation](double overall) {
+                QMetaObject::invokeMethod(
+                    this,
+                    [this, generation, overall] {
+                        if (generation_.load() == generation) {
+                            progress_ = overall;
+                            emit progressChanged();
+                        }
+                    },
+                    Qt::QueuedConnection
+                );
+            };
+            const double preparation_share = audition_end_frame ? 0.30
+                                             : preview          ? 1.0
+                                             : stems            ? 0.25
+                                                                : 0.6;
             preparing_sources = true;
             const int reused_sources = prepare_assembly_sources(
                 job,
                 source_cache,
                 space,
                 stop_token,
-                [this, generation, preparation_share](double value) {
-                    QMetaObject::invokeMethod(
-                        this,
-                        [this, generation, overall = preparation_share * value] {
-                            if (generation_.load() == generation) {
-                                progress_ = overall;
-                                emit progressChanged();
-                            }
-                        },
-                        Qt::QueuedConnection
-                    );
-                }
+                [&](double value) { report_progress(preparation_share * value); },
+                [this] { return player_.firstDeviceReadWallMillis() > 0; }
             );
             preparing_sources = false;
 
             if (preview) {
                 if (stop_token.stop_requested())
                     throw echo::audio::OfflineRenderCancelled();
-                for (const auto& track : job.plan.tracks)
-                    for (const auto& clip : track.clips)
-                        pinned_sources.insert(QString::fromStdString(clip.path));
+                job.for_each_plan([&](const auto& plan) {
+                    for (const auto& track : plan.tracks)
+                        for (const auto& clip : track.clips)
+                            pinned_sources.insert(QString::fromStdString(clip.path));
+                });
                 source_cache.trim(4ULL * 1024ULL * 1024ULL * 1024ULL, pinned_sources);
+                QVariantMap mix_impact;
+                if (job.alternate && !edited_ranges.isEmpty()) {
+                    try {
+                        auto last_progress = std::chrono::steady_clock::now();
+                        mix_impact = measure_preview_impact(
+                            job,
+                            edited_ranges,
+                            {.cancelled = [&] { return stop_token.stop_requested(); },
+                             .progress =
+                                 [&](double fraction) {
+                                     if (!audition_end_frame)
+                                         return;
+                                     const auto now = std::chrono::steady_clock::now();
+                                     if (now - last_progress >= std::chrono::milliseconds(100)) {
+                                         last_progress = now;
+                                         report_progress(
+                                             preparation_share
+                                             + (1.0 - preparation_share) * fraction
+                                         );
+                                     }
+                                 }},
+                            audition_end_frame
+                        );
+                    } catch (const echo::audio::OfflineRenderCancelled&) {
+                        throw;
+                    } catch (const std::exception& error) {
+                        qWarning("cannot measure audition mix impact: %s", error.what());
+                        mix_impact.insert(QStringLiteral("unavailable"), true);
+                    }
+                }
                 if (!preparing_playback)
                     QDir(preparation_root).removeRecursively();
                 QMetaObject::invokeMethod(
@@ -714,11 +1041,17 @@ void SoundAssemblyController::start(
                      generation,
                      revision,
                      plan = std::move(job.plan),
+                     alternate_plan = std::move(job.alternate),
+                     mix_impact = std::move(mix_impact),
+                     analysis_only = audition_end_frame.has_value(),
                      reused_sources]() mutable {
                         if (generation_.load() != generation)
                             return;
-                        preview_plan_ = std::move(plan);
-                        preview_revision_ = revision;
+                        if (!analysis_only) {
+                            preview_plan_ = std::move(plan);
+                            alternate_preview_plan_ = std::move(alternate_plan);
+                            preview_revision_ = revision;
+                        }
                         preparing_playback_ = false;
                         running_ = false;
                         reused_source_count_ = reused_sources;
@@ -726,6 +1059,8 @@ void SoundAssemblyController::start(
                         // The UI owns admission to playback and its initial seek.
                         emit progressChanged();
                         emit stateChanged();
+                        if (!mix_impact.isEmpty() && generation_.load() == generation)
+                            emit previewImpactMeasured(mix_impact);
                     },
                     Qt::QueuedConnection
                 );
@@ -733,7 +1068,9 @@ void SoundAssemblyController::start(
             }
 
             const auto source_disclosure =
-                backend_.exportSourceDisclosure(job.assembly_id, job.revision_id);
+                privateReference
+                    ? QString{}
+                    : backend_.exportSourceDisclosure(job.assembly_id, job.revision_id);
             auto last_progress = std::chrono::steady_clock::now() - std::chrono::seconds(1);
             const echo::audio::OfflineRenderCallbacks render_callbacks{
                 .cancelled = [&stop_token] { return stop_token.stop_requested(); },
@@ -816,7 +1153,7 @@ void SoundAssemblyController::start(
             QDir(preparation_root).removeRecursively();
             source_cache.trim(4ULL * 1024ULL * 1024ULL * 1024ULL, pinned_sources);
             QString publication_error;
-            if (!preview) {
+            if (!privateReference) {
                 publication_error = backend_.recordSoundAssemblyExport(
                     job.assembly_id,
                     job.revision_id,
@@ -900,6 +1237,7 @@ void SoundAssemblyController::start(
     });
     if (early_plan) {
         preview_plan_ = std::move(early_plan);
+        alternate_preview_plan_ = std::move(early_alternate);
         preview_revision_ = revision;
         preparing_playback_ = true;
         emit stateChanged();
@@ -935,6 +1273,18 @@ bool SoundAssemblyController::playPreview(qint64 startMillis) {
         return false;
     }
     return true;
+}
+bool SoundAssemblyController::switchHandoffPreview(bool alternate) {
+    const auto& plan = alternate ? alternate_preview_plan_ : preview_plan_;
+    return plan && player_.switchAssembly(*plan);
+}
+void SoundAssemblyController::closeHandoffPreview() {
+    player_.stop();
+    if (running_)
+        cancel();
+    preview_plan_.reset();
+    alternate_preview_plan_.reset();
+    preview_revision_.clear();
 }
 bool SoundAssemblyController::updatePreviewMix(const QVariantMap& revision, bool updatePlayback) {
     if (running_ || !preview_plan_
@@ -1090,6 +1440,7 @@ void SoundAssemblyController::discardPreparingPlayback() {
         return;
     preparing_playback_ = false;
     preview_plan_.reset();
+    alternate_preview_plan_.reset();
     preview_revision_.clear();
     player_.stop();
 }

@@ -21,6 +21,7 @@ class VoxDubbingController final : public QObject {
     Q_INVOKABLE QVariantMap create(const QVariantMap& spec);
     Q_INVOKABLE QVariantMap tasks(const QString& project) const;
     Q_INVOKABLE QVariantMap launch(const QString& requestId) const;
+    Q_INVOKABLE QVariantMap reference(const QString& requestId, bool publish) const;
     Q_INVOKABLE QVariantMap cancel(const QString& requestId) const;
     Q_INVOKABLE QVariantMap review(const QVariantMap& selection);
     Q_INVOKABLE QVariantMap apply(const QVariantMap& spec) const;

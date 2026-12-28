@@ -1,6 +1,29 @@
 use super::*;
 use std::fs;
 
+#[test]
+fn publishes_optional_guide_bound_to_unchanged_v1_request() {
+    let fixture = Fixture::new();
+    let request = fixture.task(DubbingMode::Replace, 500, 1500);
+    let id = request.request_id.to_string();
+    let directory = fixture.path(&request);
+    let original = fs::read(directory.join("request.json")).unwrap();
+    let output = reference::path(&fixture.session, &fixture.home, &id, false).unwrap();
+    fs::write(&output, wav(48000, 2, 47999, false)).unwrap();
+    assert!(reference::path(&fixture.session, &fixture.home, &id, true).is_err());
+    assert!(!directory.join("reference.json").exists());
+    fs::write(&output, wav(48000, 2, 48000, false)).unwrap();
+    reference::path(&fixture.session, &fixture.home, &id, true).unwrap();
+    let guide: Value =
+        serde_json::from_slice(&fs::read(directory.join("reference.json")).unwrap()).unwrap();
+    assert_eq!(guide["frames"], 48000);
+    assert_eq!(guide["start_ms"], 500);
+    assert_eq!(guide["end_ms"], 1500);
+    assert_eq!(guide["request_blake3"], protocol::digest(&original));
+    assert_eq!(original, fs::read(directory.join("request.json")).unwrap());
+    assert!(reference::path(&fixture.session, &fixture.home, &id, false).is_err());
+}
+
 struct Fixture {
     base: PathBuf,
     root: PathBuf,

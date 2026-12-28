@@ -162,7 +162,8 @@ bool WaveAssistantController::resolve(
     const QString& id,
     const QString& status,
     const QVariantList& clipIds,
-    const QVariantList& dialogueRanges
+    const QVariantList& dialogueRanges,
+    const QVariantList& roughCutRanges
 ) {
     if (busy() || !assistant_)
         return false;
@@ -175,6 +176,9 @@ bool WaveAssistantController::resolve(
                                          .toJson(QJsonDocument::Compact)
                                          .toStdString(),
                                      QJsonDocument::fromVariant(dialogueRanges)
+                                         .toJson(QJsonDocument::Compact)
+                                         .toStdString(),
+                                     QJsonDocument::fromVariant(roughCutRanges)
                                          .toJson(QJsonDocument::Compact)
                                          .toStdString()
                                  )));

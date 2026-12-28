@@ -1,5 +1,68 @@
 use super::*;
 
+fn rough_cut_context() -> Context {
+    serde_json::from_value(json!({
+        "mode":"multitrack", "scope":"project", "base":"rough-cut", "durationMs":10000,
+        "transcript":[
+            {"id":"speech-1","startMs":1200,"endMs":2400,"speaker":"Host","text":"We should keep the study rooms."},
+            {"id":"speech-2","startMs":2400,"endMs":2700,"speaker":"Guest","text":"Evening access matters."},
+            {"id":"speech-3","startMs":2600,"endMs":2900,"speaker":"Host","text":"Keep the existing hours as well."}
+        ],
+        "state":{"roughCutSections":[{"id":"section-1","startMs":4500,"endMs":6900,"label":"Second verse"}]}
+    })).unwrap()
+}
+
+#[test]
+fn rough_cut_anchors_to_speech_and_keeps_adjacent_words() {
+    let mut draft = Draft::new(rough_cut_context()).unwrap();
+    let args = json!({"first_id":"speech-1","last_id":"speech-1","reason":"Repeated line"});
+    let staged = draft.execute(ROUGH_CUT_TOOL, args.clone()).unwrap();
+    assert_eq!(staged["start_ms"], 1080);
+    assert_eq!(staged["end_ms"], 2400);
+    assert!(draft.execute(ROUGH_CUT_TOOL, args).is_err());
+    assert_eq!(
+        draft
+            .execute(
+                ROUGH_CUT_TOOL,
+                json!({"first_id":"speech-2","last_id":"speech-2","reason":"Shorten"})
+            )
+            .unwrap_err(),
+        "rough_cut_splits_a_spoken_passage"
+    );
+    let proposal = draft.proposal().unwrap();
+    let saved = serde_json::to_value(&proposal.edits[0]).unwrap();
+    let mut replay = Draft::new(rough_cut_context()).unwrap();
+    replay.execute("wave_stage_edit", saved.clone()).unwrap();
+    assert_eq!(replay.proposal(), Some(proposal));
+    let mut stale = saved;
+    stale["end_ms"] = json!(2700);
+    assert_eq!(
+        Draft::new(rough_cut_context())
+            .unwrap()
+            .execute("wave_stage_edit", stale)
+            .unwrap_err(),
+        "rough_cut_evidence_changed"
+    );
+}
+
+#[test]
+fn music_rough_cut_uses_section_boundaries_without_transcript() {
+    let mut context = rough_cut_context();
+    context.transcript.clear();
+    let args = json!({"first_id":"section-1","last_id":"section-1","reason":"Remove the repeated section"});
+    let mut draft = Draft::new(context.clone()).unwrap();
+    let staged = draft.execute(ROUGH_CUT_TOOL, args.clone()).unwrap();
+    assert_eq!(staged["start_ms"], 4500);
+    assert_eq!(staged["end_ms"], 6900);
+    context.scope = "selection".into();
+    assert!(
+        Draft::new(context)
+            .unwrap()
+            .execute(ROUGH_CUT_TOOL, args)
+            .is_err()
+    );
+}
+
 #[test]
 fn dialogue_batch_only_stages_pinned_ranges_on_selected_clips() {
     let context: Context = serde_json::from_value(json!({

@@ -2,6 +2,7 @@
 
 #include "echo/audio/algorithmic_reverb.hpp"
 #include "echo/audio/assembly.hpp"
+#include "echo/audio/delay_vfx_processor.hpp"
 #include "echo/audio/dynamics_processor.hpp"
 #include "echo/audio/low_cut_filter.hpp"
 #include "echo/audio/parametric_equalizer.hpp"
@@ -56,6 +57,20 @@ class AssemblyInsertChain {
                             std::make_unique<AlgorithmicReverb>(settings, sample_rate, channels)
                         );
                         warmup_millis_ += settings.decay_millis + settings.pre_delay_millis;
+                    } else if constexpr (std::is_same_v<Settings, EchoAdjustment>) {
+                        processors_.emplace_back(
+                            std::make_unique<DelayVfxProcessor>(
+                                DelayVfxAdjustment{
+                                    .character = DelayVfxCharacter::Echo,
+                                    .enabled = true,
+                                    .echo = settings,
+                                },
+                                sample_rate,
+                                channels
+                            )
+                        );
+                        warmup_millis_ +=
+                            settings.delay_millis * (settings.feedback_percent ? 8U : 1U);
                     }
                 },
                 insert.settings
@@ -78,9 +93,9 @@ class AssemblyInsertChain {
                                 sample = effect.process_sample(sample, channel);
                             }
                         }
-                    } else if constexpr (
-                        std::is_same_v<Effect, std::unique_ptr<AlgorithmicReverb>>
-                    ) {
+                    } else if constexpr (requires {
+                                             effect->process_interleaved(samples, frames, channels);
+                                         }) {
                         effect->process_interleaved(samples, frames, channels);
                     } else {
                         effect.process_interleaved(samples, frames, channels);
@@ -95,11 +110,7 @@ class AssemblyInsertChain {
         for (auto& processor : processors_) {
             std::visit(
                 [](auto& effect) {
-                    if constexpr (
-                        std::is_same_v<
-                            std::decay_t<decltype(effect)>,
-                            std::unique_ptr<AlgorithmicReverb>>
-                    )
+                    if constexpr (requires { effect->reset(); })
                         effect->reset();
                     else
                         effect.reset();
@@ -118,7 +129,8 @@ class AssemblyInsertChain {
         LowCutFilter,
         ParametricEqualizer,
         DynamicsProcessor,
-        std::unique_ptr<AlgorithmicReverb>>>
+        std::unique_ptr<AlgorithmicReverb>,
+        std::unique_ptr<DelayVfxProcessor>>>
         processors_;
     std::uint32_t warmup_millis_ = 0;
 };

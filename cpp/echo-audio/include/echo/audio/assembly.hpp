@@ -60,7 +60,8 @@ struct AssemblyInsert {
         AssemblyHighPass,
         ParametricEqualizerAdjustment,
         CompressorAdjustment,
-        ReverbAdjustment>
+        ReverbAdjustment,
+        EchoAdjustment>
         settings;
 };
 
@@ -112,6 +113,9 @@ struct AssemblyMixPlan {
     std::vector<AssemblyBusMix> buses;
     // Delivery can tap one bus after its inserts and fader.
     std::optional<std::size_t> render_bus_index;
+    // An effect-tail audition can seek past the edit while retaining the input
+    // from the start of its comparison window.
+    bool keep_window_history = false;
 };
 
 // Bounded control-only snapshot; no source, timeline or DSP topology changes.

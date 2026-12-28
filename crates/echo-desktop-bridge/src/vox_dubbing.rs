@@ -1,6 +1,7 @@
 //! Wave's file-only Vox handoff. The private Catalog stores the request bytes,
 //! target fingerprint and adopted receipt; no Vox or Echo Library DB is opened.
 mod protocol;
+pub(crate) mod reference;
 mod store;
 
 use crate::session::{LibrarySession, SessionError, now_millis};
@@ -380,10 +381,33 @@ pub(crate) fn review(
     let selection: Selection = decode(input)?;
     let (candidate, task) = load_selected(session, home, &selection)?;
     let path = checked(store::preserve_preview(preview, &candidate))?;
-    encode(
-        &json!({"manifest":candidate.manifest,"manifest_hash":candidate.manifest_hash,
-        "preview_path":path,"request":task.map(|(_,request)|request)}),
-    )
+    let mix = if let Some((_, request)) = &task {
+        let saved = session
+            .catalog
+            .with_transaction(|tx| check_target(tx, request))?;
+        let asset = AssetId::new();
+        let edit = checked(dub_assembly(
+            &saved.assembly,
+            request.mode,
+            request.target.placement(),
+            asset,
+            candidate.manifest.duration_ms,
+            "Vox",
+        ))?;
+        Some(json!({
+            "document": edit.document, "revision_id": saved.revision_id,
+            "source": {
+                "clipId": edit.clip_id, "assetId": asset, "path": path,
+                "unadjustedPreviewMillis": candidate.manifest.duration_ms
+            }
+        }))
+    } else {
+        None
+    };
+    encode(&json!({
+        "manifest":candidate.manifest, "manifest_hash":candidate.manifest_hash,
+        "preview_path":path, "request":task.map(|(_,request)|request), "mix":mix
+    }))
 }
 
 #[derive(Debug, Deserialize)]

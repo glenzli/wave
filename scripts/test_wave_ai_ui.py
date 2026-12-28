@@ -3,7 +3,8 @@
 
 Model cases require the selected CLI or an authorized Infer Runtime.
 The timeline-review and clipboard cases exercise local editing without
-a model or microphone.
+a model or microphone. Sound-replace uses fixture dialogue planning and
+the configured Wave Sound subscription for one original ambience.
 """
 import argparse
 import hashlib
@@ -27,6 +28,8 @@ CASES = {
     "volume-automation": ("codex", "volume-automation"),
     "clip-gain-batch": ("codex", "clip-gain-batch"),
     "timeline-review": ("fixture", "timeline-review"),
+    "sound-replace": ("codex", "sound-replace"),
+    "sound-replace-material": ("codex", "sound-replace-material"),
     "denoise-mix": ("fixture", "denoise-mix"),
     "clipboard": ("clipboard", ""),
     "narration": ("agy", "narration"),
@@ -52,15 +55,14 @@ def digest(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def verify_subscription_files(project: Path) -> dict:
+def verify_subscription_files(project: Path, placements=("local", "cloud")) -> dict:
     with sqlite3.connect(project.as_uri() + "?mode=ro", uri=True) as database:
         rows = database.execute("""
             SELECT a.path, g.receipt_json FROM generated_audio_receipts g
             JOIN assets a ON a.id = g.asset_id ORDER BY g.id
         """).fetchall()
-        assert len(rows) == 2
-        assert [json.loads(row[1])["runtime"]["job"]["placement"] for row in rows] == ["local", "cloud"]
-        audio, encoded_receipt = rows[1]
+        assert [json.loads(row[1])["runtime"]["job"]["placement"] for row in rows] == list(placements)
+        audio, encoded_receipt = rows[-1]
         pair = json.loads(encoded_receipt)["subscription"]
         continuation = Path(audio).with_name(pair["continuation_hash"] + ".dat").as_posix()
         for path, digest_key in [(audio, "wav_sha256"), (continuation, "continuation_sha256")]:
@@ -143,6 +145,22 @@ def verify_clip_gain_batch(root: Path) -> dict:
     return {"reopened_pcm_equal": True, "declined_clip_and_outside_samples_equal": True}
 
 
+def verify_sound_replacement(root: Path) -> dict:
+    def pcm(name):
+        with wave.open(str(root / name), "rb") as stream:
+            assert (stream.getframerate(), stream.getnchannels(), stream.getsampwidth()) == (48000, 2, 3)
+            assert stream.getnframes() == 8 * 48000
+            return stream.readframes(stream.getnframes())
+
+    original, preview = pcm("sound-original.wav"), pcm("sound-proposed.wav")
+    start, end = (millis * 48 * 6 for millis in (2300, 4700))
+    assert original[:start] == preview[:start] and original[end:] == preview[end:]
+    assert original[start:end] != preview[start:end], "replacement did not change the selected sound"
+    assert preview == pcm("sound-reopened.wav"), "the reopened mix differs from the audition"
+    assert pcm("sound-other-original.wav") == pcm("sound-other-adopted.wav"), "the other track changed"
+    return {"reopened_pcm_equal": True, "outside_range_pcm_equal": True, "other_track_pcm_equal": True}
+
+
 def exercise(args, name: str) -> dict:
     root = args.root / name
     root.mkdir(exist_ok=False)
@@ -177,13 +195,21 @@ def exercise(args, name: str) -> dict:
             environment["WAVE_DEBUG_ASSISTANT_EFFORT"] = args.codex_effort
         if provider == "agy" and args.gemini_model:
             environment["WAVE_DEBUG_ASSISTANT_MODEL"] = args.gemini_model
-        if case == "clip-gain-batch":
+        if case in ("clip-gain-batch", "sound-replace", "sound-replace-material"):
             binary = root / "codex-fixture"
             shutil.copyfile(Path(__file__).parent / "tests" / "wave_test_codex.py", binary)
             binary.chmod(0o700)
             environment.update(WAVE_CODEX_BINARY=str(binary),
                                WAVE_DEBUG_ASSISTANT_MODEL="wave-local-fixture",
                                WAVE_DEBUG_ASSISTANT_EFFORT="low")
+        if case in ("sound-replace", "sound-replace-material"):
+            for filename, frequency in (("Room bed.wav", 310), ("Other track.wav", 570)):
+                source = root / filename
+                tone(source, 8, frequency)
+                inputs.append(source)
+            if case == "sound-replace-material":
+                tone(root / "External air.wav", 3, 720)
+        elif case == "clip-gain-batch":
             for index, frequency in enumerate((310, 380, 470)):
                 source = root / f"Dialogue {chr(65 + index)}.wav"
                 if args.speech:
@@ -216,6 +242,9 @@ def exercise(args, name: str) -> dict:
             tone(extra, 8 if name == "volume-automation" else 3, 570)
             inputs.append(extra)
     before = {path: digest(path) for path in inputs}
+    if name == "sound-replace-material":
+        candidate = root / "External air.wav"
+        before[candidate] = digest(candidate)
     project = root / ("processed.wave" if runtime_edit else "assistant.wave")
 
     def run(reopen):
@@ -240,6 +269,10 @@ def exercise(args, name: str) -> dict:
     evidence = {"case": name, "ok": True, "process": result, "reopen": reopened}
     if name in GENERATION_SWITCHES:
         evidence["packed_subscription"] = verify_subscription_files(project)
+    if name == "sound-replace":
+        evidence["packed_subscription"] = verify_subscription_files(project, ("cloud",))
+    if name in ("sound-replace", "sound-replace-material"):
+        evidence["sample_comparison"] = verify_sound_replacement(root)
     if name == "denoise-mix":
         for source, output in [(root / "reference.wave", "original-mix.wav"), (project, "accepted-mix.wav")]:
             with (root / f"{output}.log").open("wb") as log:

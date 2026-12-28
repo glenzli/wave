@@ -19,6 +19,11 @@ Popup {
     property string errorText: ""
     property string notice: ""
     property int page: 0
+    property string renderingGuideFor: ""
+    property bool launchAfterGuide: false
+    readonly property string pendingMix: mixAudition.pendingRole
+    readonly property string playingMix: mixAudition.playingRole
+    readonly property int auditionMillis: mixAudition.timelineMillis
     readonly property var selectedTask: tasks.find(t => t.request.request_id === taskId) || null
     readonly property var modes: [
         {key: "overlay", label: qsTr("Overlay on a new track"), description: qsTr("The existing clips stay in place. The voice starts at the chosen time.")},
@@ -49,7 +54,7 @@ Popup {
     x: Math.round((parent.width-width)/2); y: Math.round((parent.height-height)/2)
     width: Math.min(760,parent.width-32); height: Math.min(660,parent.height-32)
     padding: 20; modal: true; dim: true; focus: true
-    closePolicy: Popup.CloseOnEscape
+    closePolicy: renderingGuideFor ? Popup.NoAutoClose : Popup.CloseOnEscape
     background: Rectangle { radius: 12; color: Theme.panelRaised; border.color: Theme.border }
     onClosed: { stopPreview(); reviewed = null; reviewedSelection = null; }
     Timer {
@@ -57,12 +62,88 @@ Popup {
         running: dialog.opened && !dialog.standalone && dialog.page === 1
         onTriggered: dialog.refreshTasks(false)
     }
+    Connections {
+        target: waveCollaborationGuide
+        function onStateChanged() {
+            if (!dialog.renderingGuideFor || waveCollaborationGuide.running) return;
+            const id = dialog.renderingGuideFor;
+            dialog.renderingGuideFor = "";
+            if (!waveCollaborationGuide.hasResult) {
+                dialog.errorText = waveCollaborationGuide.errorText || qsTr("The reference mix was not saved.");
+                return;
+            }
+            const published = voxDubbing.reference(id, true);
+            if (published.error) {
+                dialog.errorText = published.error;
+                return;
+            }
+            if (dialog.launchAfterGuide) dialog.launchSelected();
+        }
+    }
     MediaPlayer {
         id: preview
         audioOutput: AudioOutput { volume: 0.8 }
         onErrorOccurred: dialog.errorText = qsTr("The returned voice could not be played.")
     }
-    function stopPreview() { preview.stop(); preview.source = ""; }
+    WaveHandoffMixAudition {
+        id: mixAudition
+        renderer: waveProposalMix
+        transport: materialPlayer
+        onFailed: message => dialog.errorText = message
+    }
+    function stopMix() { mixAudition.stop(); }
+    function cancelTimingMix() {
+        if (!renderingGuideFor) return;
+        renderingGuideFor = "";
+        launchAfterGuide = false;
+        waveCollaborationGuide.cancel();
+        notice = qsTr("Timing mix cancelled. You can still send the request.");
+    }
+    function stopPreview() { stopMix(); preview.stop(); preview.source = ""; }
+    function candidateMix(original, mix) {
+        const byClip = new Map(original.clipSources.map(source => [source.clipId, source]));
+        const pinned = new Map();
+        for (const track of original.tracks) {
+            for (const clip of track.clips)
+                pinned.set(clip.assetId + "/" + clip.adjustmentRevisionId, byClip.get(clip.id));
+        }
+        const sources = [];
+        for (const track of mix.document.tracks) {
+            for (const clip of track.clips) {
+                if (clip.id === mix.source.clipId) {
+                    sources.push(mix.source);
+                } else {
+                    const source = pinned.get(clip.assetId + "/" + clip.adjustmentRevisionId);
+                    if (!source) return null;
+                    sources.push(Object.assign({}, source, {clipId: clip.id}));
+                }
+            }
+        }
+        return Object.assign({}, original, mix.document, {clipSources: sources});
+    }
+    function auditionMix(role) {
+        preview.stop();
+        if (!reviewed || !reviewed.mix) return;
+        const original = workspace.document;
+        const mix = reviewed.mix;
+        if (Number(original.revisionId) !== mix.revision_id) {
+            errorText = qsTr("The timeline changed. Review the voice again.");
+            return;
+        }
+        const request = reviewed.request;
+        const start = Math.max(0, request.target.start_ms - 400);
+        const end = Math.max(request.target.end_ms, request.target.start_ms + reviewed.manifest.duration_ms) + 400;
+        const draft = candidateMix(original, mix);
+        if (!draft && role === "candidate") {
+            errorText = qsTr("A source for the returned mix could not be found.");
+            return;
+        }
+        const originalEnd = Math.min(end, workspace.assemblyDuration(original));
+        const candidateEnd = draft ? Math.min(end, workspace.assemblyDuration(draft)) : start;
+        if ((role === "candidate" ? candidateEnd : originalEnd) <= start) return;
+        errorText = "";
+        mixAudition.play(role, original, draft || {}, start, originalEnd, candidateEnd, workspace.playheadMillis);
+    }
     function clearReview() { stopPreview(); reviewed = null; reviewedSelection = null; }
     function resetTarget() {
         const selection = workspace.timelineEditSelection;
@@ -78,14 +159,24 @@ Popup {
         startInput.text=Timecode.format(a); endInput.text=Timecode.format(b);
         selectedOnly.checked = !!selection;
     }
-    function present(proposedText): bool {
+    function present(proposedText, scope): bool {
         if (!workspace.hasDocument || !shell.flushDrafts()) return false;
         standalone=false; standalonePath=""; errorText=""; notice=""; clearReview();
         workspace.stopPlayback(); materialPlayer.stop();
         resetTarget(); refreshTasks(false);
+        voiceText.clear(); contextText.clear(); attachGuide.checked = false;
         page=tasks.some(t=>t.status==="returned" || t.status==="waiting") ? 1 : 0;
-        if (typeof proposedText === "string" && proposedText.length) {
-            voiceText.text=proposedText; page=0;
+        if (typeof scope === "string") {
+            if (scope === "project") {
+                startInput.text = Timecode.format(0);
+                endInput.text = Timecode.format(workspace.durationMillis);
+            } else if (trackClip) {
+                modePicker.currentIndex = 1;
+            }
+            voiceText.text = proposedText || "";
+            page = 0;
+        } else if (typeof proposedText === "string" && proposedText.length) {
+            voiceText.text = proposedText; page = 0;
         }
         open();
         return true;
@@ -102,7 +193,7 @@ Popup {
             clip_id:actionMode==="replace" && selectedOnly.checked && trackClip ? trackClip.id : null,
             start_ms:startValue,end_ms:endValue};
     }
-    function createRequestForCurrent(spec, text, context, launchNow) {
+    function createRequestForCurrent(spec, text, context, launchNow, withGuide) {
         if (!shell.flushDrafts() || workspace.revisionConflict || !spec) {
             errorText=qsTr("Save the current project edit before requesting a voice."); return null;
         }
@@ -112,7 +203,27 @@ Popup {
         if (result.error) {errorText=result.error;return null;}
         shell.projectDirty=true; clearReview(); notice=qsTr("Request saved. Return here after Vox sends the voice.");
         errorText=""; taskId=result.request.request_id; standalone=false; page=1; refreshTasks(false);
-        if (launchNow) launchSelected();
+        if (withGuide && spec.end_ms > spec.start_ms) {
+            const destination = voxDubbing.reference(taskId, false);
+            if (destination.error) {
+                errorText = destination.error;
+                return result;
+            }
+            let revision = workspace.document;
+            if (spec.mode === "replace") {
+                revision = Object.assign({}, revision, {tracks:revision.tracks.map(track => {
+                    if (track.id !== spec.track_id) return track;
+                    if (!spec.clip_id) return Object.assign({}, track, {muted:true});
+                    return Object.assign({}, track, {clips:track.clips.map(clip =>
+                        clip.id === spec.clip_id ? Object.assign({}, clip, {muted:true}) : clip)});
+                })});
+            }
+            renderingGuideFor = taskId;
+            launchAfterGuide = launchNow;
+            waveCollaborationGuide.renderReference(revision, destination.url, spec.start_ms, spec.end_ms);
+        } else if (launchNow) {
+            launchSelected();
+        }
         return result;
     }
     function refreshTasks(clearError) {
@@ -200,10 +311,10 @@ Popup {
         RowLayout {
             Layout.fillWidth: true
             Text { Layout.fillWidth: true; text: dialog.standalone ? qsTr("Import Vox voice") : qsTr("Vox dubbing"); font.pixelSize: 21; font.weight: Font.DemiBold; color: Theme.textPrimary }
-            EchoButton { text: qsTr("Close"); ghost: true; onClicked: dialog.close() }
+            EchoButton { text: qsTr("Close"); ghost: true; enabled: !dialog.renderingGuideFor; onClicked: dialog.close() }
         }
         RowLayout {
-            visible: !dialog.standalone; Layout.fillWidth: true
+            visible: !dialog.standalone; Layout.fillWidth: true; enabled: !dialog.renderingGuideFor
             EchoButton { text: qsTr("New request"); ghost: true; selected: dialog.page===0; onClicked: {dialog.page=0;dialog.clearReview();dialog.errorText="";} }
             EchoButton { text: qsTr("Requests (%1)").arg(dialog.tasks.length); ghost: true; selected: dialog.page===1; onClicked: {dialog.page=1;dialog.clearReview();dialog.refreshTasks(true);} }
             Item {Layout.fillWidth:true}
@@ -246,10 +357,11 @@ Popup {
                     Text {text:qsTr("Context for Vox (optional)");color:Theme.textSecondary}
                     TextArea {id:contextText;Layout.fillWidth:true;Layout.preferredHeight:64;wrapMode:TextEdit.Wrap;color:Theme.textPrimary;selectByMouse:true;placeholderText:qsTr("Notes for the voice performer or AI")}
                     Text {Layout.fillWidth:true;text:qsTr("Vox receives these texts and the timeline target.");wrapMode:Text.WordWrap;color:Theme.textMuted;font.pixelSize:Theme.fontMeta}
-                    EchoButton {objectName:"voxDubbingCreate";Layout.alignment:Qt.AlignRight;text:qsTr("Create request and open Vox");enabled:dialog.rangeValid&&!dialog.shell.processing;onClicked:dialog.createRequestForCurrent(dialog.placement(),voiceText.text,contextText.text,true)}
+                    EchoCheckBox {id:attachGuide; visible:dialog.actionMode!=="insert"; text:qsTr("Include a local timing mix")}
+                    EchoButton {objectName:"voxDubbingCreate";Layout.alignment:Qt.AlignRight;text:qsTr("Create request and open Vox");enabled:dialog.rangeValid&&!dialog.shell.processing;onClicked:dialog.createRequestForCurrent(dialog.placement(),voiceText.text,contextText.text,true,attachGuide.visible && attachGuide.checked)}
                 }
                 ColumnLayout {
-                    visible:!dialog.standalone && dialog.page===1;Layout.fillWidth:true;spacing:8
+                    visible:!dialog.standalone && dialog.page===1;Layout.fillWidth:true;spacing:8;enabled:!dialog.renderingGuideFor
                     Text {visible:!dialog.tasks.length;Layout.fillWidth:true;text:qsTr("No dubbing requests in this project yet.");color:Theme.textMuted}
                     ListView {
                         id:taskList; visible:dialog.tasks.length>0; Layout.fillWidth:true;Layout.preferredHeight:Math.min(180,dialog.tasks.length*52);clip:true;model:dialog.tasks
@@ -284,11 +396,31 @@ Popup {
                     Text {Layout.fillWidth:true;visible:!!dialog.reviewed && !dialog.standalone;text:dialog.reviewed && dialog.reviewed.request?dialog.modeLabel(dialog.reviewed.request.mode)+" · "+Timecode.format(dialog.reviewed.request.target.start_ms)+" – "+Timecode.format(dialog.reviewed.request.target.end_ms):"";color:Theme.textSecondary}
                     RowLayout {
                         Layout.fillWidth:true
-                        EchoButton {text:preview.playbackState===MediaPlayer.PlayingState?qsTr("Pause preview"):qsTr("Listen");ghost:true;onClicked:preview.playbackState===MediaPlayer.PlayingState?preview.pause():preview.play()}
+                        EchoButton {text:preview.playbackState===MediaPlayer.PlayingState?qsTr("Pause preview"):qsTr("Listen");ghost:true;onClicked:{dialog.stopMix();if(preview.playbackState===MediaPlayer.PlayingState)preview.pause();else preview.play()}}
                         ProgressBar {Layout.fillWidth:true;from:0;to:Math.max(1,preview.duration);value:preview.position}
                         EchoButton {objectName:"voxDubbingApply";text:qsTr("Apply voice");enabled:dialog.canApply;onClicked:dialog.applyReviewed()}
                     }
+                    RowLayout {
+                        visible: !!dialog.reviewed && !!dialog.reviewed.mix
+                        EchoButton {text:qsTr("A · Current mix");ghost:true;selected:dialog.playingMix==="original";onClicked:dialog.auditionMix("original")}
+                        EchoButton {text:qsTr("B · Mix with voice");ghost:true;selected:dialog.playingMix==="candidate";onClicked:dialog.auditionMix("candidate")}
+                        Text {visible:mixAudition.windowStart>=0;text:Timecode.format(dialog.auditionMillis);color:Theme.textSecondary}
+                        ProgressBar {Layout.fillWidth:true;visible:mixAudition.preparing;value:waveProposalMix.progress}
+                    }
                 }
+            }
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            visible: !!dialog.renderingGuideFor
+            ProgressBar {
+                Layout.fillWidth: true
+                value: waveCollaborationGuide.progress
+                Accessible.name: qsTr("Preparing the timing mix")
+            }
+            EchoButton {
+                text: qsTr("Stop timing mix"); ghost: true
+                onClicked: dialog.cancelTimingMix()
             }
         }
         Text {Layout.fillWidth:true;visible:!!dialog.errorText;text:dialog.errorText;wrapMode:Text.WordWrap;color:Theme.warningText;font.pixelSize:Theme.fontMeta;textFormat:Text.PlainText}

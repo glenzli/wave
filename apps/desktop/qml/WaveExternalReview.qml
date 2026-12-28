@@ -15,13 +15,18 @@ Popup {
 
     property var proposal: null
     property string status: ""
-    property string playingRole: ""
-    property string pendingMixRole: ""
-    property string preparedMixRole: ""
+    property string isolatedRole: ""
+    readonly property string playingRole: mixAudition.playingRole === "candidate" ? "edit"
+        : mixAudition.playingRole || isolatedRole
     property real auditionStartMillis: 0
+    readonly property real activeAuditionStartMillis: mixAudition.playingRole ? mixAudition.activeStartMillis : auditionStartMillis
     property string targetLabel: ""
     property var savedMix: null
     property var mixReview: null
+    property var mixImpact: null
+    property bool measuringFullImpact: false
+    property int tailCueMillis: -1
+    property int tailEndMillis: 0
     property var clipRows: []
     property bool dialogueBatch: false
     property bool batchAudition: false
@@ -39,16 +44,31 @@ Popup {
     readonly property bool accepting: waveExternalAudioEdit.accepting
     readonly property bool auditioned: clipRows.length
         ? includedClips.length > 0 && includedClips.every(row => row.heardOriginal && row.heardEdit)
-        : mixReview ? heardOriginal && heardEdit
+        : details.replace_sound ? listeningToMix && heardOriginal && heardEdit
+        : mixReview || (details.denoise && listeningToMix) ? heardOriginal && heardEdit
         : (!details.edited_path || heardEdit) && (!details.sound_path || heardSound)
     readonly property bool mixAvailable: !!savedMix && !!details.proposed_mix
     readonly property bool listeningToMix: mixAvailable && compareMix
-    readonly property bool preparingMix: pendingMixRole.length > 0
-    readonly property real mixStartMillis: (details.denoise || batchAudition) ? Math.max(0, details.start_ms - 500) : details.start_ms || 0
-    readonly property real mixEndMillis: (details.denoise || batchAudition)
+    readonly property var mixImpactEdits: dialogueBatch
+        ? (batchAudition ? includedClips : [clipRows[focusedClip]])
+            .filter(row => !!row).map(row => ({start_ms: row.start, end_ms: row.end}))
+        : details.denoise ? [{start_ms: details.start_ms, end_ms: details.end_ms}] : []
+    readonly property bool hasTimeEffects: !!savedMix && [...savedMix.tracks, ...(savedMix.buses || [])].some(strip =>
+        (strip.inserts || []).some(insert => insert.enabled && (insert.kind === "reverb" || insert.kind === "delay")))
+    readonly property bool impactReachesAuditionEdge: !!mixImpact && !mixImpact.unavailable && !mixImpact.project_wide
+        && mixImpact.outside.some(span => span.start_frame === mixImpact.window_start_frame
+            || span.end_frame === mixImpact.window_end_frame)
+    readonly property bool hasTailCue: !!mixImpact && !!mixImpact.project_wide && mixImpact.tail_cue_frame !== undefined
+    readonly property bool preparingMix: !!mixAudition.pendingRole || measuringFullImpact
+    readonly property bool seamContext: !!details.denoise || !!details.replace_sound || dialogueBatch
+    readonly property real mixStartMillis: seamContext ? Math.max(0, details.start_ms - 500) : details.start_ms || 0
+    readonly property real mixEndMillis: seamContext
         ? Math.min(workspace.durationMillis, details.start_ms + details.audition_duration_ms + 500)
         : (details.start_ms || 0) + (details.audition_duration_ms || 0)
-    readonly property real auditionDurationMillis: listeningToMix ? mixEndMillis - mixStartMillis : details.audition_duration_ms || 0
+    readonly property real auditionDurationMillis: listeningToMix
+        ? (tailEndMillis || mixEndMillis) - mixStartMillis : details.audition_duration_ms || 0
+    readonly property real editStartInAudition: listeningToMix ? (details.start_ms || 0) - mixStartMillis : 0
+    readonly property real editEndInAudition: editStartInAudition + (details.audition_duration_ms || 0)
 
     parent: Overlay.overlay
     anchors.centerIn: parent
@@ -61,6 +81,32 @@ Popup {
         radius: Theme.dialogRadius
         color: Theme.panelRaised
         border.color: Theme.border
+    }
+    WaveHandoffMixAudition {
+        id: mixAudition
+        renderer: waveProposalMix
+        transport: materialPlayer
+        editedRanges: review.mixImpact ? [] : review.mixImpactEdits
+        onFailed: message => review.notice = message
+        onImpactMeasured: impact => review.mixImpact = impact
+    }
+    Connections {
+        target: waveProposalMix
+        function onPreviewImpactMeasured(impact): void {
+            if (!review.measuringFullImpact)
+                return;
+            review.measuringFullImpact = false;
+            if (impact.unavailable)
+                review.notice = qsTr("The full mix impact could not be measured.");
+            else
+                review.mixImpact = impact;
+        }
+        function onStateChanged(): void {
+            if (review.measuringFullImpact && !waveProposalMix.running && waveProposalMix.errorText) {
+                review.measuringFullImpact = false;
+                review.notice = waveProposalMix.errorText;
+            }
+        }
     }
 
     function pinnedTimelineJob(clipId: string, plan: var, jobId: string): var {
@@ -102,15 +148,16 @@ Popup {
         materialPlayer.stop();
         proposal = job;
         mixReview = null;
+        mixImpact = null;
         savedMix = workspace.clone(workspace.document);
         compareMix = true;
-        preparedMixRole = "";
         targetLabel = pinned.title;
         status = "running";
         notice = "";
+        heardOriginal = false;
         heardEdit = false;
         heardSound = false;
-        playingRole = "";
+        isolatedRole = "";
         shell.requestActivate();
         open();
         waveExternalAudioEdit.requestPlan(pinned.request, pinned.source, pinned.plan, savedMix, pinned.jobId, inferencePrefs.runtimeEndpoint);
@@ -193,9 +240,9 @@ Popup {
         stopAudition();
         proposal = {assistant_id: id, draft: draft};
         savedMix = workspace.copyAssembly(workspace.document);
+        mixImpact = null;
         targetLabel = label;
         compareMix = true;
-        preparedMixRole = "";
         heardOriginal = false;
         heardEdit = false;
         heardSound = false;
@@ -228,8 +275,8 @@ Popup {
         }
         stopAudition();
         batchAudition = false;
+        mixImpact = null;
         focusedClip = index;
-        preparedMixRole = "";
         notice = "";
         mixReview = preview;
         heardOriginal = row.heardOriginal;
@@ -249,8 +296,8 @@ Popup {
         const start = Math.min(...includedClips.map(row => row.start));
         const end = Math.max(...includedClips.map(row => row.end));
         stopAudition();
-        preparedMixRole = "";
         batchCueMillis = 0;
+        mixImpact = null;
         notice = "";
         mixReview = {proposed_mix: result.proposed_mix, start_ms: start, end_ms: end, audition_duration_ms: end - start};
         batchAudition = true;
@@ -262,8 +309,33 @@ Popup {
         if (!batchAudition || !row || preparingMix)
             return;
         batchCueMillis = Math.max(0, row.start - 500 - mixStartMillis);
-        if (materialPlayer.active && playingRole)
-            materialPlayer.seek(batchCueMillis);
+        if (tailEndMillis) {
+            const role = playingRole;
+            stopAudition();
+            if (role) audition(role, "");
+            return;
+        }
+        mixAudition.seek(batchCueMillis);
+    }
+
+    function measureFullImpact(): void {
+        if (!ready || !listeningToMix || preparingMix || !mixImpactEdits.length)
+            return;
+        stopAudition();
+        notice = "";
+        measuringFullImpact = true;
+        waveProposalMix.measureHandoffImpact(savedMix, details.proposed_mix, mixImpactEdits, mixEndMillis);
+    }
+
+    function auditionImpactTail(): void {
+        if (!ready || !listeningToMix || preparingMix || !hasTailCue)
+            return;
+        const cue = Math.floor(mixImpact.tail_cue_frame / 48);
+        const end = Math.ceil(Math.max(...mixImpact.outside.map(span => span.end_frame)) / 48);
+        stopAudition();
+        tailCueMillis = cue;
+        tailEndMillis = Math.min(workspace.durationMillis, Math.max(end + 500, cue + 5000));
+        audition("original", "");
     }
 
     function setIncluded(index: int, included: bool): void {
@@ -297,52 +369,47 @@ Popup {
     }
 
     function audition(role: string, path: string): void {
-        if (!ready || (!path && !mixReview) || preparingMix)
+        const useMix = listeningToMix && role !== "sound";
+        if (!ready || measuringFullImpact || (!path && !useMix))
             return;
-        const stop = materialPlayer.active && playingRole === role;
+        const stop = materialPlayer.active && playingRole === role && !mixAudition.switchingRole;
         const compare = materialPlayer.active && playingRole && playingRole !== "sound" && role !== "sound";
-        const position = compare ? materialPlayer.position : batchAudition ? batchCueMillis : 0;
-        auditionStartMillis = position < auditionDurationMillis ? position : 0;
-        stopAudition();
-        if (stop)
+        const position = compare ? materialPlayer.position : tailCueMillis >= 0 ? tailCueMillis - mixStartMillis
+            : batchAudition ? batchCueMillis : 0;
+        if (stop) {
+            stopAudition();
             return;
+        }
         notice = "";
-        if (listeningToMix && role !== "sound") {
-            const revision = role === "original" ? savedMix : details.proposed_mix;
-            if (preparedMixRole === role && waveProposalMix.hasPreview) {
-                playMix(role);
-                return;
-            }
-            if (mixReview && preparedMixRole && waveProposalMix.updatePreviewMix(revision, false)) {
-                preparedMixRole = role;
-                playMix(role);
-                return;
-            }
-            pendingMixRole = role;
-            preparedMixRole = "";
-            waveProposalMix.prepareRangePreview(revision, mixStartMillis, mixEndMillis);
+        if (useMix) {
+            const replayReplacement = details.replace_sound && position >= editEndInAudition
+                && !(role === "edit" ? heardEdit : heardOriginal);
+            auditionStartMillis = position < auditionDurationMillis && !replayReplacement ? position : 0;
+            if (isolatedRole || replayReplacement)
+                stopAudition();
+            const end = tailEndMillis || mixEndMillis;
+            mixAudition.play(role === "edit" ? "candidate" : "original", savedMix, details.proposed_mix,
+                mixStartMillis, end, end, mixStartMillis + auditionStartMillis, tailEndMillis > 0);
         } else {
-            playingRole = role;
+            auditionStartMillis = position < auditionDurationMillis ? position : 0;
+            stopAudition();
+            isolatedRole = role;
             materialPlayer.play(path, auditionStartMillis, role === "sound" ? details.sound_duration_ms : 0);
         }
     }
 
     function stopAudition(): void {
-        playingRole = "";
-        pendingMixRole = "";
-        materialPlayer.stop();
-        if (waveProposalMix.running)
+        const ownsMix = !!mixAudition.firstRole;
+        if (measuringFullImpact) {
+            measuringFullImpact = false;
             waveProposalMix.cancel();
-    }
-
-    function playMix(role: string): void {
-        playingRole = role;
-        if (shell.dialogueValidation)
-            materialPlayer.armFirstDeviceReadTiming();
-        if (!waveProposalMix.playPreview(auditionStartMillis)) {
-            notice = waveProposalMix.errorText;
-            playingRole = "";
         }
+        tailCueMillis = -1;
+        tailEndMillis = 0;
+        isolatedRole = "";
+        mixAudition.stop();
+        if (!ownsMix)
+            materialPlayer.stop();
     }
 
     function adopt(): void {
@@ -395,6 +462,31 @@ Popup {
         return `${Timecode.format(start)} – ${Timecode.format(end)}`;
     }
 
+    function mixImpactText(): string {
+        if (measuringFullImpact)
+            return qsTr("Measuring the full 24-bit mix… %1%").arg(Math.floor(waveProposalMix.progress * 100));
+        if (!mixImpact)
+            return mixAudition.firstRole ? qsTr("Measuring the mix impact…")
+                : qsTr("Audition the mix to measure differences beyond the edit.");
+        if (mixImpact.unavailable)
+            return qsTr("Mix impact could not be measured for this audition.");
+        if (!mixImpact.outside_frames)
+            return qsTr("The audition window contains only edited time.");
+        if (!mixImpact.outside.length)
+            return mixImpact.project_wide ? qsTr("In the 24-bit export, mix differences stay within the edit.")
+                : qsTr("In this 24-bit audition render, mix differences stay within the edit.");
+        const spans = mixImpact.outside.map(span => range(
+            Math.floor(span.start_frame / 48), Math.ceil(span.end_frame / 48)));
+        if (mixImpact.project_wide) {
+            const description = qsTr("24-bit export differences outside the edit %1").arg(spans.join(" · "));
+            return mixImpact.outside.some(span => span.end_frame === mixImpact.window_end_frame)
+                ? description + "\n" + qsTr("A difference reaches the end of the project.") : description;
+        }
+        const description = qsTr("24-bit audition differences outside the edit %1").arg(spans.join(" · "));
+        return impactReachesAuditionEdge
+            ? description + "\n" + qsTr("A difference reaches the edge of the listening window.") : description;
+    }
+
     function operationSummary(): string {
         if (batchAudition)
             return qsTr("Selected repairs");
@@ -403,6 +495,12 @@ Popup {
             return qsTr("Clip gain %1 dB").arg(row.gain.value / 100);
         if (mixReview && !dialogueBatch)
             return qsTr("Volume automation");
+        if (details.replacement_asset_id) {
+            const material = workspace.libraryAssets.find(asset => asset.id === details.replacement_asset_id);
+            return qsTr("Replacement · %1").arg(SoundSemantics.sourceTitle(material) || qsTr("Project material"));
+        }
+        if (details.replace_sound)
+            return qsTr("Generated replacement");
         const labels = [];
         if (details.trim) labels.push(qsTr("Keep the displayed range"));
         if (details.denoise) labels.push(qsTr("Denoise"));
@@ -416,37 +514,21 @@ Popup {
     Connections {
         target: materialPlayer
         function onPositionChanged(): void {
-            if (!review.ready || review.batchAudition || materialPlayer.position <= review.auditionStartMillis || materialPlayer.errorText)
+            const start = review.activeAuditionStartMillis;
+            if (!review.ready || review.batchAudition || materialPlayer.position <= start || materialPlayer.errorText)
                 return;
-            if (review.playingRole === "edit") {
-                const editStart = review.listeningToMix ? review.details.start_ms - review.mixStartMillis : 0;
-                if (!review.heardEdit && materialPlayer.position > editStart && review.auditionStartMillis < editStart + review.details.audition_duration_ms) {
-                    review.heardEdit = true;
-                    review.updateClipRow(review.focusedClip, {heardEdit: true});
-                }
+            const heardEditRange = materialPlayer.position > review.editStartInAudition
+                && start < review.editEndInAudition;
+            if (review.playingRole === "edit" && !review.heardEdit && heardEditRange) {
+                review.heardEdit = true;
+                review.updateClipRow(review.focusedClip, {heardEdit: true});
             }
             if (review.playingRole === "original" && !review.heardOriginal
-                && (!review.dialogueBatch || materialPlayer.position > review.details.start_ms - review.mixStartMillis)) {
+                && (!review.seamContext || heardEditRange)) {
                 review.heardOriginal = true;
                 review.updateClipRow(review.focusedClip, {heardOriginal: true});
             }
             if (review.playingRole === "sound") review.heardSound = true;
-        }
-    }
-
-    Connections {
-        target: waveProposalMix
-        function onStateChanged(): void {
-            if (!review.ready || !review.preparingMix || waveProposalMix.running)
-                return;
-            const role = review.pendingMixRole;
-            review.pendingMixRole = "";
-            if (waveProposalMix.errorText || !waveProposalMix.hasPreview) {
-                review.notice = waveProposalMix.errorText;
-                return;
-            }
-            review.preparedMixRole = role;
-            review.playMix(role);
         }
     }
 
@@ -520,7 +602,7 @@ Popup {
         stopAudition();
         savedMix = null;
         mixReview = null;
-        preparedMixRole = "";
+        mixImpact = null;
         focusedClip = -1;
         clipRows = [];
         dialogueBatch = false;
@@ -574,6 +656,7 @@ Popup {
                 required property var modelData
                 width: reviewClips.width - Theme.spaceSm
                 EchoCheckBox {
+                    objectName: "includeDialogueRepair-" + index
                     checked: modelData.included
                     enabled: !modelData.error && !review.accepting
                     Accessible.name: review.dialogueBatch ? qsTr("Include repair at %1").arg(Timecode.format(modelData.start))
@@ -590,7 +673,7 @@ Popup {
                     onClicked: review.focusClip(index)
                 }
                 Label {
-                    text: Timecode.format(modelData.start)
+                    text: review.dialogueBatch ? review.range(modelData.start, modelData.end) : Timecode.format(modelData.start)
                     color: Theme.textMuted
                 }
                 Label {
@@ -625,7 +708,7 @@ Popup {
             }
         }
         EchoSegmentedControl {
-            visible: review.mixAvailable && review.ready && !review.mixReview
+            visible: review.mixAvailable && review.ready && !review.mixReview && !review.details.replace_sound
             model: [qsTr("Project mix"), qsTr("Isolated clip")]
             currentIndex: review.compareMix ? 0 : 1
             onActivated: index => {
@@ -633,14 +716,65 @@ Popup {
                     return;
                 review.stopAudition();
                 review.compareMix = index === 0;
+                if (review.details.denoise) {
+                    review.heardOriginal = false;
+                    review.heardEdit = false;
+                }
                 review.notice = "";
             }
         }
         Label {
             Layout.fillWidth: true
-            visible: review.ready && review.listeningToMix && (!!review.details.denoise || !!review.mixReview)
-            text: qsTr("Listening window %1").arg(review.range(review.mixStartMillis, review.mixEndMillis))
+            visible: review.ready && review.listeningToMix && (review.seamContext || !!review.mixReview)
+            text: qsTr("Listening window %1").arg(review.range(review.tailEndMillis ? review.tailCueMillis
+                : review.mixStartMillis, review.tailEndMillis || review.mixEndMillis))
             color: Theme.textMuted
+        }
+        ScrollView {
+            id: impactPanel
+            Layout.fillWidth: true
+            Layout.preferredHeight: Math.min(96, impactLabel.implicitHeight)
+            visible: review.ready && review.listeningToMix && review.mixImpactEdits.length > 0
+            contentWidth: availableWidth
+            clip: true
+            ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+            Label {
+                id: impactLabel
+                objectName: "mixImpactSummary"
+                width: impactPanel.availableWidth
+                text: review.mixImpactText()
+                textFormat: Text.PlainText
+                color: Theme.textSecondary
+                wrapMode: Text.Wrap
+            }
+        }
+        RowLayout {
+            visible: impactPanel.visible && (review.measuringFullImpact || review.hasTailCue
+                || (!(review.mixImpact && review.mixImpact.project_wide)
+                    && (review.hasTimeEffects || review.impactReachesAuditionEdge)))
+            Layout.fillWidth: true
+            EchoButton {
+                objectName: "measureFullMixImpact"
+                visible: !review.hasTailCue
+                enabled: review.measuringFullImpact || (!review.preparingMix && !review.accepting)
+                compact: true
+                ghost: true
+                text: review.measuringFullImpact ? qsTr("Cancel measurement") : qsTr("Measure full mix impact")
+                onClicked: {
+                    if (review.measuringFullImpact) review.stopAudition();
+                    else review.measureFullImpact();
+                }
+            }
+            EchoButton {
+                objectName: "auditionMixTail"
+                visible: review.hasTailCue
+                enabled: !review.preparingMix && !review.accepting
+                compact: true
+                ghost: true
+                text: review.hasTailCue ? qsTr("Audition tail from %1").arg(
+                    Timecode.format(Math.floor(review.mixImpact.tail_cue_frame / 48))) : ""
+                onClicked: review.auditionImpactTail()
+            }
         }
         Repeater {
             model: [
@@ -654,12 +788,15 @@ Popup {
                         : qsTr("%1 s").arg((review.details.sound_duration_ms || 0) / 1000) }
             ]
             delegate: RowLayout {
+                id: auditionRow
                 required property var modelData
+                readonly property bool mixRow: modelData.roleName !== "sound" && review.listeningToMix
                 Layout.fillWidth: true
-                visible: !!modelData.path || (!!review.mixReview && modelData.roleName !== "sound")
+                visible: mixRow || (!!modelData.path && !review.details.replace_sound)
                 Label {
                     Layout.fillWidth: true
                     text: modelData.label
+                    textFormat: Text.PlainText
                     color: Theme.textPrimary
                     wrapMode: Text.WordWrap
                 }
@@ -674,21 +811,23 @@ Popup {
                     readonly property bool playing: materialPlayer.active && review.playingRole === modelData.roleName
                     source: playing ? "qrc:/EchoDesktop/icons/stop.svg" : "qrc:/EchoDesktop/icons/play.svg"
                     toolTipText: playing ? qsTr("Stop %1").arg(modelData.label) : qsTr("Audition %1").arg(modelData.label)
-                    enabled: review.ready && !review.preparingMix && (!!modelData.path || !!review.mixReview)
+                    enabled: review.ready && !review.measuringFullImpact
+                        && (auditionRow.mixRow || (!!modelData.path && !review.preparingMix))
                     onClicked: review.audition(modelData.roleName, modelData.path)
                 }
             }
         }
         Label {
             Layout.fillWidth: true
-            visible: !!review.details.edited_path && review.details.audition_duration_ms < review.details.end_ms - review.details.start_ms
+            visible: (!!review.details.edited_path || !!review.details.replace_sound)
+                && review.details.audition_duration_ms < review.details.end_ms - review.details.start_ms
             text: qsTr("Audition covers the first minute of the selection.")
             color: Theme.textMuted
             wrapMode: Text.Wrap
         }
         Label {
             Layout.fillWidth: true
-            visible: review.ready && (!!review.details.edited_path || !!review.mixReview)
+            visible: review.ready && (!!review.details.edited_path || review.listeningToMix)
             text: qsTr("Switch takes during playback to compare at the same time.")
             color: Theme.textMuted
             wrapMode: Text.Wrap

@@ -53,6 +53,15 @@ bool project_inserts(const QVariantMap& strip, std::vector<AssemblyInsert>& resu
                      .decay_millis = number<std::uint16_t>(node, "decayMillis"),
                  }}
             );
+        } else if (kind == QStringLiteral("delay")) {
+            results.push_back(
+                {enabled,
+                 EchoAdjustment{
+                     .delay_millis = number<std::uint16_t>(node, "delayMillis"),
+                     .feedback_percent = number<std::uint8_t>(node, "feedbackPercent"),
+                     .mix_percent = number<std::uint8_t>(node, "mixPercent"),
+                 }}
+            );
         } else {
             return false;
         }

@@ -102,6 +102,15 @@ class PlaybackFrameRing {
         return read_frames;
     }
 
+    /// Consumer only. Discard a prefix without copying its samples.
+    std::size_t discard(std::size_t count) {
+        const auto read_index = read_index_.load(std::memory_order_relaxed);
+        const auto write_index = write_index_.load(std::memory_order_acquire);
+        const auto discarded = std::min(count, write_index - read_index);
+        read_index_.store(read_index + discarded, std::memory_order_release);
+        return discarded;
+    }
+
     /// Discards all buffered frames after the session's read-epoch barrier has
     /// excluded in-flight consumers.
     void reset() {

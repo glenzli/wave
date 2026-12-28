@@ -284,6 +284,13 @@ TimelinePreview prepareTimeline(
                     handle->wave_timeline_edit_mix_source(replaced.toStdString())
                 )
             );
+        const auto material = preview.value("material_clip_id").toString();
+        if (!material.isEmpty())
+            replacements.append(
+                DesktopBackend::assemblyClipSourceForQml(
+                    handle->wave_timeline_edit_material_mix_source(material.toStdString())
+                )
+            );
         auto mix = proposedMix(savedAssembly, preview, replacements);
         if (mix.isEmpty())
             details.insert(

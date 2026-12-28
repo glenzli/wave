@@ -30,7 +30,7 @@ Rectangle {
     property var meterPeaks: ({})
     property point clipWindow: Qt.point(0, -1)
     readonly property string clipOrder: track.clips.map(clip => clip.id).join(",")
-    readonly property color trackColor: Theme.assemblyTrackColors[trackIndex % 8]
+    readonly property color trackColor: Theme.assemblyTrackColors[Math.max(0, trackIndex) % 8]
     readonly property var crossfades: Editing.crossfadeOverlays(track.clips)
     readonly property real laneViewportWidth: Math.max(0, viewportWidth - headerWidth)
     signal sourceDropped(var asset, int trackIndex, real positionMillis)

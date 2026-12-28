@@ -46,6 +46,11 @@ Rectangle {
             {key: "mixPercent", title: qsTr("Wet mix (%)"), from: 0, to: 100},
             {key: "decayMillis", title: qsTr("Decay (ms)"), from: 100, to: 12000, step: 50},
             {key: "preDelayMillis", title: qsTr("Pre-delay (ms)"), from: 0, to: 200}
+        ]},
+        {kind: "delay", title: qsTr("Delay"), defaults: {delayMillis: 375, feedbackPercent: 36, mixPercent: 28}, fields: [
+            {key: "delayMillis", title: qsTr("Delay time (ms)"), from: 80, to: 2000},
+            {key: "feedbackPercent", title: qsTr("Feedback (%)"), from: 0, to: 90},
+            {key: "mixPercent", title: qsTr("Wet mix (%)"), from: 0, to: 100}
         ]}
     ]
 

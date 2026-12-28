@@ -60,5 +60,11 @@ must_use_candidate = "allow"
 [profile.dev.package.echo-cache]
 opt-level = 3
 
+[profile.dev.package.sha2]
+opt-level = 3
+
+[profile.dev.package.blake3]
+opt-level = 3
+
 [profile.test.package.echo-cache]
 opt-level = 3

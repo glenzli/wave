@@ -141,6 +141,8 @@ qt_add_executable(
     src/wave_external_mcp_controller.hpp
     src/vox_dubbing_controller.cpp
     src/vox_dubbing_controller.hpp
+    src/rhythm_cue_controller.cpp
+    src/rhythm_cue_controller.hpp
     src/independent_editor_controller.cpp
     src/independent_editor_controller.hpp
     src/editor_recovery.cpp
@@ -248,6 +250,12 @@ qt_add_qml_module(
         qml/WaveAudioEditDialog.qml
         qml/ClipSpeedDialog.qml
         qml/WaveExternalReview.qml
+        qml/WaveRoughCutReview.qml
+        qml/WaveRhythmCueDialog.qml
+        qml/WaveHandoffMixAudition.qml
+        qml/IndependentRhythmCueSmoke.qml
+        qml/IndependentRoughCutSmoke.qml
+        qml/WaveRoughCut.js
         qml/IndependentAudioEditSmoke.qml
         qml/IndependentAssistantSmoke.qml
         qml/IndependentEditor.qml

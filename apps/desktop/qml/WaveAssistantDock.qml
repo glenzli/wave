@@ -92,6 +92,8 @@ Rectangle {
         const db = v => (v / 100).toFixed(1) + " dB";
         const span = (a, b) => (a / 1000).toFixed(2) + "–" + (b / 1000).toFixed(2) + " s";
         switch (op.operation) {
+        case "rough_cut":
+            return qsTr("Remove %1 across all tracks").arg(span(op.start_ms, op.end_ms)) + " · " + op.reason;
         case "dialogue_repair":
             return op.plan.operations.map(operation => operationLabel(operation)).join(" + ")
                 + " · " + span(op.plan.start_ms, op.plan.end_ms);
@@ -101,9 +103,12 @@ Rectangle {
         case "denoise":
             return qsTr("Neural noise reduction");
         case "generate_sound":
-            return qsTr("Generate sound effect") + " · " + qsTr("%1 s").arg(op.duration_seconds);
+            return (op.ambience ? qsTr("Generate ambience") : qsTr("Generate sound effect")) + " · " + qsTr("%1 s").arg(op.duration_seconds);
         case "place_sound":
             return qsTr("Place sound at %1 s").arg((op.start_ms / 1000).toFixed(3));
+        case "replace_sound":
+            return op.material_id ? qsTr("Replace the selected range with project material")
+                : qsTr("Replace the selected range with generated sound");
         case "low_cut":
             return qsTr("Low cut %1 Hz").arg(op.value);
         case "fades":
@@ -162,6 +167,8 @@ Rectangle {
             return qsTr("Capture noise profile");
         case "vox_dubbing":
             return qsTr("Open Vox dubbing");
+        case "rhythm_cue":
+            return qsTr("Arrange music in Rhythm");
         case "analyze_output":
             return qsTr("Analyze output loudness");
         case "neural_denoise":
@@ -390,8 +397,10 @@ Rectangle {
                         Text {
                             readonly property var appliedRanges: entry.modelData.applied_dialogue_ranges || []
                             readonly property var appliedClips: entry.modelData.applied_clip_ids || []
+                            readonly property var appliedRoughCuts: entry.modelData.applied_rough_cut_ranges || []
                             visible: !!entry.modelData.resolution
                             text: appliedRanges.length ? qsTr("Applied %1 dialogue repairs").arg(appliedRanges.length)
+                                : appliedRoughCuts.length ? qsTr("Applied rough cuts: %1").arg(appliedRoughCuts.length)
                                 : appliedClips.length ? qsTr("Applied clip edits: %1").arg(appliedClips.length)
                                 : entry.modelData.resolution === "applied" ? qsTr("Applied")
                                 : entry.modelData.resolution === "started" ? qsTr("Workflow started") : qsTr("Dismissed")
@@ -603,7 +612,6 @@ Rectangle {
                         Layout.fillWidth: true
                         spacing: Theme.spaceXs
                         EchoCheckBox {
-                            visible: !shell.multitrack
                             text: qsTr("Include text")
                             checked: dock.includeTranscript
                             onToggled: dock.includeTranscript = checked

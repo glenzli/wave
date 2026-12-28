@@ -2,8 +2,11 @@
 #include "echo/audio/adjustment.hpp"
 #include "echo/audio/assembly.hpp"
 #include "echo/audio/offline_render.hpp"
+#include <optional>
+#include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace echo::audio {
 // Delivery conversion follows the 48 kHz authored DSP graph. It does not change originals.
@@ -21,6 +24,17 @@ struct AudioExportProfile {
     std::string extension() const;
     std::uint16_t bit_depth() const;
 };
+struct AssemblyFrameRange {
+    std::uint64_t start_frame;
+    std::uint64_t end_frame;
+};
+struct AssemblyMixImpact {
+    AssemblyFrameRange window;
+    std::uint64_t outside_frame_count = 0;
+    // First through last changed frame in each gap between edits.
+    std::vector<AssemblyFrameRange> outside_differences;
+    std::optional<std::uint64_t> first_difference_after_preview;
+};
 class AudioExporter {
   public:
     static OfflineRenderResult render(
@@ -37,6 +51,14 @@ class AudioExporter {
         const AudioExportProfile& profile,
         const OfflineRenderCallbacks& callbacks = {},
         std::string_view comment = {}
+    );
+    // Compare the same bounded window with WAV24 delivery conversion, without writing files.
+    static AssemblyMixImpact measure_assembly_impact(
+        const AssemblyMixPlan& original,
+        const AssemblyMixPlan& candidate,
+        std::span<const AssemblyFrameRange> edits,
+        const OfflineRenderCallbacks& callbacks = {},
+        std::optional<std::uint64_t> preview_end_frame = std::nullopt
     );
 };
 } // namespace echo::audio

@@ -6,8 +6,8 @@ use super::{
 };
 use crate::ffi::SoundAssemblyClipSourceWire;
 use crate::session::unadjusted_assembly_source;
-use crate::timeline_plan::{Compiled, DialogueRange, Plan, Sound};
-use echo_catalog::Catalog;
+use crate::timeline_plan::{Compiled, DialogueRange, Plan, Replacement, Sound};
+use echo_catalog::{AssetLookup, Catalog};
 use echo_core::{
     CoreError, CoreErrorKind, GeneratedAudioCandidate, InferRuntimeConfig, SoundMaterialModel,
     SoundMaterialSpec,
@@ -31,10 +31,35 @@ pub struct WaveTimelineEditCandidate {
     source_hash: ContentHash,
     input: PathBuf,
     denoised: Option<Box<WaveAudioEditCandidate>>,
-    sound: Option<GeneratedAudioCandidate>,
-    sound_path: PathBuf,
+    material: Option<TimelineMaterial>,
     job_id: Uuid,
     dialogue: bool,
+}
+
+#[derive(Debug)]
+enum TimelineMaterial {
+    Generated {
+        candidate: Box<GeneratedAudioCandidate>,
+        path: PathBuf,
+    },
+    Existing(PinnedMaterial),
+}
+
+impl TimelineMaterial {
+    fn path(&self) -> &Path {
+        match self {
+            Self::Generated { path, .. } => path,
+            Self::Existing(material) => &material.path,
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct PinnedMaterial {
+    id: AssetId,
+    path: PathBuf,
+    hash: ContentHash,
+    duration_ms: u64,
 }
 
 /// Candidates keep their original project revision until the selected
@@ -219,6 +244,11 @@ fn arrange(
     new_track_name: &str,
     dialogue_end: Option<u64>,
 ) -> Result<(SoundAssembly, Vec<AssemblyClipId>)> {
+    if compiled.replacement.is_some() {
+        let material = sound.ok_or_else(|| error("replacement material is missing"))?;
+        let edit = checked(document.replace_sound_material(target.placement(), material))?;
+        return Ok((edit.document, edit.clip_ids));
+    }
     let mut ids = Vec::new();
     if compiled.edits_selection() {
         let placement = target.placement();
@@ -265,22 +295,25 @@ pub(crate) fn audio_edit_timeline_preflight(
             let dialogue_end = dialogue
                 .then(|| clip_end(&base.assembly, target))
                 .transpose()?;
+            let proposed_material = match compiled.replacement {
+                Some(Replacement::Material(id)) => Some(id),
+                _ => compiled.sound.as_ref().map(|_| AssetId::new()),
+            };
             let (proposed, edited_ids) = arrange(
                 base.assembly,
                 target,
                 &compiled,
                 compiled.denoise.then(AssetId::new),
-                compiled.sound.as_ref().map(|_| request.asset_id),
+                proposed_material,
                 "Sound effects",
                 dialogue_end,
             )?;
-            let mix_preview =
-                if !dialogue
-                    && !compiled.trim
-                    && compiled.edits_selection()
-                    && compiled.sound.is_none()
-                {
-                    proposed
+            let mix_preview = if !dialogue
+                && !compiled.trim
+                && (compiled.replacement.is_some()
+                    || (compiled.edits_selection() && compiled.sound.is_none()))
+            {
+                proposed
                     .tracks()
                     .iter()
                     .find(|track| track.id() == target.track_id)
@@ -289,10 +322,11 @@ pub(crate) fn audio_edit_timeline_preflight(
                         "revision_id": target.revision_id,
                         "tracks": [{"track_id":track.id(),"clips":track.clips()}],
                         "replacement_clip_id": edited_ids.first().filter(|_| compiled.denoise),
+                        "material_clip_id": edited_ids.first().filter(|_| compiled.replacement.is_some()),
                     }))
-                } else {
-                    None
-                };
+            } else {
+                None
+            };
             Ok((path, hash, mix_preview))
         })?;
         let audition_end_ms = request.end_ms.min(request.start_ms + MAX_AUDITION_MILLIS);
@@ -320,7 +354,7 @@ fn generate_sound(
         prompt: sound.prompt.into(),
         duration_seconds: sound.duration_seconds,
         seed: Uuid::new_v4().as_u128() as u32,
-        ambience: false,
+        ambience: sound.ambience,
     };
     let candidate = echo_core::generate_sound_material(
         &spec,
@@ -339,6 +373,36 @@ fn generate_sound(
         ));
     }
     Ok(candidate)
+}
+
+fn pin_material(
+    tx: &Transaction<'_>,
+    root: &Path,
+    id: AssetId,
+    minimum_duration: u64,
+) -> Result<PinnedMaterial> {
+    // The verified private editor catalog contains only the working project's
+    // sources. A newly imported source need not be placed on a track first.
+    let AssetLookup::Found(asset) = echo_catalog::find_by_id(tx, id)? else {
+        return Err(error("replacement material is unavailable"));
+    };
+    let original = asset.original;
+    let duration_ms = original
+        .duration_millis
+        .filter(|duration| *duration >= minimum_duration)
+        .ok_or_else(|| error("replacement material is shorter than the selected range"))?;
+    let path = root.join(original.path).canonicalize().map_err(error)?;
+    if !path.starts_with(root)
+        || echo_core::hash_file(&path).map_err(error)? != original.content_hash
+    {
+        return Err(error("replacement material bytes changed"));
+    }
+    Ok(PinnedMaterial {
+        id,
+        path,
+        hash: original.content_hash,
+        duration_ms,
+    })
 }
 
 pub(crate) fn audio_edit_timeline_prepare(
@@ -370,20 +434,32 @@ pub(crate) fn audio_edit_timeline_prepare(
         } else {
             None
         };
-        let sound_dir = Path::new(directory).join("generated");
-        let sound = compiled
-            .sound
-            .as_ref()
-            .map(|spec| generate_sound(spec, &sound_dir, endpoint))
-            .transpose()?;
+        let material = if let Some(Replacement::Material(id)) = compiled.replacement {
+            let catalog = catalog(catalog_path)?;
+            let root = root_for(&catalog)?;
+            let target = target(&request)?;
+            Some(TimelineMaterial::Existing(catalog.with_transaction(
+                |tx| -> Result<_> {
+                    target_revision(tx, target)?;
+                    pin_material(tx, &root, id, target.end_ms - target.start_ms)
+                },
+            )?))
+        } else if let Some(spec) = &compiled.sound {
+            let sound_dir = Path::new(directory).join("generated");
+            Some(TimelineMaterial::Generated {
+                candidate: Box::new(generate_sound(spec, &sound_dir, endpoint)?),
+                path: sound_dir.join("sound.wav"),
+            })
+        } else {
+            None
+        };
         Ok(Box::new(WaveTimelineEditCandidate {
             plan,
             request,
             source_hash: hash,
             input: rendered.into(),
             denoised,
-            sound,
-            sound_path: sound_dir.join("sound.wav"),
+            material,
             job_id,
             dialogue,
         }))
@@ -403,8 +479,9 @@ impl WaveTimelineEditCandidate {
             "start_ms":compiled.start_ms,"end_ms":compiled.end_ms,"trim":compiled.trim,"denoise":compiled.denoise,"gain_delta":compiled.gain,
             "input_path":compiled.edits_selection().then_some(&self.input),"edited_path":compiled.edits_selection().then_some(audio),
             "audition_duration_ms":(compiled.end_ms - compiled.start_ms).min(MAX_AUDITION_MILLIS),
-            "sound_path":self.sound.as_ref().map(|_| &self.sound_path),"sound_duration_ms":compiled.sound.map(|sound| u64::from(sound.duration_seconds)*1000),
-            "placement":compiled.placement
+            "sound_path":self.material.as_ref().map(TimelineMaterial::path),"sound_duration_ms":compiled.sound.map(|sound| u64::from(sound.duration_seconds)*1000),
+            "placement":compiled.placement,"replace_sound":compiled.replacement.is_some(),
+            "replacement_asset_id":match compiled.replacement { Some(Replacement::Material(id)) => Some(id), _ => None }
         })).map_err(|e| e.to_string())
     }
 
@@ -426,6 +503,25 @@ impl WaveTimelineEditCandidate {
             u64::from(candidate.frames) / 48,
         ))
     }
+
+    pub(crate) fn wave_timeline_edit_material_mix_source(
+        &self,
+        clip_id: &str,
+    ) -> std::result::Result<SoundAssemblyClipSourceWire, String> {
+        let (path, duration) = match &self.material {
+            Some(TimelineMaterial::Generated { candidate, path }) => (
+                path,
+                u64::from(
+                    candidate
+                        .sound_effect_frames()
+                        .ok_or("generated sound is missing")?,
+                ) / 48,
+            ),
+            Some(TimelineMaterial::Existing(material)) => (&material.path, material.duration_ms),
+            None => return Err("replacement material is missing".into()),
+        };
+        Ok(unadjusted_assembly_source(clip_id, path, duration))
+    }
 }
 
 pub(crate) fn audio_edit_timeline_accept(
@@ -437,7 +533,10 @@ pub(crate) fn audio_edit_timeline_accept(
         let catalog = catalog(catalog_path)?;
         let root = root_for(&catalog)?;
         let target = target(&candidate.request)?;
-        let result = if let Some(sound) = &candidate.sound {
+        let result = if let Some(TimelineMaterial::Generated {
+            candidate: sound, ..
+        }) = &candidate.material
+        {
             echo_core::accept_generated_audio_with(
                 &catalog,
                 sound,
@@ -550,6 +649,17 @@ fn admit(
     let document = target_revision(tx, target)?.assembly;
     let compiled = candidate.plan.compile().map_err(error)?;
     let denoised = receipt.assets.first().copied();
+    let sound = if let Some(TimelineMaterial::Existing(material)) = &candidate.material {
+        let verified = pin_material(tx, root, material.id, target.end_ms - target.start_ms)?;
+        if verified != *material {
+            return Err(error(
+                "replacement material changed; prepare a new proposal",
+            ));
+        }
+        Some(material.id)
+    } else {
+        sound
+    };
     receipt.assets.extend(sound);
     let (document, clips) = arrange(
         document, target, &compiled, denoised, sound, track_name, None,
@@ -620,7 +730,9 @@ fn admit_materials(
             )?;
         }
     }
-    let changed = compiled.edits_selection() || compiled.placement.is_some();
+    let changed = compiled.edits_selection()
+        || compiled.placement.is_some()
+        || compiled.replacement.is_some();
     Ok(TimelineReceipt {
         key,
         target,

@@ -12,7 +12,9 @@
 #include <QMediaDevices>
 #include <QSpan>
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <utility>
 
 #include "creative_vfx_projection.hpp"
 #include "parametric_equalizer_projection.hpp"
@@ -20,6 +22,130 @@
 #include "restoration_projection.hpp"
 #include "reverb_projection.hpp"
 #include "space_projection.hpp"
+
+class PlaybackController::AssemblyTransition final : public echo::audio::PlaybackStream {
+  public:
+    enum class State { Waiting, Blending, Switched, Cancelled, Failed };
+
+    AssemblyTransition(
+        std::shared_ptr<echo::audio::AssemblyPlaybackSession> current,
+        std::shared_ptr<echo::audio::AssemblyPlaybackSession> target
+    ) : current_(std::move(current)), target_(std::move(target)) {}
+
+    std::size_t read(float* output, std::size_t frames) override {
+        if (state() == State::Switched)
+            return target_->read(output, frames);
+        if (state() == State::Waiting) {
+            const auto first_frame = current_->handoff_frame();
+            constexpr std::size_t cushion_frames = 1920;
+            const auto ready =
+                first_frame ? target_->read_aligned(output, frames, *first_frame, cushion_frames)
+                            : 0;
+            auto waiting = State::Waiting;
+            if (ready && state_.compare_exchange_strong(waiting, State::Blending)) {
+                constexpr std::size_t fade_frames = 240;
+                std::array<float, fade_frames * 2> previous;
+                const auto blend = current_->read(previous.data(), std::min(ready, fade_frames));
+                for (std::size_t frame = 0; frame < blend; ++frame) {
+                    const auto weight =
+                        blend > 1 ? static_cast<float>(frame) / static_cast<float>(blend - 1)
+                                  : 1.0F;
+                    for (std::size_t ch = 0; ch < 2; ++ch) {
+                        const auto sample = frame * 2 + ch;
+                        output[sample] = std::lerp(previous[sample], output[sample], weight);
+                    }
+                }
+                switch_frame_ = target_->position_frames() - ready;
+                frame_delta_ =
+                    static_cast<qint64>(switch_frame_) - static_cast<qint64>(*first_frame);
+                switch_time_ = QDateTime::currentMSecsSinceEpoch();
+                state_.store(State::Switched);
+                return ready;
+            }
+        }
+        return current_->read(output, frames);
+    }
+
+    State state() const {
+        return state_.load();
+    }
+    void cancel(State result = State::Cancelled) {
+        auto waiting = State::Waiting;
+        state_.compare_exchange_strong(waiting, result);
+    }
+    bool targetUnavailable() const {
+        const auto frame = current_->handoff_frame();
+        return !target_->error().empty() || (frame && *frame >= target_->output_frame_count());
+    }
+    const std::shared_ptr<echo::audio::AssemblyPlaybackSession>& active() const {
+        return state() == State::Switched ? target_ : current_;
+    }
+    qint64 switchTime() const {
+        return switch_time_;
+    }
+    qint64 switchPositionMillis() const {
+        return static_cast<qint64>(switch_frame_ / 48);
+    }
+    qint64 frameDelta() const {
+        return frame_delta_;
+    }
+    void pause() override {
+        active()->pause();
+    }
+    void resume() override {
+        active()->resume();
+    }
+    void stop() override {
+        cancel();
+        target_->stop();
+        current_->stop();
+    }
+    void seek(std::uint64_t millis) override {
+        active()->seek(millis);
+    }
+    bool is_paused() const override {
+        return active()->is_paused();
+    }
+    bool is_stopped() const override {
+        return active()->is_stopped();
+    }
+    bool is_ended() const override {
+        return active()->is_ended();
+    }
+    std::uint64_t position_millis() const override {
+        return active()->position_millis();
+    }
+    std::uint64_t duration_millis() const override {
+        return active()->duration_millis();
+    }
+    std::uint64_t output_frame_count() const override {
+        return active()->output_frame_count();
+    }
+    std::uint32_t sample_rate() const override {
+        return current_->sample_rate();
+    }
+    std::uint32_t channel_count() const override {
+        return current_->channel_count();
+    }
+    std::size_t buffered_frames() const override {
+        return active()->buffered_frames();
+    }
+    echo::audio::PlaybackMeterSnapshot meter_snapshot() const override {
+        return active()->meter_snapshot();
+    }
+    std::string error() const override {
+        return active()->error();
+    }
+
+  private:
+    const std::shared_ptr<echo::audio::AssemblyPlaybackSession> current_;
+    const std::shared_ptr<echo::audio::AssemblyPlaybackSession> target_;
+    std::atomic<State> state_{State::Waiting};
+    // The callback publishes both values before changing the state to Switched.
+    qint64 switch_time_ = 0;
+    qint64 frame_delta_ = 0;
+    std::uint64_t switch_frame_ = 0;
+};
 
 PlaybackController::PlaybackController(QObject* parent) : QObject(parent) {
     position_timer_.setInterval(100);
@@ -29,12 +155,21 @@ PlaybackController::PlaybackController(QObject* parent) : QObject(parent) {
         if (callback_sessions_.collectRetired())
             session_cleanup_timer_.stop();
     });
+    assembly_switch_timer_.setInterval(8);
+    assembly_switch_timer_.setTimerType(Qt::PreciseTimer);
+    connect(
+        &assembly_switch_timer_,
+        &QTimer::timeout,
+        this,
+        &PlaybackController::checkAssemblySwitch
+    );
 }
 
 PlaybackController::~PlaybackController() {
     // Quiesce the device before releasing the callback's borrowing owner.
     position_timer_.stop();
     session_cleanup_timer_.stop();
+    assembly_switch_timer_.stop();
     if (sink_ != nullptr) {
         sink_->stop();
         sink_.reset();
@@ -429,8 +564,12 @@ bool PlaybackController::playAssembly(
 ) {
     try {
         return startStream(
-            std::make_shared<echo::audio::AssemblyPlaybackSession>(plan),
-            startMillis
+            std::make_shared<echo::audio::AssemblyPlaybackSession>(
+                plan,
+                true,
+                static_cast<std::uint64_t>(std::max<qint64>(0, startMillis))
+            ),
+            0
         );
     } catch (const std::exception& error) {
         qWarning("cannot start assembly playback: %s", error.what());
@@ -438,6 +577,70 @@ bool PlaybackController::playAssembly(
         emit stateChanged();
         return false;
     }
+}
+
+bool PlaybackController::switchAssembly(const echo::audio::AssemblyMixPlan& plan) {
+    const auto current =
+        std::dynamic_pointer_cast<echo::audio::AssemblyPlaybackSession>(current_session_);
+    if (!current || !isPlaying())
+        return false;
+    try {
+        const auto start = current->handoff_start_millis();
+        auto target = std::make_shared<echo::audio::AssemblyPlaybackSession>(plan, true, start);
+        if (start >= target->duration_millis())
+            return false;
+        assembly_transition_ = std::make_shared<AssemblyTransition>(current, std::move(target));
+        publishSession(assembly_transition_);
+        assembly_switch_timer_.start();
+        return true;
+    } catch (const std::exception& error) {
+        qWarning("cannot switch assembly playback: %s", error.what());
+        return false;
+    }
+}
+
+void PlaybackController::cancelAssemblySwitch() {
+    if (assembly_transition_) {
+        assembly_transition_->cancel();
+        checkAssemblySwitch();
+    }
+}
+
+void PlaybackController::checkAssemblySwitch() {
+    using State = AssemblyTransition::State;
+    const auto transition = assembly_transition_;
+    if (!transition)
+        return;
+    if (transition->state() == State::Waiting && transition->targetUnavailable())
+        transition->cancel(State::Failed);
+    const auto state = transition->state();
+    if (state == State::Waiting || state == State::Blending)
+        return;
+    assembly_switch_timer_.stop();
+    assembly_transition_.reset();
+    const bool switched = state == State::Switched;
+    if (switched) {
+        first_device_read_wall_millis_.store(transition->switchTime(), std::memory_order_relaxed);
+        if (ended_) {
+            ended_ = false;
+            position_timer_.start();
+        }
+        if (check_audition_continuity_.load(std::memory_order_relaxed)) {
+            ++audition_switches_;
+            audition_max_frame_delta_ =
+                std::max(audition_max_frame_delta_, std::abs(transition->frameDelta()));
+        }
+    }
+    publishSession(transition->active());
+    if (const auto seek = std::exchange(deferred_switch_seek_, std::nullopt))
+        current_session_->seek(*seek);
+    emit assemblySwitchFinished(
+        switched,
+        state == State::Failed,
+        transition->switchPositionMillis()
+    );
+    emit positionChanged();
+    emit stateChanged();
 }
 
 bool PlaybackController::updateAssemblyMix(const echo::audio::AssemblyMixControls& controls) {
@@ -460,6 +663,9 @@ bool PlaybackController::startStream(
     if (current_session_ != nullptr) {
         current_session_->stop();
     }
+    assembly_switch_timer_.stop();
+    assembly_transition_.reset();
+    deferred_switch_seek_.reset();
     publishSession(session);
 
     if (sink_ == nullptr) {
@@ -510,6 +716,11 @@ void PlaybackController::fillBuffer(QSpan<float> buffer) {
     echo::audio::PlaybackStream* const session = read.session();
     const std::size_t count = static_cast<std::size_t>(buffer.size());
     if (session == nullptr) {
+        if (check_audition_continuity_.load(std::memory_order_relaxed))
+            audition_missing_frames_.fetch_add(
+                static_cast<qint64>(count / 2),
+                std::memory_order_relaxed
+            );
         std::fill(buffer.begin(), buffer.end(), 0.0F);
         return;
     }
@@ -519,6 +730,12 @@ void PlaybackController::fillBuffer(QSpan<float> buffer) {
     const std::size_t channels = static_cast<std::size_t>(session->channel_count());
     auto timing = first_device_read_wall_millis_.load(std::memory_order_relaxed);
     const std::size_t frames = session->read(buffer.data(), count / channels);
+    if (check_audition_continuity_.load(std::memory_order_relaxed) && frames < count / channels
+        && !session->is_ended())
+        audition_missing_frames_.fetch_add(
+            static_cast<qint64>(count / channels - frames),
+            std::memory_order_relaxed
+        );
     if (timing < 0 && frames != 0) {
         first_device_read_wall_millis_.compare_exchange_strong(
             timing,
@@ -553,6 +770,9 @@ void PlaybackController::stop() {
     if (current_session_ != nullptr) {
         current_session_->stop();
     }
+    assembly_switch_timer_.stop();
+    assembly_transition_.reset();
+    deferred_switch_seek_.reset();
     publishSession(nullptr);
     ended_ = false;
     momentary_lufs_ = -70.0;
@@ -564,11 +784,16 @@ void PlaybackController::stop() {
 }
 
 void PlaybackController::seek(qint64 millis) {
-    const auto session = current_session_;
-    if (session == nullptr || millis < 0) {
+    if (!current_session_ || millis < 0)
+        return;
+    cancelAssemblySwitch();
+    if (assembly_transition_) {
+        // Let an in-flight device blend finish before seeking its selected stream.
+        deferred_switch_seek_ = static_cast<std::uint64_t>(millis);
         return;
     }
-    session->seek(static_cast<std::uint64_t>(millis));
+    if (current_session_)
+        current_session_->seek(static_cast<std::uint64_t>(millis));
     emit positionChanged();
 }
 
@@ -582,6 +807,23 @@ void PlaybackController::armFirstDeviceReadTiming() {
 
 qint64 PlaybackController::firstDeviceReadWallMillis() const {
     return std::max<qint64>(0, first_device_read_wall_millis_.load(std::memory_order_relaxed));
+}
+
+void PlaybackController::armAuditionContinuityCheck() {
+    audition_missing_frames_.store(0, std::memory_order_relaxed);
+    audition_max_frame_delta_ = 0;
+    audition_switches_ = 0;
+    check_audition_continuity_.store(true, std::memory_order_relaxed);
+}
+
+QVariantMap PlaybackController::finishAuditionContinuityCheck() {
+    check_audition_continuity_.store(false, std::memory_order_relaxed);
+    return {
+        {QStringLiteral("missing_frames"),
+         audition_missing_frames_.load(std::memory_order_relaxed)},
+        {QStringLiteral("max_frame_delta"), audition_max_frame_delta_},
+        {QStringLiteral("switches"), audition_switches_},
+    };
 }
 
 bool PlaybackController::isPlaying() const {
@@ -650,8 +892,11 @@ void PlaybackController::pumpPosition() {
     }
     if (session != nullptr) {
         QVariantList track_peaks;
-        if (const auto assembly =
-                std::dynamic_pointer_cast<echo::audio::AssemblyPlaybackSession>(session)) {
+        const auto assembly =
+            assembly_transition_
+                ? assembly_transition_->active()
+                : std::dynamic_pointer_cast<echo::audio::AssemblyPlaybackSession>(session);
+        if (assembly) {
             const auto peaks = assembly->track_peaks();
             for (std::size_t i = 0; i < assembly->track_count(); ++i)
                 track_peaks.push_back(

@@ -8,6 +8,13 @@ use crate::{AssemblyClipId, AssemblyTrackId, AssetId, FadeCurve};
 use std::collections::BTreeSet;
 
 const DIALOGUE_GAIN_EDGE_MILLIS: u64 = 40;
+const SOUND_REPLACEMENT_JOIN_MILLIS: u64 = 15;
+
+enum SelectionEdges {
+    Straight,
+    Dialogue(u64),
+    SoundReplacement,
+}
 
 /// Returns the replacement clip ids in candidate role order. Separation
 /// places vocals in the target track and the accompaniment in a new track.
@@ -246,7 +253,13 @@ impl SoundAssembly {
         replacement_asset: Option<AssetId>,
         gain_delta: Option<i16>,
     ) -> Result<ProcessedAssembly, String> {
-        self.edit_selection(placement, trim, replacement_asset, gain_delta, None)
+        self.edit_selection(
+            placement,
+            trim,
+            replacement_asset,
+            gain_delta,
+            SelectionEdges::Straight,
+        )
     }
 
     /// Edit a dialogue interval, easing local gain back to the original at
@@ -266,7 +279,26 @@ impl SoundAssembly {
             false,
             replacement_asset,
             gain_delta,
-            Some(original_end_millis),
+            SelectionEdges::Dialogue(original_end_millis),
+        )
+    }
+
+    /// Replace a selected interval with project-owned material. Internal joins
+    /// crossfade entirely inside the selection while retaining the original
+    /// clip's gain, envelope and track routing.
+    /// # Errors
+    /// Rejects invalid ranges, partial fades and capacity violations.
+    pub fn replace_sound_material(
+        &self,
+        placement: DubbingPlacement,
+        asset: AssetId,
+    ) -> Result<ProcessedAssembly, String> {
+        self.edit_selection(
+            placement,
+            false,
+            Some(asset),
+            None,
+            SelectionEdges::SoundReplacement,
         )
     }
 
@@ -276,7 +308,7 @@ impl SoundAssembly {
         trim: bool,
         replacement_asset: Option<AssetId>,
         gain_delta: Option<i16>,
-        dialogue_end_millis: Option<u64>,
+        edges: SelectionEdges,
     ) -> Result<ProcessedAssembly, String> {
         placement.validate(self, DubbingMode::Replace)?;
         let target = placement.clip_id.ok_or("select one clip")?;
@@ -302,11 +334,27 @@ impl SoundAssembly {
         }) {
             return Err("range intersects part of an existing clip fade".into());
         }
+        let join = if matches!(edges, SelectionEdges::SoundReplacement) {
+            SOUND_REPLACEMENT_JOIN_MILLIS.min((end - start) / 2)
+        } else {
+            0
+        };
+        let join_in = if start > first { join } else { 0 };
+        let join_out = if end < last { join } else { 0 };
         let mut pieces = if trim {
             Vec::new()
         } else {
-            dubbing::cut(clip, start, end, 0)?
+            dubbing::cut(clip, start + join_in, end - join_out, 0)?
         };
+        for piece in &mut pieces {
+            if piece.timeline_start_millis < start && join_in != 0 {
+                piece.fade_out_millis = join_in;
+                piece.fade_out_curve = FadeCurve::Linear;
+            } else if piece.timeline_start_millis > start && join_out != 0 {
+                piece.fade_in_millis = join_out;
+                piece.fade_in_curve = FadeCurve::Linear;
+            }
+        }
         let mut edited = clip.clone();
         if !pieces.is_empty() {
             edited.id = AssemblyClipId::new();
@@ -317,9 +365,19 @@ impl SoundAssembly {
         edited.fade_in_millis = if start == first {
             clip.fade_in_millis
         } else {
-            0
+            join_in
         };
-        edited.fade_out_millis = if end == last { clip.fade_out_millis } else { 0 };
+        edited.fade_out_millis = if end == last {
+            clip.fade_out_millis
+        } else {
+            join_out
+        };
+        if join_in != 0 {
+            edited.fade_in_curve = FadeCurve::Linear;
+        }
+        if join_out != 0 {
+            edited.fade_out_curve = FadeCurve::Linear;
+        }
         let static_gain = edited
             .gain_centibels
             .checked_add(gain_delta.unwrap_or(0))
@@ -336,14 +394,13 @@ impl SoundAssembly {
             edited.source_start_millis = 0;
             edited.source_end_millis = end - start;
         }
-        let joins_right = dialogue_end_millis.is_some_and(|original_end| end < original_end);
-        if let Some(delta) =
-            gain_delta.filter(|_| dialogue_end_millis.is_some() && (start > first || joins_right))
+        if let (SelectionEdges::Dialogue(original_end), Some(delta)) = (edges, gain_delta)
+            && (start > first || end < original_end)
         {
             if !(-2400..=1200).contains(&static_gain) {
                 return Err("clip gain out of range".into());
             }
-            smooth_dialogue_gain(&mut edited, delta, start > first, joins_right)?;
+            smooth_dialogue_gain(&mut edited, delta, start > first, end < original_end)?;
         } else {
             edited.gain_centibels = static_gain;
         }

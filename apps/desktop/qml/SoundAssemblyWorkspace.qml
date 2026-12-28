@@ -116,6 +116,7 @@ Rectangle {
     signal editClipRequested(var asset, var revision, string clipId)
     signal memoryOpened(string assemblyId)
     signal voxDubbingRequested()
+    signal rhythmCueRequested()
     signal audioRepairRequested()
     signal clipSpeedRequested()
     signal recordSourceRequested()
@@ -126,6 +127,7 @@ Rectangle {
     readonly property bool hasDocument: document && document.id !== undefined
     readonly property var tracks: hasDocument ? document.tracks : []
     readonly property string timelineTrackOrder: tracks.map(track => track.id).join(",")
+    readonly property var emptyTimelineTrack: ({name: "", clips: [], muted: false, solo: false, gainCentibels: 0, panPercent: 0})
     readonly property var buses: hasDocument ? document.buses || [] : []
     readonly property int trackLimit: soundAssemblyController.trackLimit
     readonly property int clipLimit: soundAssemblyController.clipLimit
@@ -142,6 +144,29 @@ Rectangle {
 
     color: Theme.canvasSurround
     focus: true
+
+    ListModel { id: timelineTrackModel }
+    onTimelineTrackOrderChanged: syncTimelineTracks()
+
+    function syncTimelineTracks(): void {
+        // Adding or removing cue tracks should leave existing clip delegates mounted.
+        const trackIds = timelineTrackOrder ? timelineTrackOrder.split(",") : [];
+        const retained = new Set(trackIds);
+        for (let row = timelineTrackModel.count - 1; row >= 0; --row) {
+            if (!retained.has(timelineTrackModel.get(row).trackId))
+                timelineTrackModel.remove(row);
+        }
+        for (let row = 0; row < trackIds.length; ++row) {
+            const trackId = trackIds[row];
+            let existing = row;
+            while (existing < timelineTrackModel.count && timelineTrackModel.get(existing).trackId !== trackId)
+                ++existing;
+            if (existing === timelineTrackModel.count)
+                timelineTrackModel.insert(row, {trackId: trackId});
+            else if (existing !== row)
+                timelineTrackModel.move(existing, row, 1);
+        }
+    }
 
     function clone(value: var): var {
         return JSON.parse(JSON.stringify(value));
@@ -190,7 +215,19 @@ Rectangle {
     }
 
     function refreshAssemblies(): void {
-        libraryAssets = backend.listAssets();
+        refreshLibraryAssets();
+        refreshAssemblyList();
+    }
+
+    function refreshLibraryAssets(): void {
+        const existing = new Map(libraryAssets.map(asset => [asset.id, asset]));
+        libraryAssets = clone(backend.listAssets()).map(asset => {
+            const previous = existing.get(asset.id);
+            return previous && JSON.stringify(previous) === JSON.stringify(asset) ? previous : asset;
+        });
+    }
+
+    function refreshAssemblyList(): void {
         assemblies = backend.listSoundAssemblies();
         if (!hasDocument && assemblies.length > 0)
             openAssembly(assemblies[0].assemblyId);
@@ -566,12 +603,23 @@ Rectangle {
         editClipRequested(asset, clone(revision), clipId);
     }
     function acceptClipRevision(revision: var): void {
+        publishSavedRevision(clone(revision));
+        refreshAssemblies();
+    }
+    function publishSavedRevision(revision: var): void {
         pushUndo();
         rememberRevisionBase(revision);
-        document = clone(revision);
+        // This is the caller's private JS snapshot. Existing authored tracks can
+        // keep their identities when the saved version added or updated other tracks.
+        const existing = new Map(tracks.map(track => [track.id, track]));
+        for (let row = 0; row < revision.tracks.length; ++row) {
+            const current = existing.get(revision.tracks[row].id);
+            if (current && JSON.stringify(current) === JSON.stringify(revision.tracks[row]))
+                revision.tracks[row] = current;
+        }
+        document = revision;
         savedDocumentJson = authoredJson(document);
         dirty = false;
-        refreshAssemblies();
         reconcileSelection();
     }
 
@@ -630,6 +678,7 @@ Rectangle {
         if (!hasDocument || soundAssemblyController.running) return false;
         if (result.error) {
             const messages = {capacity: qsTr("This edit would exceed the %1-clip limit.").arg(clipLimit),
+                automationCapacity: qsTr("This edit would exceed the automation point limit."),
                 duration: qsTr("This edit would exceed the four-hour timeline."),
                 empty: qsTr("Keep at least one clip in the project."),
                 split: qsTr("Place the playhead inside a selected clip before splitting."),
@@ -640,7 +689,11 @@ Rectangle {
         }
         if (JSON.stringify(result.tracks) === JSON.stringify(tracks)) return false;
         const activeId = selectedClipId;
-        mutate(next => next.tracks = result.tracks);
+        mutate(next => {
+            next.tracks = result.tracks;
+            if (result.buses) next.buses = result.buses;
+            if (result.markers) next.markers = result.markers;
+        });
         selectedClipIds = result.ids || [];
         selectedClipId = selectedClipIds.includes(activeId) ? activeId : selectedClipIds[0] || "";
         reconcileSelection();
@@ -986,8 +1039,43 @@ Rectangle {
     }
     function rippleDelete(allTracks: bool): void {
         commitFocusedInput();
-        const result = Selection.ripple(tracks, selectedClipIds, !!allTracks, () => backend.newAssemblyObjectId(), clipLimit);
+        const newId = () => backend.newAssemblyObjectId();
+        const result = allTracks
+            ? Selection.rippleProject(document, Selection.ranges(tracks, selectedClipIds), newId, clipLimit, volumeAutomationPointLimit)
+            : Selection.ripple(tracks, selectedClipIds, newId, clipLimit);
         if (applySelectionResult(result)) seekTo(result.position);
+    }
+
+    function roughCutDraft(base: var, edits: var): var {
+        const ranges = edits.map(edit => ({start: edit.start_ms, end: edit.end_ms}));
+        const candidate = Selection.rippleProject(base, ranges, () => backend.newAssemblyObjectId(), clipLimit, volumeAutomationPointLimit);
+        if (candidate.error) return null;
+        const pinned = new Map((base.clipSources || []).map(source => [source.clipId, source]));
+        const clipSources = [];
+        for (const track of candidate.tracks) {
+            for (const clip of track.clips) {
+                const source = pinned.get(candidate.clipOrigins.get(clip.id) || clip.id);
+                if (!source) return null;
+                clipSources.push(source.clipId === clip.id ? source : Object.assign({}, source, {clipId: clip.id}));
+            }
+        }
+        return Object.assign(copyAssembly(base), {tracks: candidate.tracks, buses: candidate.buses,
+            markers: candidate.markers, clipSources: clipSources});
+    }
+
+    function adoptRoughCut(base: var, revision: var): bool {
+        if (!hasDocument || dirty || soundAssemblyController.running || !revision
+            || base.revisionId !== document.revisionId || authoredJson(base) !== authoredJson(document)) return false;
+        const authored = Object.assign({}, revision, savedRevisionBase);
+        delete authored.clipSources;
+        const saved = backend.saveSoundAssembly(authored);
+        if (!saved || saved.error) {
+            if (saved && saved.errorCode === "assembly_revision_conflict") revisionConflict = true;
+            presentError(saved && saved.error ? saved.error : qsTr("The assembly version could not be saved."));
+            return false;
+        }
+        acceptClipRevision(saved);
+        return true;
     }
 
     function stopPlayback(): void {
@@ -1354,6 +1442,14 @@ Rectangle {
                         enabled: workspace.hasDocument && !soundAssemblyController.running
                         onClicked: workspace.voxDubbingRequested()
                     }
+                    EchoIconButton {
+                        objectName: "assemblyRhythmCue"
+                        source: "qrc:/EchoDesktop/icons/album.svg"
+                        toolTipText: qsTr("Rhythm cues…")
+                        visible: workspace.independentMode
+                        enabled: workspace.hasDocument && !soundAssemblyController.running
+                        onClicked: workspace.rhythmCueRequested()
+                    }
                     Text {
                         visible: soundAssemblyController.running
                         text: qsTr("Preparing %1%").arg(Math.round(soundAssemblyController.progress * 100))
@@ -1539,10 +1635,9 @@ Rectangle {
                         enabled: !soundAssemblyController.running
                         Repeater {
                             objectName: "assemblyTimelineTracks"
-                            // A new document snapshot with the same tracks keeps its lane controls.
-                            model: workspace.timelineTrackOrder ? workspace.timelineTrackOrder.split(",") : []
+                            model: timelineTrackModel
                             delegate: SoundAssemblyTrack {
-                                required property string modelData
+                                required property string trackId
                                 required property int index
                                 width: trackColumn.width
                                 automationEditing: workspace.automationEditing
@@ -1555,7 +1650,7 @@ Rectangle {
                                 laneInViewport: y + 2 * height >= timelineFlick.contentY
                                     && y - height <= timelineFlick.contentY + timelineFlick.height
                                 anySolo: workspace.tracks.some(track => track.solo)
-                                track: workspace.tracks[index]?.id === modelData ? workspace.tracks[index] : ({clips: []})
+                                track: workspace.tracks.find(item => item.id === trackId) || workspace.emptyTimelineTrack
                                 trackIndex: index
                                 pixelsPerSecond: workspace.pixelsPerSecond
                                 playheadMillis: workspace.playheadMillis
@@ -1929,7 +2024,7 @@ Rectangle {
     Connections {
         target: backend
         function onAssetsChanged(): void {
-            workspace.libraryAssets = backend.listAssets();
+            workspace.refreshLibraryAssets();
         }
     }
     Connections {

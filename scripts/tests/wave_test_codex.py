@@ -66,7 +66,26 @@ def main():
             emit(id=request["id"], result={"turn": {"id": turn}})
             context = tool(100, thread, turn, "wave_inspect_draft", {})
             tracks = {track["name"]: track for track in context["state"]["tracks"]}
-            if "Duck Background" in prompt:
+            if "Use External Air" in prompt or "Replace Room Bed" in prompt:
+                selection = context["selection"]
+                start, end = selection["startMs"], selection["endMs"]
+                assert context["scope"] == "selection" and end > start
+                if "Use External Air" in prompt:
+                    material = next(asset for asset in context["state"]["projectMaterials"]
+                                    if asset["name"].lower().removesuffix(".wav") == "external air")
+                    plan = [{"operation": "replace_sound", "material_id": material["id"]}]
+                else:
+                    plan = [
+                        {"operation": "generate_sound",
+                         "prompt": "A quiet dry room with a distant steady air vent, without speech or music.",
+                         "duration_seconds": (end - start + 999) // 1000, "ambience": True},
+                        {"operation": "replace_sound"},
+                    ]
+                tool(101, thread, turn, "wave_stage_timeline_edit",
+                     {"start_ms": start, "end_ms": end, "operations": plan})
+                operations = []
+                reply = "An in-place room tone replacement is ready for mix comparison."
+            elif "Duck Background" in prompt:
                 operations = [
                     {"operation": "track_volume_point", "track_id": tracks["Background"]["id"],
                      "start_ms": at, "value": gain}

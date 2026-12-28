@@ -5631,6 +5631,10 @@
             <source>The selected range extends beyond the mix.</source>
             <translation>所选范围超出了混音时长。</translation>
         </message>
+        <message>
+            <source>Choose a valid range for the reference mix.</source>
+            <translation>请选择参考混音的有效时间范围。</translation>
+        </message>
     </context>
     <context>
         <name>SoundAssemblyInspector</name>
@@ -6038,6 +6042,10 @@
     <context>
         <name>SoundAssemblyWorkspace</name>
         <message>
+            <source>This edit would exceed the automation point limit.</source>
+            <translation>这次编辑会超出自动化关键点上限。</translation>
+        </message>
+        <message>
             <source>Exported %1 audio files to %2</source>
             <translation>已将 %1 个音频文件导出到 %2</translation>
         </message>
@@ -6402,6 +6410,10 @@
         <message>
             <source>Volume automation</source>
             <translation>音量自动化</translation>
+        </message>
+        <message>
+            <source>Rhythm cues…</source>
+            <translation>Rhythm 配乐…</translation>
         </message>
     </context>
     <context>
@@ -9856,9 +9868,65 @@ Role: %6</source>
             <source>Apply voice</source>
             <translation>应用配音</translation>
         </message>
+        <message>
+            <source>Include a local timing mix</source>
+            <translation>附加本地参考混音</translation>
+        </message>
+        <message>
+            <source>The reference mix was not saved.</source>
+            <translation>未能保存参考混音。</translation>
+        </message>
+        <message>
+            <source>Preparing the timing mix</source>
+            <translation>正在准备参考混音</translation>
+        </message>
+        <message>
+            <source>The timeline changed. Review the voice again.</source>
+            <translation>时间线已更改，请重新审阅配音。</translation>
+        </message>
+        <message>
+            <source>A source for the returned mix could not be found.</source>
+            <translation>找不到合成回传混音所需的音源。</translation>
+        </message>
+        <message>
+            <source>A · Current mix</source>
+            <translation>A · 当前混音</translation>
+        </message>
+        <message>
+            <source>B · Mix with voice</source>
+            <translation>B · 加入配音的混音</translation>
+        </message>
+        <message>
+            <source>Timing mix cancelled. You can still send the request.</source>
+            <translation>已停止准备参考混音，请求仍可发送。</translation>
+        </message>
+        <message>
+            <source>Stop timing mix</source>
+            <translation>停止准备参考混音</translation>
+        </message>
     </context>
     <context>
         <name>WaveAssistantDock</name>
+        <message>
+            <source>Applied rough cuts: %1</source>
+            <translation>已采用的粗剪：%1 处</translation>
+        </message>
+        <message>
+            <source>Remove %1 across all tracks</source>
+            <translation>从所有轨道删去 %1</translation>
+        </message>
+        <message>
+            <source>Generate ambience</source>
+            <translation>生成环境声</translation>
+        </message>
+        <message>
+            <source>Replace the selected range with generated sound</source>
+            <translation>用生成的声音替换所选区间</translation>
+        </message>
+        <message>
+            <source>Replace the selected range with project material</source>
+            <translation>用工程素材替换所选区间</translation>
+        </message>
         <message>
             <source>Applied %1 dialogue repairs</source>
             <translation>已采用 %1 项对白修复</translation>
@@ -10194,6 +10262,10 @@ Role: %6</source>
         <message>
             <source>Volume point · %1 · %2</source>
             <translation>音量点 · %1 · %2</translation>
+        </message>
+        <message>
+            <source>Arrange music in Rhythm</source>
+            <translation>在 Rhythm 中编配音乐</translation>
         </message>
     </context>
     <context>
@@ -10592,6 +10664,18 @@ Role: %6</source>
     <context>
         <name>WaveExternalReview</name>
         <message>
+            <source>Generated replacement</source>
+            <translation>生成的替换声音</translation>
+        </message>
+        <message>
+            <source>Replacement · %1</source>
+            <translation>替换声音 · %1</translation>
+        </message>
+        <message>
+            <source>Project material</source>
+            <translation>工程素材</translation>
+        </message>
+        <message>
             <source>Unavailable</source>
             <translation>无法准备</translation>
         </message>
@@ -10726,6 +10810,66 @@ Role: %6</source>
         <message>
             <source>Listening window %1</source>
             <translation>试听范围 %1</translation>
+        </message>
+        <message>
+            <source>Audition the mix to measure differences beyond the edit.</source>
+            <translation>试听混音即可测量选区外的变化范围。</translation>
+        </message>
+        <message>
+            <source>Measuring the mix impact…</source>
+            <translation>正在测量混音影响范围…</translation>
+        </message>
+        <message>
+            <source>Mix impact could not be measured for this audition.</source>
+            <translation>此次试听的混音影响范围暂时无法测量。</translation>
+        </message>
+        <message>
+            <source>The audition window contains only edited time.</source>
+            <translation>本次试听范围完全位于编辑选区内。</translation>
+        </message>
+        <message>
+            <source>In this 24-bit audition render, mix differences stay within the edit.</source>
+            <translation>在本次 24 位试听渲染中，混音差异限于编辑选区。</translation>
+        </message>
+        <message>
+            <source>24-bit audition differences outside the edit %1</source>
+            <translation>24 位 PCM 试听窗内的选区外混音差异 %1</translation>
+        </message>
+        <message>
+            <source>A difference reaches the edge of the listening window.</source>
+            <translation>混音差异延伸到了试听窗边界。</translation>
+        </message>
+        <message>
+            <source>Measuring the full 24-bit mix… %1%</source>
+            <translation>正在测量完整的 24 位混音… %1%</translation>
+        </message>
+        <message>
+            <source>The full mix impact could not be measured.</source>
+            <translation>无法测量完整混音的影响范围。</translation>
+        </message>
+        <message>
+            <source>In the 24-bit export, mix differences stay within the edit.</source>
+            <translation>在 24 位导出中，混音差异限于编辑选区。</translation>
+        </message>
+        <message>
+            <source>24-bit export differences outside the edit %1</source>
+            <translation>24 位导出中的选区外混音差异 %1</translation>
+        </message>
+        <message>
+            <source>A difference reaches the end of the project.</source>
+            <translation>混音差异延伸到了工程结束位置。</translation>
+        </message>
+        <message>
+            <source>Cancel measurement</source>
+            <translation>取消测量</translation>
+        </message>
+        <message>
+            <source>Measure full mix impact</source>
+            <translation>测量整段混音影响</translation>
+        </message>
+        <message>
+            <source>Audition tail from %1</source>
+            <translation>从 %1 试听尾音</translation>
         </message>
         <message>
             <source>Isolated clip</source>
@@ -10873,6 +11017,18 @@ Role: %6</source>
         <message>
             <source>Pre-delay (ms)</source>
             <translation>预延迟（毫秒）</translation>
+        </message>
+        <message>
+            <source>Delay</source>
+            <translation>延迟</translation>
+        </message>
+        <message>
+            <source>Delay time (ms)</source>
+            <translation>延迟时间（毫秒）</translation>
+        </message>
+        <message>
+            <source>Feedback (%)</source>
+            <translation>反馈量（%）</translation>
         </message>
         <message>
             <source>Ratio</source>
@@ -11030,6 +11186,278 @@ Role: %6</source>
         <message>
             <source>Apply speed</source>
             <translation>采用变速</translation>
+        </message>
+    </context>
+    <context>
+        <name>WaveRoughCutReview</name>
+        <message>
+            <source>This cut exceeds a project limit.</source>
+            <translation>这处删减超出了工程限制。</translation>
+        </message>
+        <message>
+            <source>There is no audio left to audition at this cut.</source>
+            <translation>这处切点附近没有可试听的音频。</translation>
+        </message>
+        <message>
+            <source>The project or its cut evidence changed. Ask for a new rough cut.</source>
+            <translation>工程或切点依据已变化，请重新生成粗剪建议。</translation>
+        </message>
+        <message>
+            <source>The selected cuts could not be applied together.</source>
+            <translation>选中的删减无法一起采用。</translation>
+        </message>
+        <message>
+            <source>Review rough cuts</source>
+            <translation>审阅粗剪</translation>
+        </message>
+        <message>
+            <source>Selected cuts remove time across every track. Audition both versions of each cut you want to apply.</source>
+            <translation>选中的删减会同步移除所有轨道上的时间。采用前请对听每个切点的两个版本。</translation>
+        </message>
+        <message>
+            <source>Include this cut</source>
+            <translation>勾选这处删减</translation>
+        </message>
+        <message>
+            <source>Original mix</source>
+            <translation>原始混音</translation>
+        </message>
+        <message>
+            <source>After cut</source>
+            <translation>删减后</translation>
+        </message>
+        <message>
+            <source>Close</source>
+            <translation>关闭</translation>
+        </message>
+        <message>
+            <source>Apply selected cuts</source>
+            <translation>采用选中的删减</translation>
+        </message>
+    </context>
+    <context>
+        <name>RhythmCueController</name>
+        <message>
+            <source>Cannot create a private Rhythm review folder.</source>
+            <translation>无法创建 Rhythm 的私有审阅文件夹。</translation>
+        </message>
+        <message>
+            <source>Rhythm cue: %1</source>
+            <translation>Rhythm 配乐：%1</translation>
+        </message>
+        <message>
+            <source>Rhythm could not be opened.</source>
+            <translation>无法打开 Rhythm。</translation>
+        </message>
+        <message>
+            <source>Install a Rhythm build that supports Wave cues.</source>
+            <translation>请安装支持 Wave 配乐请求的 Rhythm 版本。</translation>
+        </message>
+        <message>
+            <source>Start a Rhythm transfer to review or adopt stems.</source>
+            <translation>请先开始审阅或采用 Rhythm 分轨。</translation>
+        </message>
+        <message>
+            <source>Wait for the current Rhythm transfer to finish.</source>
+            <translation>请等待当前的 Rhythm 分轨处理完成。</translation>
+        </message>
+        <message>
+            <source>Review the Rhythm stems before adopting them.</source>
+            <translation>请先审阅 Rhythm 分轨再采用。</translation>
+        </message>
+    </context>
+    <context>
+        <name>WaveRhythmCueDialog</name>
+        <message>
+            <source>Rhythm is open. Return here to review its stems.</source>
+            <translation>已打开 Rhythm。分轨送回后可在这里审阅。</translation>
+        </message>
+        <message>
+            <source>The existing mix ends before this cue.</source>
+            <translation>当前混音在这段配乐开始前已结束。</translation>
+        </message>
+        <message>
+            <source>The timeline changed. Review the take again.</source>
+            <translation>时间线已更改，请重新审阅版本。</translation>
+        </message>
+        <message>
+            <source>The stems were saved. Reopen the project to see the updated timeline.</source>
+            <translation>分轨已保存。重新打开工程即可查看更新后的时间线。</translation>
+        </message>
+        <message>
+            <source>The reference mix was not saved.</source>
+            <translation>未能保存参考混音。</translation>
+        </message>
+        <message>
+            <source>Open Rhythm stem manifest</source>
+            <translation>打开 Rhythm 分轨清单</translation>
+        </message>
+        <message>
+            <source>Rhythm stem manifest (rhythm-audio.json)</source>
+            <translation>Rhythm 分轨清单（rhythm-audio.json）</translation>
+        </message>
+        <message>
+            <source>Rhythm cues</source>
+            <translation>Rhythm 配乐</translation>
+        </message>
+        <message>
+            <source>Import stems…</source>
+            <translation>导入分轨…</translation>
+        </message>
+        <message>
+            <source>Close</source>
+            <translation>关闭</translation>
+        </message>
+        <message>
+            <source>New cue</source>
+            <translation>新建配乐</translation>
+        </message>
+        <message>
+            <source>Requests (%1)</source>
+            <translation>请求（%1）</translation>
+        </message>
+        <message>
+            <source>Cue title</source>
+            <translation>配乐标题</translation>
+        </message>
+        <message>
+            <source>Music brief</source>
+            <translation>配乐需求</translation>
+        </message>
+        <message>
+            <source>Describe the cue, its mood, and any timing changes.</source>
+            <translation>描述配乐内容、情绪和时间变化。</translation>
+        </message>
+        <message>
+            <source>Start</source>
+            <translation>起点</translation>
+        </message>
+        <message>
+            <source>Start time</source>
+            <translation>起始时间</translation>
+        </message>
+        <message>
+            <source>End</source>
+            <translation>终点</translation>
+        </message>
+        <message>
+            <source>End time</source>
+            <translation>结束时间</translation>
+        </message>
+        <message>
+            <source>Include a local timing mix</source>
+            <translation>附加本地参考混音</translation>
+        </message>
+        <message>
+            <source>Create cue and open Rhythm</source>
+            <translation>创建配乐并打开 Rhythm</translation>
+        </message>
+        <message>
+            <source>Check return</source>
+            <translation>检查回传</translation>
+        </message>
+        <message>
+            <source>Open without timing mix</source>
+            <translation>直接打开 Rhythm</translation>
+        </message>
+        <message>
+            <source>Open Rhythm</source>
+            <translation>打开 Rhythm</translation>
+        </message>
+        <message>
+            <source>Review returned stems</source>
+            <translation>审阅回传分轨</translation>
+        </message>
+        <message>
+            <source>A · Current mix</source>
+            <translation>A · 当前混音</translation>
+        </message>
+        <message>
+            <source>B · Mix with cue</source>
+            <translation>B · 使用回传配乐的混音</translation>
+        </message>
+        <message>
+            <source>Adopt new cue version</source>
+            <translation>采用新版配乐</translation>
+        </message>
+        <message>
+            <source>Add stems to mix</source>
+            <translation>将分轨加入混音</translation>
+        </message>
+        <message>
+            <source>Preparing audio</source>
+            <translation>正在准备音频</translation>
+        </message>
+        <message>
+            <source>Choose a range of up to 20 minutes to include a Rhythm timing mix.</source>
+            <translation>如需附加 Rhythm 参考混音，请选择 20 分钟以内的范围。</translation>
+        </message>
+        <message>
+            <source>Request is ready to send.</source>
+            <translation>请求已就绪，可以发送。</translation>
+        </message>
+        <message>
+            <source>Waiting for Rhythm to return stems.</source>
+            <translation>等待 Rhythm 回传分轨。</translation>
+        </message>
+        <message>
+            <source>A version is ready to review.</source>
+            <translation>有一个版本待审阅。</translation>
+        </message>
+        <message>
+            <source>This version has already been adopted.</source>
+            <translation>此版本已采用。</translation>
+        </message>
+        <message>
+            <source>Audio placement changed in the cue range. Create a cue from the current timeline.</source>
+            <translation>配乐范围内的音频位置已变化，请从当前时间线新建配乐。</translation>
+        </message>
+        <message>
+            <source>Wave could not read the returned version. Check the export in Rhythm.</source>
+            <translation>Wave 无法读取回传版本，请在 Rhythm 中检查导出。</translation>
+        </message>
+        <message>
+            <source>The Rhythm task folder is unavailable.</source>
+            <translation>无法访问 Rhythm 任务文件夹。</translation>
+        </message>
+        <message>
+            <source>Timing mix cancelled. You can still send the request.</source>
+            <translation>已停止准备参考混音，请求仍可发送。</translation>
+        </message>
+        <message>
+            <source>You are auditioning this cue with the current Wave mix.</source>
+            <translation>正在用 Wave 的当前混音试听这段配乐。</translation>
+        </message>
+        <message>
+            <source>The returned take changed or is unavailable. Review it again before adopting.</source>
+            <translation>回传版本已变更或暂不可用，请重新审阅后采用。</translation>
+        </message>
+        <message>
+            <source>Stop timing mix</source>
+            <translation>停止准备参考混音</translation>
+        </message>
+        <message>
+            <source>Stem review cancelled.</source>
+            <translation>已取消分轨审阅。</translation>
+        </message>
+        <message>
+            <source>Checking Rhythm stems…</source>
+            <translation>正在校验 Rhythm 分轨…</translation>
+        </message>
+        <message>
+            <source>Saving accepted stems…</source>
+            <translation>正在保存已采用的分轨…</translation>
+        </message>
+        <message>
+            <source>Cancel review</source>
+            <translation>取消审阅</translation>
+        </message>
+    </context>
+    <context>
+        <name>WaveHandoffMixAudition</name>
+        <message>
+            <source>This mix could not be played.</source>
+            <translation>无法播放这段混音。</translation>
         </message>
     </context>
 </TS>

@@ -86,7 +86,9 @@ fn validates_and_round_trips_inserts_bus_assignments_and_post_fader_sends() {
     value["buses"] = json!([{
         "id": bus, "name": "Room", "gainCentibels": -200,
         "inserts": [{"kind": "reverb", "enabled": true, "mixPercent": 100,
-                    "decayMillis": 1800, "preDelayMillis": 20}]
+                    "decayMillis": 1800, "preDelayMillis": 20},
+                   {"kind": "delay", "enabled": true, "delayMillis": 1200,
+                    "feedbackPercent": 50, "mixPercent": 30}]
     }]);
     value["tracks"][0]["inserts"] =
         json!([{"kind": "high_pass", "enabled": true, "cutoffHertz": 85}]);
@@ -107,9 +109,11 @@ fn validates_and_round_trips_inserts_bus_assignments_and_post_fader_sends() {
     twice["tracks"][0]["outputBusId"] = json!(bus);
     let mut missing = value.clone();
     missing["buses"] = json!([]);
-    let mut invalid_insert = value;
+    let mut invalid_insert = value.clone();
     invalid_insert["tracks"][0]["inserts"][0]["cutoffHertz"] = json!(1000);
-    for invalid in [duplicate, twice, missing, invalid_insert] {
+    let mut invalid_delay = value;
+    invalid_delay["buses"][0]["inserts"][1]["feedbackPercent"] = json!(91);
+    for invalid in [duplicate, twice, missing, invalid_insert, invalid_delay] {
         assert_eq!(
             parse(invalid).validate(),
             Err(SoundAssemblyError::InvalidMixer)

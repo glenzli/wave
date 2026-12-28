@@ -1,5 +1,5 @@
 //! Bounded editable context. Providers can propose operations, never write audio.
-use crate::timeline_plan::{self, Plan};
+use crate::timeline_plan::{self, Plan, Replacement};
 use echo_domain::{MAX_VOLUME_AUTOMATION_CENTIBELS, MIN_VOLUME_AUTOMATION_CENTIBELS};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -95,6 +95,13 @@ pub enum Edit {
         clip_id: String,
         plan: Plan,
     },
+    RoughCut {
+        first_id: String,
+        last_id: String,
+        start_ms: u64,
+        end_ms: u64,
+        reason: String,
+    },
     ClipPan {
         clip_id: String,
         value: i32,
@@ -120,6 +127,7 @@ pub enum Action {
     Transcribe,
     NoiseProfile,
     VoxDubbing,
+    RhythmCue,
     AnalyzeOutput,
     NeuralDenoise,
     SpeechRestore,
@@ -146,6 +154,28 @@ pub struct Proposal {
 }
 
 impl Proposal {
+    pub fn reviewed_rough_cut_targets(&self) -> Option<std::collections::BTreeSet<Range>> {
+        if self.mode != "multitrack"
+            || self.action.is_some()
+            || self.timeline_plan.is_some()
+            || self.edits.is_empty()
+        {
+            return None;
+        }
+        self.edits
+            .iter()
+            .map(|edit| match edit {
+                Edit::RoughCut {
+                    start_ms, end_ms, ..
+                } => Some(Range {
+                    start_ms: *start_ms,
+                    end_ms: *end_ms,
+                }),
+                _ => None,
+            })
+            .collect()
+    }
+
     pub fn reviewed_dialogue_targets(
         &self,
     ) -> Option<std::collections::BTreeSet<crate::timeline_plan::DialogueRange>> {
@@ -196,6 +226,7 @@ impl Proposal {
 }
 
 const DIALOGUE_TOOL: &str = "wave_stage_dialogue_repair";
+const ROUGH_CUT_TOOL: &str = "wave_stage_rough_cut";
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -214,7 +245,7 @@ pub struct Context {
     pub transcript: Vec<Value>,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Range {
     pub start_ms: u64,
@@ -268,8 +299,8 @@ pub fn tools() -> Vec<Value> {
         ),
         spec(
             "wave_prepare_action",
-            "Offer an explicit native action after review. Transcribe source or range (up to five minutes), capture selected noise profile, analyze adjusted output loudness, open Vox dubbing (optional text), or open an export dialog. For one selected source or clip (up to 60 seconds), propose neural_denoise, speech_restore, or separate_vocals to open the local model repair candidate dialog. Generate narration (text), a sound effect or a short music background (text and duration_seconds, 1–30 seconds) using the local Infer Runtime. Text is at most 500 characters for generation. Each generation opens its native candidate dialog with the text and duration for user review, audition and acceptance. Stage an action separately from edit operations. Nothing runs until the user confirms.",
-            json!({"action":{"type":"string","enum":["transcribe","noise_profile","analyze_output","neural_denoise","speech_restore","separate_vocals","vox_dubbing","generate_narration","generate_sound","generate_music","export"]},"text":{"type":"string"},"duration_seconds":{"type":"integer","minimum":1,"maximum":30}}),
+            "Offer an explicit native action after review. Transcribe source or range (up to five minutes), capture selected noise profile, analyze adjusted output loudness, or open an export dialog. For a multitrack handoff, use vox_dubbing with optional words to speak, or rhythm_cue with a text brief for an original score and separate stems. Wave proposes the current selection or full project as the timing range, and the user can adjust it and include a local timing mix. Vox project scope defaults to overlay from zero, and clip scope can replace the selected dialogue. For one selected source or clip (up to 60 seconds), propose neural_denoise, speech_restore, or separate_vocals. Generate narration (text), a sound effect or a short music background (text and duration_seconds, 1–30 seconds) using the local Infer Runtime. Text is at most 500 characters for direct generation and 4000 for a handoff. Stage an action separately from edit operations. Nothing runs until the user confirms.",
+            json!({"action":{"type":"string","enum":["transcribe","noise_profile","analyze_output","neural_denoise","speech_restore","separate_vocals","vox_dubbing","rhythm_cue","generate_narration","generate_sound","generate_music","export"]},"text":{"type":"string"},"duration_seconds":{"type":"integer","minimum":1,"maximum":30}}),
             &["action"],
         ),
     ];
@@ -278,6 +309,12 @@ pub fn tools() -> Vec<Value> {
         timeline_plan::DESCRIPTION,
         timeline_plan::properties(),
         &["start_ms", "end_ms", "operations"],
+    ));
+    tools.push(spec(
+        ROUGH_CUT_TOOL,
+        "Propose one all-track ripple removal in Project scope. Read timed transcript passages or state.roughCutSections first. Supply the ID of the first whole passage or named music section to remove and the ID of the last; use the same ID for one. Explain the reason. Keep each speaker's distinct points and the music's required sections. Separate proposals are auditioned and selected individually. Never guess a timestamp or a missing passage.",
+        json!({"first_id":{"type":"string"},"last_id":{"type":"string"},"reason":{"type":"string","maxLength":300}}),
+        &["first_id", "last_id", "reason"],
     ));
     tools
 }
@@ -290,6 +327,7 @@ pub fn known_tool(name: &str) -> bool {
             | "wave_prepare_action"
             | timeline_plan::TOOL
             | DIALOGUE_TOOL
+            | ROUGH_CUT_TOOL
     )
 }
 fn invalid() -> String {
@@ -366,10 +404,115 @@ impl Draft {
         })
     }
 
+    fn stage_rough_cut(
+        &mut self,
+        first_id: &str,
+        last_id: &str,
+        reason: &str,
+        expected: Option<(u64, u64)>,
+    ) -> Result<Value, String> {
+        let reason = reason.trim();
+        if self.context.mode != "multitrack"
+            || self.context.scope != "project"
+            || self.action.is_some()
+            || self.timeline_plan.is_some()
+            || self.edits.len() >= 24
+            || reason.is_empty()
+            || reason.chars().count() > 300
+        {
+            return Err(invalid());
+        }
+        let bounds = |item: &Value| {
+            let start = item["startMs"].as_u64()?;
+            let end = item["endMs"].as_u64()?;
+            (start < end && end <= self.context.duration_ms).then_some((start, end))
+        };
+        let endpoints = |items: &[Value]| {
+            let first = items
+                .iter()
+                .find(|item| item["id"].as_str() == Some(first_id))?;
+            let last = items
+                .iter()
+                .find(|item| item["id"].as_str() == Some(last_id))?;
+            Some((bounds(first)?, bounds(last)?))
+        };
+        let transcript = &self.context.transcript;
+        let speech = endpoints(transcript);
+        let ((first_start, first_end), (last_start, last_end)) = speech
+            .or_else(|| endpoints(self.context.state["roughCutSections"].as_array()?))
+            .ok_or("rough_cut_evidence_not_found")?;
+        if first_start > last_start || first_end > last_end {
+            return Err("rough_cut_evidence_out_of_order".into());
+        }
+        let mut start_ms = first_start;
+        let mut end_ms = last_end;
+        for (start, end) in transcript.iter().filter_map(bounds) {
+            if start < end_ms && end > start_ms && (start < start_ms || end > end_ms) {
+                return Err("rough_cut_splits_a_spoken_passage".into());
+            }
+        }
+        if speech.is_some() {
+            // Retain a short margin for imperfect speech timing, without cutting
+            // neighboring passages. Music markers keep their exact boundaries.
+            start_ms = transcript
+                .iter()
+                .filter_map(bounds)
+                .map(|(_, end)| end)
+                .filter(|end| *end <= start_ms)
+                .fold(start_ms.saturating_sub(120), u64::max);
+            end_ms = transcript
+                .iter()
+                .filter_map(bounds)
+                .map(|(start, _)| start)
+                .filter(|start| *start >= end_ms)
+                .fold((end_ms + 120).min(self.context.duration_ms), u64::min);
+        }
+        if start_ms == 0 && end_ms == self.context.duration_ms {
+            return Err(invalid());
+        }
+        if expected.is_some_and(|bounds| bounds != (start_ms, end_ms)) {
+            return Err("rough_cut_evidence_changed".into());
+        }
+        for edit in &self.edits {
+            let Edit::RoughCut {
+                start_ms: start,
+                end_ms: end,
+                ..
+            } = edit
+            else {
+                return Err(invalid());
+            };
+            if *start < end_ms && *end > start_ms {
+                return Err("rough_cut_overlaps_an_existing_proposal".into());
+            }
+        }
+        self.edits.push(Edit::RoughCut {
+            first_id: first_id.to_owned(),
+            last_id: last_id.to_owned(),
+            start_ms,
+            end_ms,
+            reason: reason.to_owned(),
+        });
+        Ok(
+            json!({"staged": true, "start_ms": start_ms, "end_ms": end_ms, "requires_wave_review": true}),
+        )
+    }
+
     pub fn execute(&mut self, tool: &str, args: Value) -> Result<Value, String> {
         match tool {
             "wave_inspect_draft" if args.as_object().is_some_and(serde_json::Map::is_empty) => {
                 Ok(self.inspect())
+            }
+            ROUGH_CUT_TOOL => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Arguments {
+                    first_id: String,
+                    last_id: String,
+                    reason: String,
+                }
+                let args: Arguments = serde_json::from_value(args).map_err(|_| invalid())?;
+                self.stage_rough_cut(&args.first_id, &args.last_id, &args.reason, None)
             }
             "wave_stage_edit" | DIALOGUE_TOOL => {
                 let edit = if tool == DIALOGUE_TOOL {
@@ -384,6 +527,21 @@ impl Draft {
                 } else {
                     serde_json::from_value(args).map_err(|_| invalid())?
                 };
+                if let Edit::RoughCut {
+                    first_id,
+                    last_id,
+                    start_ms,
+                    end_ms,
+                    reason,
+                } = &edit
+                {
+                    return self.stage_rough_cut(
+                        first_id,
+                        last_id,
+                        reason,
+                        Some((*start_ms, *end_ms)),
+                    );
+                }
                 self.validate_edit(&edit)?;
                 if self.edits.len() >= 24 || self.action.is_some() || self.timeline_plan.is_some() {
                     return Err(invalid());
@@ -391,7 +549,8 @@ impl Draft {
                 let volume_point = matches!(edit, Edit::TrackVolumePoint { .. });
                 let dialogue = matches!(edit, Edit::DialogueRepair { .. });
                 if self.edits.iter().any(|other| {
-                    matches!(other, Edit::TrackVolumePoint { .. }) != volume_point
+                    matches!(other, Edit::RoughCut { .. })
+                        || matches!(other, Edit::TrackVolumePoint { .. }) != volume_point
                         || matches!(other, Edit::DialogueRepair { .. }) != dialogue
                         || matches!(
                             (&edit, other),
@@ -424,6 +583,19 @@ impl Draft {
                 let selected = self.selected_timeline_range()?;
                 if plan.start_ms < selected.start_ms || plan.end_ms > selected.end_ms {
                     return Err(invalid());
+                }
+                if let Some(Replacement::Material(id)) = compiled.replacement {
+                    let id = id.to_string();
+                    if !self.context.state["projectMaterials"]
+                        .as_array()
+                        .is_some_and(|materials| {
+                            materials
+                                .iter()
+                                .any(|asset| asset["id"].as_str() == Some(id.as_str()))
+                        })
+                    {
+                        return Err(invalid());
+                    }
                 }
                 if let Some(id) = compiled.placement.and_then(|place| place.track_id) {
                     let id = id.to_string();
@@ -462,15 +634,19 @@ impl Draft {
                     Action::GenerateNarration | Action::GenerateSound | Action::GenerateMusic
                 );
                 let is_sound = matches!(arg.action, Action::GenerateSound | Action::GenerateMusic);
+                let accepts_text =
+                    is_generation || matches!(arg.action, Action::VoxDubbing | Action::RhythmCue);
                 match &text {
                     Some(value)
                         if value.is_empty()
                             || value.chars().count() > if is_generation { 500 } else { 4000 }
-                            || (!is_generation && arg.action != Action::VoxDubbing) =>
+                            || !accepts_text =>
                     {
                         return Err(invalid());
                     }
-                    None if is_generation => return Err(invalid()),
+                    None if is_generation || arg.action == Action::RhythmCue => {
+                        return Err(invalid());
+                    }
                     _ => {}
                 }
                 if is_sound != arg.duration_seconds.is_some()
@@ -743,7 +919,7 @@ impl Draft {
                     Err(invalid())
                 }
             }
-            Action::VoxDubbing if self.context.mode == "multitrack" => Ok(()),
+            Action::VoxDubbing | Action::RhythmCue if self.context.mode == "multitrack" => Ok(()),
             Action::Transcribe if self.context.mode == "waveform" => {
                 let duration = integer(&self.context.state, "trimEndMillis")?
                     .saturating_sub(integer(&self.context.state, "trimStartMillis")?);

@@ -1,6 +1,9 @@
 #include "assembly_waveform_controller.hpp"
 
 #include <QFutureWatcher>
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QQmlEngine>
 #include <QtConcurrent/QtConcurrentRun>
 
 #include <algorithm>
@@ -10,7 +13,7 @@
 #include "rust/cxx.h"
 
 namespace {
-QVariantList sourceWaveform(const QString& catalog, const QString& cache, const QString& id) {
+QJsonArray sourceWaveform(const QString& catalog, const QString& cache, const QString& id) {
     try {
         // A worker-owned session keeps QObject and catalog projection work off
         // the GUI thread. This does not start inference or scanning workers.
@@ -21,7 +24,7 @@ QVariantList sourceWaveform(const QString& catalog, const QString& cache, const 
             return {};
         const auto& level = artifact.levels[0];
         const std::size_t stride = std::max<std::size_t>(1, (level.mins.size() + 8191) / 8192);
-        QVariantList mins, maxs;
+        QJsonArray mins, maxs;
         for (std::size_t start = 0; start < level.mins.size(); start += stride) {
             float minimum = 0, maximum = 0;
             for (std::size_t i = start; i < std::min(start + stride, level.mins.size()); ++i) {
@@ -36,21 +39,19 @@ QVariantList sourceWaveform(const QString& catalog, const QString& cache, const 
         // Keep a bounded presentation pyramid so a narrow clip does not trace
         // every overview bucket on the GUI thread. Pairwise extrema preserve
         // transients, including an unpaired final bucket.
-        QVariantList levels;
+        QJsonArray levels;
         auto samplesPerBucket = static_cast<qulonglong>(level.samples_per_bucket) * stride;
         while (true) {
             levels.append(
-                QVariantMap{
+                QJsonObject{
                     {QStringLiteral("mins"), mins},
                     {QStringLiteral("maxs"), maxs},
-                    {QStringLiteral("samplesPerBucket"), samplesPerBucket}
+                    {QStringLiteral("samplesPerBucket"), static_cast<qint64>(samplesPerBucket)}
                 }
             );
             if (mins.size() <= 32)
                 break;
-            QVariantList nextMins, nextMaxs;
-            nextMins.reserve((mins.size() + 1) / 2);
-            nextMaxs.reserve((maxs.size() + 1) / 2);
+            QJsonArray nextMins, nextMaxs;
             for (qsizetype i = 0; i < mins.size(); i += 2) {
                 const auto other = std::min(i + 1, mins.size() - 1);
                 nextMins.append(std::min(mins[i].toDouble(), mins[other].toDouble()));
@@ -108,19 +109,20 @@ void AssemblyWaveformController::setSources(const QStringList& assetIds) {
 }
 
 void AssemblyWaveformController::requestNext() {
-    if (loading_)
+    if (loading_ || !qmlEngine(this))
         return;
     for (const auto& id : wanted_) {
         if (source_waveforms_.value(id).isValid())
             continue;
         loading_ = true;
-        auto* watcher = new QFutureWatcher<QVariantList>(this);
-        connect(watcher, &QFutureWatcher<QVariantList>::finished, this, [this, watcher, id] {
-            const auto levels = watcher->result();
+        auto* watcher = new QFutureWatcher<QJsonArray>(this);
+        connect(watcher, &QFutureWatcher<QJsonArray>::finished, this, [this, watcher, id] {
             watcher->deleteLater();
             loading_ = false;
-            if (wanted_.contains(id)) {
-                source_waveforms_.insert(id, levels);
+            if (auto* engine = qmlEngine(this); engine && wanted_.contains(id)) {
+                // Clip delegates and the inspector share one read-only JS pyramid per source.
+                const auto levels = engine->toScriptValue(watcher->result());
+                source_waveforms_.insert(id, QVariant::fromValue(levels));
                 emit waveformsChanged();
             }
             requestNext();

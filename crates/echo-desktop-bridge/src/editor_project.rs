@@ -105,12 +105,11 @@ fn save_with_policy(root: &Path, destination: &Path, tool_handoff: bool) -> Resu
         if tool_handoff {
             echo_catalog::clear_editor_tool_metadata(&tx).map_err(|e| e.to_string())?;
         }
-        let excluded = tool_handoff.then(|| root.join("cache/tool-previews"));
         let mut files = Vec::new();
         for name in ["media", "cache", "impulse-responses"] {
             let directory = root.join(name);
             if directory.exists() {
-                collect(&directory, &mut files, excluded.as_deref())?;
+                collect(&root, &directory, &mut files, tool_handoff)?;
             }
         }
         for file in files {
@@ -199,13 +198,23 @@ fn save_with_policy(root: &Path, destination: &Path, tool_handoff: bool) -> Resu
 }
 
 fn collect(
+    root: &Path,
     directory: &Path,
     files: &mut Vec<std::path::PathBuf>,
-    excluded: Option<&Path>,
+    tool_handoff: bool,
 ) -> Result<(), String> {
+    let relative = directory
+        .strip_prefix(root)
+        .map_err(|error| error.to_string())?;
     for entry in fs::read_dir(directory).map_err(|e| e.to_string())? {
         let entry = entry.map_err(|e| e.to_string())?;
-        if excluded.is_some_and(|path| entry.path() == path) {
+        let name = entry.file_name();
+        // The blob store publishes only hex-named files in b3. Background
+        // writers can rename staging files while a project snapshot is walking.
+        if (relative == Path::new("cache/blobs") && name == "staging")
+            || (relative.starts_with("cache/blobs/b3") && name.as_encoded_bytes().starts_with(b"."))
+            || (tool_handoff && relative == Path::new("cache") && name == "tool-previews")
+        {
             continue;
         }
         let kind = entry.file_type().map_err(|e| e.to_string())?;
@@ -213,8 +222,8 @@ fn collect(
             return Err("project resources cannot be symbolic links".into());
         }
         if kind.is_dir() {
-            collect(&entry.path(), files, excluded)?;
-        } else if kind.is_file() && !entry.file_name().to_string_lossy().ends_with(".part") {
+            collect(root, &entry.path(), files, tool_handoff)?;
+        } else if kind.is_file() && !name.to_string_lossy().ends_with(".part") {
             files.push(entry.path());
         }
     }

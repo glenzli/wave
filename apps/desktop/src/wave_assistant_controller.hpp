@@ -52,7 +52,8 @@ class WaveAssistantController final : public QObject {
         const QString& id,
         const QString& status,
         const QVariantList& clipIds = QVariantList(),
-        const QVariantList& dialogueRanges = QVariantList()
+        const QVariantList& dialogueRanges = QVariantList(),
+        const QVariantList& roughCutRanges = QVariantList()
     );
     Q_INVOKABLE void newConversation();
     Q_INVOKABLE QString fingerprint(const QString& context) const;

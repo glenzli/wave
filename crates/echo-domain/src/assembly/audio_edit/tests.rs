@@ -180,6 +180,100 @@ fn gain_on_an_interval_keeps_both_original_sides_pinned() {
 }
 
 #[test]
+fn generated_replacement_crossfades_only_inside_selection() {
+    let original = AssetId::new();
+    let generated = AssetId::new();
+    let clip = AssemblyClip::new(
+        AssemblyClipId::new(),
+        original,
+        7,
+        300,
+        6300,
+        1000,
+        -460,
+        -5,
+        125,
+        180,
+        FadeCurve::Smooth,
+        FadeCurve::Smooth,
+        false,
+    )
+    .unwrap();
+    let track = AssemblyTrack::new(
+        AssemblyTrackId::new(),
+        "Room tone".into(),
+        -190,
+        12,
+        false,
+        false,
+        vec![clip.clone()],
+    )
+    .unwrap();
+    let selection = DubbingPlacement {
+        track_id: track.id(),
+        clip_id: Some(clip.id()),
+        start_ms: 2200,
+        end_ms: 4600,
+    };
+    let document = SoundAssembly::new(
+        SoundAssemblyId::new(),
+        "Original room".into(),
+        AssemblyMaster::standard(),
+        vec![track],
+    )
+    .unwrap();
+    let result = document
+        .replace_sound_material(selection, generated)
+        .unwrap();
+    assert_eq!(
+        document.duration_millis(),
+        result.document.duration_millis()
+    );
+    let changed = &result.document.tracks()[0];
+    assert_eq!(changed.gain_centibels(), -190);
+    let [left, center, right] = changed.clips() else {
+        panic!("expected original sides and one replacement");
+    };
+    assert_eq!(left.asset_id(), original);
+    assert_eq!(left.adjustment_revision_id(), 7);
+    assert_eq!(left.timeline_end_millis(), 2215);
+    assert_eq!(left.fade_in_millis(), 125);
+    assert_eq!(left.fade_out_millis(), 15);
+    assert_eq!(right.asset_id(), original);
+    assert_eq!(right.adjustment_revision_id(), 7);
+    assert_eq!(right.timeline_start_millis(), 4585);
+    assert_eq!(right.fade_in_millis(), 15);
+    assert_eq!(right.fade_out_millis(), 180);
+    assert_eq!(center.id(), result.clip_ids[0]);
+    assert_eq!(center.asset_id(), generated);
+    assert_eq!(center.timeline_start_millis(), 2200);
+    assert_eq!(center.timeline_end_millis(), 4600);
+    assert_eq!(center.source_start_millis(), 0);
+    assert_eq!(center.source_end_millis(), 2400);
+    assert_eq!(center.fade_in_curve, FadeCurve::Linear);
+    assert_eq!(center.fade_out_curve, FadeCurve::Linear);
+    assert_eq!(center.gain_centibels(), clip.gain_centibels());
+    assert_eq!(center.pan_percent(), clip.pan_percent());
+
+    let whole = document
+        .replace_sound_material(
+            DubbingPlacement {
+                start_ms: 1000,
+                end_ms: 7000,
+                ..selection
+            },
+            generated,
+        )
+        .unwrap();
+    let [replacement] = whole.document.tracks()[0].clips() else {
+        panic!("whole-clip replacement needs no dry side clips");
+    };
+    assert_eq!(replacement.fade_in_millis(), 125);
+    assert_eq!(replacement.fade_out_millis(), 180);
+    assert_eq!(replacement.fade_out_curve, FadeCurve::Smooth);
+}
+
+#[test]
 fn dialogue_gain_joins_the_saved_curve_at_both_internal_cuts() {
     let track_id = AssemblyTrackId::new();
     let asset = AssetId::new();

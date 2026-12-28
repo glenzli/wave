@@ -24,7 +24,15 @@ The conversation panel uses a signed-in local Codex or Gemini CLI. Ask for edits
 
 Dialogue repair uses locally measured short-term levels and quiet passages to propose gain changes and denoising for multiple ranges in one take. A/B each range in the full mix, then audition the checked proposals together. Apply them in one action and save the adopted ranges with the project.
 
-A compatible local Infer Runtime with a Wave grant enables transcription, speech restoration, denoising, vocal separation, narration and sound effects. Audition processed selections, keep them as new sources, or place them back at the original time. OpenAI Sound is an optional generation source that uses a separately authorized Codex subscription and receives the prompt and settings for that request. Vox dubbing can be reviewed before overlay, replacement or insertion on the timeline.
+Select a time range within a clip and ask the assistant to replace it in place with imported project material or with an effect or ambience generated through authorized OpenAI Sound access. Compare both versions and their joins in the full mix, then apply or undo the replacement in one step. The saved project carries the audio you auditioned.
+
+A compatible local Infer Runtime with a Wave grant enables transcription, speech restoration, denoising, vocal separation, narration and sound effects. Audition processed selections, keep them as new sources, or place them back at the original time. OpenAI Sound is an optional generation source that uses a separately authorized Codex subscription and receives the prompt and settings for that request.
+
+## Scoring and dubbing with Rhythm and Vox
+
+- Ask for an original cue in the Wave conversation. Confirm the brief and range, then send them to a Rhythm build that supports Wave cues. You can include a local timing mix for a range of up to 20 minutes. Rhythm returns stems tied to a score snapshot. Compare the current mix with the candidate in Wave and adopt the stems as editable tracks. Updating the cue in place keeps its Wave faders, routing and clip fades.
+- Request full-programme dubbing or a dialogue pickup from the Wave conversation. Vox can play a local timing mix. The guide for a replacement can omit the dialogue being replaced. Audition the returned voice on its own or in the Wave mix, then overlay, replace or insert it. Vox can also send an independent voice result to Wave.
+- The multitrack toolbar opens Rhythm cues and Vox dubbing directly. You can import a standalone Rhythm stem manifest at the playhead. Each adoption is one undoable Wave edit, and the adopted audio travels with the `.wave` project.
 
 ## Try Wave or build from source
 

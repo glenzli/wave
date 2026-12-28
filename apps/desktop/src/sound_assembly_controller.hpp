@@ -52,11 +52,33 @@ class SoundAssemblyController : public QObject {
         qint64 endMillis,
         qint64 firstPlayMillis = -1
     );
+    Q_INVOKABLE void prepareHandoffPreview(
+        const QVariantMap& revision,
+        const QVariantMap& alternate,
+        qint64 startMillis,
+        qint64 endMillis,
+        qint64 alternateEndMillis,
+        qint64 firstPlayMillis,
+        const QVariantList& editedRanges = {},
+        bool keepWindowHistory = false
+    );
+    Q_INVOKABLE void measureHandoffImpact(
+        const QVariantMap& revision,
+        const QVariantMap& alternate,
+        const QVariantList& editedRanges,
+        qint64 auditionEndMillis
+    );
     Q_INVOKABLE void exportAssembly(
         const QVariantMap& revision,
         const QUrl& destination,
         qint64 startMillis = 0,
         qint64 endMillis = 0
+    );
+    Q_INVOKABLE void renderReference(
+        const QVariantMap& revision,
+        const QUrl& destination,
+        qint64 startMillis,
+        qint64 endMillis
     );
     Q_INVOKABLE void exportStems(
         const QVariantMap& revision,
@@ -74,6 +96,8 @@ class SoundAssemblyController : public QObject {
     Q_INVOKABLE void saveToMemory(const QVariantMap& revision);
     Q_INVOKABLE void cancel();
     Q_INVOKABLE bool playPreview(qint64 startMillis = 0);
+    Q_INVOKABLE bool switchHandoffPreview(bool alternate);
+    Q_INVOKABLE void closeHandoffPreview();
     Q_INVOKABLE bool updatePreviewMix(const QVariantMap& revision, bool updatePlayback);
 
     int reusedSourceCount() const {
@@ -112,9 +136,17 @@ class SoundAssemblyController : public QObject {
   signals:
     void stateChanged();
     void progressChanged();
+    void previewImpactMeasured(const QVariantMap& impact);
     void memorySaved(const QString& assemblyId);
 
   private:
+    struct AlternatePreview {
+        QVariantMap revision;
+        qint64 end_millis;
+        QVariantList edited_ranges;
+        bool keep_window_history = false;
+        std::optional<std::uint64_t> audition_end_frame;
+    };
     QVariantMap export_options_;
     void exportFolder(
         const QVariantMap& revision,
@@ -131,7 +163,9 @@ class SoundAssemblyController : public QObject {
         qint64 startMillis = 0,
         qint64 endMillis = 0,
         std::optional<AssemblyStemMode> stems = std::nullopt,
-        qint64 firstPlayMillis = -1
+        qint64 firstPlayMillis = -1,
+        bool privateReference = false,
+        std::optional<AlternatePreview> alternate = std::nullopt
     );
     void discardPreparingPlayback();
     void stopWorker();
@@ -149,6 +183,7 @@ class SoundAssemblyController : public QObject {
     int stem_count_ = 0;
     qreal progress_ = 0.0;
     std::optional<echo::audio::AssemblyMixPlan> preview_plan_;
+    std::optional<echo::audio::AssemblyMixPlan> alternate_preview_plan_;
     QVariantMap preview_revision_;
     QString output_path_;
     qreal integrated_lufs_ = -70.0;

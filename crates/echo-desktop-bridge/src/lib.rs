@@ -27,6 +27,8 @@ pub mod headless_editor;
 mod render_exports;
 mod selection_transcription;
 use generated_audio::GeneratedAudioCandidate;
+mod rhythm_cue;
+use rhythm_cue::RhythmCueCancel;
 mod session;
 mod vox_dubbing;
 
@@ -639,6 +641,10 @@ mod ffi {
             self: &WaveTimelineEditCandidate,
             clip_id: &str,
         ) -> Result<SoundAssemblyClipSourceWire>;
+        fn wave_timeline_edit_material_mix_source(
+            self: &WaveTimelineEditCandidate,
+            clip_id: &str,
+        ) -> Result<SoundAssemblyClipSourceWire>;
         fn audio_edit_timeline_accept(
             catalog_path: &str,
             candidate: &WaveTimelineEditCandidate,
@@ -686,6 +692,7 @@ mod ffi {
             status: &str,
             clip_ids: &str,
             dialogue_ranges: &str,
+            rough_cut_ranges: &str,
         ) -> Result<String>;
         fn wave_assistant_cancel(self: &WaveAssistant);
 
@@ -761,6 +768,12 @@ mod ffi {
             id: &str,
         ) -> Result<String>;
         fn vox_dubbing_cancel(session: &LibrarySession, home: &str, id: &str) -> Result<()>;
+        fn vox_dubbing_reference(
+            session: &LibrarySession,
+            home: &str,
+            id: &str,
+            publish: bool,
+        ) -> Result<String>;
         fn vox_dubbing_review(
             session: &LibrarySession,
             home: &str,
@@ -768,6 +781,22 @@ mod ffi {
             spec: &str,
         ) -> Result<String>;
         fn vox_dubbing_apply(session: &LibrarySession, home: &str, spec: &str) -> Result<String>;
+        type RhythmCueCancel;
+        fn wave_rhythm_cue_cancel_token() -> Box<RhythmCueCancel>;
+        fn cancel(self: &RhythmCueCancel);
+        fn wave_rhythm_cue(
+            session: &LibrarySession,
+            home: &str,
+            preview: &str,
+            operation: &str,
+            spec: &str,
+            cancel: &RhythmCueCancel,
+        ) -> Result<String>;
+        fn wave_unadjusted_preview_source(
+            clip_id: &str,
+            path: &str,
+            duration_millis: u64,
+        ) -> SoundAssemblyClipSourceWire;
         fn editor_tool_capabilities() -> String;
         fn open_editor_tool_session(root: &str, new_id: &str) -> Result<Box<LibrarySession>>;
         fn create_editor_tool_session(
@@ -2113,6 +2142,14 @@ fn vox_dubbing_request_path(
 fn vox_dubbing_cancel(session: &LibrarySession, home: &str, id: &str) -> Result<(), String> {
     vox_dubbing::cancel(session, Path::new(home), id).map_err(|e| e.message)
 }
+fn vox_dubbing_reference(
+    session: &LibrarySession,
+    home: &str,
+    id: &str,
+    publish: bool,
+) -> Result<String, String> {
+    vox_dubbing::reference::path(session, Path::new(home), id, publish).map_err(|e| e.message)
+}
 fn vox_dubbing_review(
     session: &LibrarySession,
     home: &str,
@@ -2123,6 +2160,34 @@ fn vox_dubbing_review(
 }
 fn vox_dubbing_apply(session: &LibrarySession, home: &str, spec: &str) -> Result<String, String> {
     vox_dubbing::apply(session, Path::new(home), spec).map_err(|e| e.message)
+}
+fn wave_rhythm_cue_cancel_token() -> Box<RhythmCueCancel> {
+    Box::new(RhythmCueCancel::default())
+}
+fn wave_rhythm_cue(
+    session: &LibrarySession,
+    home: &str,
+    preview: &str,
+    operation: &str,
+    spec: &str,
+    cancel: &RhythmCueCancel,
+) -> Result<String, String> {
+    rhythm_cue::command(
+        session,
+        Path::new(home),
+        Path::new(preview),
+        operation,
+        spec,
+        cancel,
+    )
+    .map_err(|error| error.message)
+}
+fn wave_unadjusted_preview_source(
+    clip_id: &str,
+    path: &str,
+    duration_millis: u64,
+) -> ffi::SoundAssemblyClipSourceWire {
+    session::unadjusted_assembly_source(clip_id, Path::new(path), duration_millis)
 }
 fn editor_tool_capabilities() -> String {
     let mut contract: serde_json::Value =

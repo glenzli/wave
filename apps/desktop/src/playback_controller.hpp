@@ -15,6 +15,7 @@
 
 #include <atomic>
 #include <memory>
+#include <optional>
 
 #include "echo/audio/assembly.hpp"
 #include "echo/audio/playback.hpp"
@@ -41,6 +42,8 @@ class PlaybackController : public QObject {
 
     Q_INVOKABLE void play(const QString& path, qint64 startMillis = 0, qint64 endMillis = 0);
     bool playAssembly(const echo::audio::AssemblyMixPlan& plan, qint64 startMillis = 0);
+    bool switchAssembly(const echo::audio::AssemblyMixPlan& plan);
+    Q_INVOKABLE void cancelAssemblySwitch();
     bool updateAssemblyMix(const echo::audio::AssemblyMixControls& controls);
     QVariantList assemblyTrackPeaks() const {
         return assembly_track_peaks_;
@@ -149,6 +152,8 @@ class PlaybackController : public QObject {
     // Opt-in validation of the first non-empty read by the audio device.
     Q_INVOKABLE void armFirstDeviceReadTiming();
     Q_INVOKABLE qint64 firstDeviceReadWallMillis() const;
+    Q_INVOKABLE void armAuditionContinuityCheck();
+    Q_INVOKABLE QVariantMap finishAuditionContinuityCheck();
 
     bool isPlaying() const;
     bool isPaused() const;
@@ -164,11 +169,13 @@ class PlaybackController : public QObject {
 
   signals:
     void stateChanged();
+    void assemblySwitchFinished(bool switched, bool failed, qint64 positionMillis);
     void positionChanged();
     void volumeChanged();
     void meterChanged();
 
   private:
+    class AssemblyTransition;
     void startSession(
         const QString& path,
         const echo::audio::PlaybackAdjustment& adjustment,
@@ -178,14 +185,22 @@ class PlaybackController : public QObject {
     void fillBuffer(QSpan<float> buffer);
     void publishSession(std::shared_ptr<echo::audio::PlaybackStream> session);
     bool startStream(std::shared_ptr<echo::audio::PlaybackStream> session, qint64 startMillis);
+    void checkAssemblySwitch();
 
     std::shared_ptr<echo::audio::PlaybackStream> current_session_;
+    std::shared_ptr<AssemblyTransition> assembly_transition_;
+    std::optional<std::uint64_t> deferred_switch_seek_;
     QString error_text_;
     PlaybackSessionHandoff callback_sessions_;
     std::unique_ptr<QAudioSink> sink_;
     std::atomic<qint64> first_device_read_wall_millis_{0};
+    std::atomic<bool> check_audition_continuity_{false};
+    std::atomic<qint64> audition_missing_frames_{0};
+    qint64 audition_max_frame_delta_ = 0;
+    int audition_switches_ = 0;
     QTimer position_timer_;
     QTimer session_cleanup_timer_;
+    QTimer assembly_switch_timer_;
     qreal volume_ = 0.8;
     qreal momentary_lufs_ = -70.0;
     qreal output_peak_db_ = -70.0;

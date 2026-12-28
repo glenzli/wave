@@ -1,11 +1,11 @@
 //! One declarative operation list, shared by connected clients and the native
 //! conversation. Audio and project mutation remain with the editor.
-use echo_domain::{AssemblyTrackId, MAX_ASSEMBLY_DURATION_MILLIS};
+use echo_domain::{AssemblyTrackId, AssetId, MAX_ASSEMBLY_DURATION_MILLIS};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 pub(crate) const TOOL: &str = "wave_stage_timeline_edit";
-pub(crate) const DESCRIPTION: &str = "Stage one reviewable batch on the selected timeline clip using composition milliseconds. Compose trim, denoise, gain, generate_sound and place_sound as needed. Trim keeps its requested interval at the same timeline location. Denoise and gain affect the retained interval, or the selected range when there is no trim. Gain is a signed change in centibels (100 = 1 dB). Sound uses OpenAI Sound to create one non-musical effect; place_sound adds it at an explicit timeline time on an existing track by ID or on a new track. Omit placement to keep the generated effect in project materials. Wave reviews all changes together.";
+pub(crate) const DESCRIPTION: &str = "Stage a reviewable edit on the selected timeline clip using composition milliseconds. Trim keeps its interval in place. Denoise and gain affect the retained interval or the selected range. Gain is a signed change in centibels (100 = 1 dB). generate_sound uses OpenAI Sound for an original sound effect; set ambience=true for original background sound. place_sound adds it on an existing or new track. replace_sound replaces exactly the plan range in the selected clip. Use replace_sound alone with material_id from state.projectMaterials to use existing audio, or pair it with generate_sound and request enough whole seconds to cover the range. Both use the start of the candidate and keep the timing of the rest of the project. Omit placement and replacement to keep generated sound in project materials. Wave reviews the proposal before applying it.";
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
@@ -21,11 +21,17 @@ pub(crate) enum Operation {
     GenerateSound {
         prompt: String,
         duration_seconds: u32,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        ambience: bool,
     },
     PlaceSound {
         start_ms: u64,
         #[serde(default)]
         track_id: Option<AssemblyTrackId>,
+    },
+    ReplaceSound {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        material_id: Option<AssetId>,
     },
 }
 
@@ -55,6 +61,13 @@ pub(crate) struct Placement {
 pub(crate) struct Sound<'a> {
     pub prompt: &'a str,
     pub duration_seconds: u32,
+    pub ambience: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Replacement {
+    Generated,
+    Material(AssetId),
 }
 
 #[derive(Debug)]
@@ -66,6 +79,7 @@ pub(crate) struct Compiled<'a> {
     pub gain: Option<i16>,
     pub sound: Option<Sound<'a>>,
     pub placement: Option<Placement>,
+    pub replacement: Option<Replacement>,
 }
 
 impl Compiled<'_> {
@@ -94,6 +108,7 @@ impl Plan {
             gain: None,
             sound: None,
             placement: None,
+            replacement: None,
         };
         for op in &self.operations {
             match op {
@@ -118,6 +133,7 @@ impl Plan {
                 Operation::GenerateSound {
                     prompt,
                     duration_seconds,
+                    ambience,
                 } if compiled.sound.is_none()
                     && (1..=30).contains(duration_seconds)
                     && !prompt.trim().is_empty()
@@ -127,6 +143,7 @@ impl Plan {
                     compiled.sound = Some(Sound {
                         prompt: prompt.trim(),
                         duration_seconds: *duration_seconds,
+                        ambience: *ambience,
                     });
                 }
                 Operation::PlaceSound { start_ms, track_id } if compiled.placement.is_none() => {
@@ -135,11 +152,33 @@ impl Plan {
                         track_id: *track_id,
                     })
                 }
+                Operation::ReplaceSound { material_id } if compiled.replacement.is_none() => {
+                    compiled.replacement =
+                        Some(material_id.map_or(Replacement::Generated, Replacement::Material));
+                }
                 _ => return Err("invalid_timeline_operation"),
             }
         }
         if compiled.denoise && compiled.end_ms - compiled.start_ms > 60_000 {
             return Err("denoise_selection_exceeds_60_seconds");
+        }
+        if let Some(replacement) = compiled.replacement {
+            if compiled.edits_selection() || compiled.placement.is_some() {
+                return Err("replace_sound_requires_its_own_range");
+            }
+            match (replacement, &compiled.sound) {
+                (Replacement::Generated, Some(sound))
+                    if compiled.end_ms - compiled.start_ms
+                        > u64::from(sound.duration_seconds) * 1000 =>
+                {
+                    return Err("generated_sound_does_not_cover_replacement_range");
+                }
+                (Replacement::Generated, None) => return Err("replace_sound_requires_generation"),
+                (Replacement::Material(_), Some(_)) => {
+                    return Err("choose_one_replacement_sound");
+                }
+                _ => {}
+            }
         }
         if let Some(place) = compiled.placement {
             let sound = compiled
@@ -171,8 +210,9 @@ pub(crate) fn properties() -> Value {
         operation("trim",json!({"start_ms":time,"end_ms":time}),&["start_ms","end_ms"]),
         operation("denoise",json!({}),&[]),
         operation("gain",json!({"delta_centibels":{"type":"integer","minimum":-3600,"maximum":3600}}),&["delta_centibels"]),
-        operation("generate_sound",json!({"prompt":{"type":"string","minLength":1,"maxLength":500},"duration_seconds":{"type":"integer","minimum":1,"maximum":30}}),&["prompt","duration_seconds"]),
-        operation("place_sound",json!({"start_ms":time,"track_id":{"type":"string","format":"uuid"}}),&["start_ms"])
+        operation("generate_sound",json!({"prompt":{"type":"string","minLength":1,"maxLength":500},"duration_seconds":{"type":"integer","minimum":1,"maximum":30},"ambience":{"type":"boolean"}}),&["prompt","duration_seconds"]),
+        operation("place_sound",json!({"start_ms":time,"track_id":{"type":"string","format":"uuid"}}),&["start_ms"]),
+        operation("replace_sound",json!({"material_id":{"type":"string","format":"uuid"}}),&[])
     ]}}})
 }
 

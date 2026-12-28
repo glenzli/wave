@@ -1,5 +1,6 @@
 .pragma library
 .import "SoundAssemblyEditing.js" as Editing
+.import "SoundAutomation.js" as Automation
 
 // Batch arrangement transforms. Selection is transient; every result preserves
 // pinned source revisions and is published by the workspace as one undo step.
@@ -113,21 +114,86 @@ function cutRange(clip, range, newId) {
     if (clip.timelineStartMillis < range.start) result.push(Editing.fitFades(Object.assign({}, clip, {
         sourceEndMillis: clip.sourceStartMillis + range.start - clip.timelineStartMillis, fadeOutMillis: 0})));
     if (Editing.end(clip) > range.end) result.push(Editing.fitFades(Object.assign({}, clip, {
-        id: result.length ? newId() : clip.id,
+        id: result.length ? newId(clip.id) : clip.id,
         sourceStartMillis: clip.sourceStartMillis + range.end - clip.timelineStartMillis,
         timelineStartMillis: range.start, fadeInMillis: 0})));
     return result;
 }
-function ripple(tracks, ids, allTracks, newId, clipLimit) {
-    const removed = ranges(tracks, ids);
+function rippleRanges(tracks, removed, newId, clipLimit, selectedIds) {
     if (!removed.length) return {error: "selection"};
+    const clipOrigins = new Map();
+    function splitId(parentId) {
+        const id = newId();
+        clipOrigins.set(id, clipOrigins.get(parentId) || parentId);
+        return id;
+    }
     const result = tracks.map(track => {
-        if (!allTracks && !track.clips.some(clip => ids.includes(clip.id))) return track;
+        if (selectedIds && !track.clips.some(clip => selectedIds.includes(clip.id))) return track;
         let remaining = track.clips;
         // Descending order keeps every range in the original document coordinate.
-        for (let i = removed.length - 1; i >= 0; --i) remaining = remaining.reduce((all, clip) => all.concat(cutRange(clip, removed[i], newId)), []);
+        for (let i = removed.length - 1; i >= 0; --i) remaining = remaining.reduce((all, clip) => all.concat(cutRange(clip, removed[i], splitId)), []);
         return Object.assign({}, track, {clips: remaining});
     });
     const count = result.reduce((sum, track) => sum + track.clips.length, 0);
-    return count === 0 ? {error: "empty"} : count > clipLimit ? {error: "capacity"} : {tracks: result, ids: [], position: removed[0].start};
+    return count === 0 ? {error: "empty"} : count > clipLimit ? {error: "capacity"}
+        : {tracks: result, clipOrigins: clipOrigins, ids: [], position: removed[0].start};
+}
+
+function ripple(tracks, ids, newId, clipLimit) {
+    return rippleRanges(tracks, ranges(tracks, ids), newId, clipLimit, ids);
+}
+
+function relocatedTime(time, removed) {
+    let shift = 0;
+    for (const range of removed) {
+        if (time <= range.start) break;
+        shift += Math.min(time, range.end) - range.start;
+    }
+    return time - shift;
+}
+
+function inRemovedTime(time, removed) {
+    return removed.some(range => time >= range.start && time < range.end);
+}
+
+function rippleAutomation(strip, removed) {
+    const lane = strip.volumeAutomation;
+    if (!lane || !lane.points.length) return strip;
+    const points = new Map();
+    for (const point of lane.points) {
+        if (!inRemovedTime(point.timelineMillis, removed))
+            points.set(relocatedTime(point.timelineMillis, removed), point.gainCentibels);
+    }
+    // Preserve both sides of an automation discontinuity at a join. Keyframe
+    // time is integer milliseconds, so use the last surviving millisecond.
+    for (const range of removed) {
+        for (const edge of [range.start - 1, range.end]) {
+            if (edge >= 0 && !inRemovedTime(edge, removed))
+                points.set(relocatedTime(edge, removed), Math.round(Automation.gainAt(lane.points, edge, "timelineMillis")));
+        }
+    }
+    const mapped = Array.from(points, ([timelineMillis, gainCentibels]) => ({timelineMillis, gainCentibels}));
+    mapped.sort((a, b) => a.timelineMillis - b.timelineMillis);
+    return Object.assign({}, strip, {volumeAutomation: Object.assign({}, lane, {points: mapped})});
+}
+
+function rippleProject(document, intervals, newId, clipLimit, automationLimit) {
+    const removed = intervals.slice().sort((a, b) => a.start - b.start);
+    const result = rippleRanges(document.tracks, removed, newId, clipLimit, null);
+    if (result.error) return result;
+    result.tracks = result.tracks.map(track => rippleAutomation(track, removed));
+    result.buses = (document.buses || []).map(bus => rippleAutomation(bus, removed));
+    if ([...result.tracks, ...result.buses].some(strip => strip.volumeAutomation && strip.volumeAutomation.points.length > automationLimit))
+        return {error: "automationCapacity"};
+    result.markers = [];
+    for (const marker of document.markers || []) {
+        const startMillis = relocatedTime(marker.startMillis, removed);
+        if (Number.isInteger(marker.endMillis)) {
+            const endMillis = relocatedTime(marker.endMillis, removed);
+            if (endMillis > startMillis) result.markers.push(Object.assign({}, marker, {startMillis, endMillis}));
+        } else if (!inRemovedTime(marker.startMillis, removed)) {
+            result.markers.push(Object.assign({}, marker, {startMillis}));
+        }
+    }
+    return result;
 }

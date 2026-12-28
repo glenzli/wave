@@ -7,6 +7,7 @@
 #include <QObject>
 #include <QUrl>
 #include <QVariantList>
+#include <QVariantMap>
 #include <memory>
 
 class IndependentEditorController final : public QObject {
@@ -45,6 +46,8 @@ class IndependentEditorController final : public QObject {
     }
     Q_INVOKABLE void importAudio(const QList<QUrl>& files);
     Q_INVOKABLE void saveProject(const QUrl& destination);
+    Q_INVOKABLE QVariantMap savedTimelineView() const;
+    Q_INVOKABLE void checkpointTimelineView(const QVariantMap& view);
     Q_INVOKABLE bool launchEditor(const QList<QUrl>& files = {});
     Q_INVOKABLE bool launchProject(const QUrl& file);
     Q_INVOKABLE bool resumeSession(const QString& directory);

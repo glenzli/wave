@@ -2,11 +2,13 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
+import "SoundAssemblyEditing.js" as Editing
 
 Item {
     id: smoke
     required property var shell
     required property var assembly
+    required property var savePicker
     required property string fixtureRoot
     required property string phase
 
@@ -23,6 +25,7 @@ Item {
     property real mixPreparedAt: 0
     property real sampledDialoguePeak: -90
     property bool warmPlayback: false
+    property string originalProjectPath: ""
     readonly property var sampleStarts: coldJump ? [0] : coldTail ? [2684000, 12000, 1356000] : [12000, 1356000, 2684000]
     property int sampleIndex: 0
     property var playbackMetrics: []
@@ -163,6 +166,64 @@ Item {
         reportJson = JSON.stringify({ok: true, facts: facts});
     }
 
+    function timelineFocus() {
+        return {track: assembly.tracks[assembly.selectedTrackIndex]?.id || "",
+                clips: assembly.selectedClipIds.slice(), primary: assembly.selectedClipId,
+                range: assembly.timeSelection, previewSelection: assembly.previewSelection,
+                playhead: assembly.playheadMillis};
+    }
+
+    function stageProjectFocus() {
+        const track = assembly.tracks[5];
+        require(track.clips.length >= 2, "the focus test needs two clips on a non-default track");
+        const clip = track.clips[Math.floor(track.clips.length / 2)];
+        const second = track.clips[track.clips.indexOf(clip) - 1];
+        assembly.selectClip(5, second.id, Qt.NoModifier, false);
+        assembly.selectClip(5, clip.id, Qt.ShiftModifier, false);
+        const start = clip.timelineStartMillis + 100;
+        assembly.selectTimeRange(start, start + 900);
+        assembly.seekTo(start + 412);
+    }
+
+    function checkUndoRange() {
+        const end = assembly.durationMillis;
+        const tailClips = [];
+        for (let track = 0; track < assembly.tracks.length; ++track) {
+            for (const clip of assembly.tracks[track].clips) {
+                if (Editing.end(clip) > end - 5000) tailClips.push({track, id: clip.id});
+            }
+        }
+        require(tailClips.length > 0, "the fixture has no material at its end");
+        tailClips.forEach((clip, index) => assembly.selectClip(clip.track, clip.id, index ? Qt.ShiftModifier : Qt.NoModifier, false));
+        assembly.selectTimeRange(end - 1200, end - 200);
+        facts.beforeDelete = timelineFocus();
+        assembly.deleteSelectedClip();
+        require(assembly.durationMillis <= end - 5000 && !assembly.timeSelection, "deleting the tail did not invalidate the selection");
+        assembly.undo();
+        require(assembly.durationMillis === end && assembly.totalClipCount() === facts.clips, "undo lost tail clips");
+        facts.afterUndo = timelineFocus();
+        assembly.redo();
+        require(assembly.durationMillis <= end - 5000 && !assembly.timeSelection, "redo restored a range outside the project");
+        assembly.undo();
+    }
+
+    function statusItem(item) {
+        if (item.objectName === "independentEditorStatus") return item;
+        for (const child of item.children || []) {
+            const match = statusItem(child);
+            if (match) return match;
+        }
+        return null;
+    }
+
+    function exportFocus(name) {
+        const range = assembly.timeSelection;
+        require(range && range.end - range.start === 900, "the saved audition range is missing");
+        soundAssemblyController.exportOptions = {format: "wav_pcm24", sampleRate: 48000, channels: 2};
+        soundAssemblyController.exportAssembly(assembly.document, url(name), range.start, range.end);
+        stage = 145;
+    }
+
     function rapidSeekTo(target) {
         const before = Date.now();
         assembly.seekTo(target);
@@ -204,7 +265,8 @@ Item {
 
     function step() {
         const render = soundAssemblyController;
-        require(!independentEditor.errorText, independentEditor.errorText);
+        if (stage !== 141)
+            require(!independentEditor.errorText, independentEditor.errorText);
         if (stage !== 114 && stage !== 115)
             require(!render.errorText, render.errorText);
         switch (stage) {
@@ -241,6 +303,43 @@ Item {
             }
             require(waveAssistant.exchanges.some(entry => entry.resolution === "applied" && entry.proposal && entry.proposal.timeline_plan),
                 "adopted AI timeline proposal did not reopen");
+            if (phase === "interview-project-view-save" || phase === "interview-project-view-crash") {
+                if (phase === "interview-project-view-save") checkUndoRange();
+                assembly.seekTo(2520000);
+                assembly.addMarker(false);
+                assembly.patchMarker(assembly.selectedMarkerId, "name", "Project view checkpoint");
+                assembly.setBusValue(0, "gainCentibels", -425);
+                stageProjectFocus();
+                facts.requested = timelineFocus();
+                if (phase === "interview-project-view-crash") {
+                    stage = 140;
+                } else {
+                    require(shell.saveProject(true) && savePicker.visible, "the editor could not open Save As");
+                    originalProjectPath = independentEditor.projectPath;
+                    shell.closeAfterSave = true;
+                    savePicker.reject();
+                    stage = 143;
+                }
+                return;
+            }
+            if (phase === "interview-project-view-open" || phase === "interview-project-view-resume") {
+                require(assembly.markers.some(marker => marker.name === "Project view checkpoint" && marker.startMillis === 2520000)
+                    && assembly.buses[0].gainCentibels === -425, "the marker or bus edit was lost");
+                facts.restored = timelineFocus();
+                if (phase.endsWith("resume")) require(!independentEditor.projectPath, "the recovered copy could overwrite the original");
+                if (assembly.timeSelection && phase.endsWith("open")) {
+                    exportFocus("Reopened selection.wav");
+                    return;
+                }
+                finish();
+                return;
+            }
+            if (phase === "interview-project-view-other") {
+                require(!assembly.markers.some(marker => marker.name === "Project view checkpoint"), "another project inherited the manual edit");
+                facts.restored = timelineFocus();
+                finish();
+                return;
+            }
             if (phase === "interview-crash") {
                 assembly.seekTo(2520000);
                 assembly.addMarker(false);
@@ -288,6 +387,44 @@ Item {
             }
             beginPlaybackSample();
             break;
+        case 140:
+            return; // The driver terminates this window after the recovery checkpoint reaches disk.
+        case 141: {
+            if (independentEditor.busy) return;
+            const status = statusItem(shell.contentItem);
+            require(independentEditor.errorText.length > 0 && status?.visible && status.text === independentEditor.errorText,
+                "save failure was not visible in the editor");
+            require(shell.projectDirty && !shell.closeAfterSave && independentEditor.projectPath === originalProjectPath,
+                "save failure lost the draft, changed the target, or left a close pending");
+            require(JSON.stringify(timelineFocus()) === JSON.stringify(facts.requested), "save failure moved the editing focus");
+            facts.saveFailure = status.text;
+            started = Date.now();
+            // Supply the selected path to the same handler as the native chooser.
+            shell.saveProjectTo(url("Project view saved.wave"));
+            stage = 142;
+            return;
+        }
+        case 142:
+            require(Date.now() - started < 30000, "Save As retry did not finish: " + independentEditor.projectPath + ", dirty=" + shell.projectDirty);
+            if (independentEditor.busy || !independentEditor.projectPath.endsWith("/Project view saved.wave") || shell.projectDirty) return;
+            exportFocus("Saved selection.wav");
+            return;
+        case 143:
+            if (savePicker.visible) return;
+            require(!shell.closeAfterSave && shell.projectDirty && independentEditor.projectPath === originalProjectPath,
+                "cancelling Save As lost edits or left the close pending");
+            require(JSON.stringify(timelineFocus()) === JSON.stringify(facts.requested), "cancelling Save As moved the editing focus");
+            facts.cancelledSaveAs = true;
+            // The destination becomes unusable after it has been chosen.
+            shell.closeAfterSave = true;
+            shell.saveProjectTo(url("blocked.wave"));
+            stage = 141;
+            return;
+        case 145:
+            if (render.running) return;
+            require(render.hasResult && render.outputPath.endsWith(" selection.wav"), "the restored selection could not be exported");
+            finish();
+            return;
         case 130:
             require(Date.now() - started < 12000, "the native playback stream was never activated");
             if (!player.active)

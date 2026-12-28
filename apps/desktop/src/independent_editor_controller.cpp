@@ -8,6 +8,8 @@
 #include <QEventLoop>
 #include <QFileInfo>
 #include <QFileOpenEvent>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QProcess>
 #include <QTimer>
 #include <QUuid>
@@ -184,6 +186,12 @@ void IndependentEditorController::saveProject(const QUrl& destination) {
     }
     if (!path.endsWith(QStringLiteral(".wave"), Qt::CaseInsensitive))
         path += QStringLiteral(".wave");
+    if (QFileInfo(path).isDir()) {
+        errorText_ =
+            tr("A folder already uses this project name. Choose another name or location.");
+        emit stateChanged();
+        return;
+    }
     errorText_.clear();
     const QString root = root_;
     const QString home = sessionHome_;
@@ -201,6 +209,33 @@ void IndependentEditorController::saveProject(const QUrl& destination) {
         return result;
     }));
     emit stateChanged();
+}
+
+QVariantMap IndependentEditorController::savedTimelineView() const {
+    if (!independent_ || root_.isEmpty())
+        return {};
+    try {
+        const auto view = echo::desktop::editor_timeline_view(root_.toStdString());
+        return QJsonDocument::fromJson(QByteArray(view.data(), static_cast<qsizetype>(view.size())))
+            .object()
+            .toVariantMap();
+    } catch (const rust::Error& error) {
+        qWarning("Timeline view could not be read: %s", error.what());
+        return {};
+    }
+}
+
+void IndependentEditorController::checkpointTimelineView(const QVariantMap& view) {
+    if (!independent_ || busy() || root_.isEmpty() || view.isEmpty())
+        return;
+    const auto json =
+        QJsonDocument(QJsonObject::fromVariantMap(view)).toJson(QJsonDocument::Compact);
+    try {
+        echo::desktop::editor_checkpoint_timeline_view(root_.toStdString(), json.toStdString());
+    } catch (const rust::Error& error) {
+        // View state is optional. A failed checkpoint must not block saving edits.
+        qWarning("Timeline view could not be checkpointed: %s", error.what());
+    }
 }
 
 bool IndependentEditorController::spawn(const QStringList& arguments) {

@@ -274,7 +274,7 @@ Item {
                 stage = 14;
                 return;
             }
-            require(facts.clips === (editReviewCase === "adopt" ? 345 : 344),
+            require(facts.clips === (fixture[0]?.expected_clips ?? (editReviewCase === "adopt" ? 345 : 344)),
                 "the synthetic interview has the wrong clip count");
             if (phase === "dialogue-tail") {
                 const busIndex = assembly.document.buses.findIndex(bus => bus.name === "Dialogue");

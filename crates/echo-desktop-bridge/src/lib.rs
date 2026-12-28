@@ -832,6 +832,8 @@ mod ffi {
         ) -> String;
         fn open_editor_session(root: &str) -> Result<Box<LibrarySession>>;
         fn editor_recovery_summary(root: &str) -> Result<String>;
+        fn editor_timeline_view(root: &str) -> Result<String>;
+        fn editor_checkpoint_timeline_view(root: &str, view: &str) -> Result<()>;
         fn editor_import_audio(root: &str, input: &str) -> Result<String>;
         fn editor_save_project(root: &str, destination: &str) -> Result<()>;
         fn editor_open_project(project: &str, root: &str) -> Result<()>;
@@ -2027,6 +2029,15 @@ pub fn editor_recovery_summary(root: &str) -> Result<String, String> {
 pub fn editor_import_audio(root: &str, input: &str) -> Result<String, String> {
     editor_session::import(Path::new(root), Path::new(input))
 }
+
+fn editor_timeline_view(root: &str) -> Result<String, String> {
+    editor_session::timeline_view(Path::new(root))
+}
+
+fn editor_checkpoint_timeline_view(root: &str, view: &str) -> Result<(), String> {
+    editor_session::checkpoint_timeline_view(Path::new(root), view)
+}
+
 /// Atomically writes a portable editing project.
 ///
 /// # Errors

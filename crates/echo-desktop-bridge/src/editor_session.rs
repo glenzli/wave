@@ -2,7 +2,12 @@
 //! root scans, semantic indexing, or automatic inference are admitted here.
 use crate::session::LibrarySession;
 use echo_catalog::{AssetRegistrationInput, RegisterAsset};
-use std::{fs, path::Path};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use std::{fs, path::Path, time::Duration};
+
+const TIMELINE_VIEW_KEY: &str = "wave_timeline_view_v1";
+// A full selection of 1,024 clip IDs fits, even with its primary clip and range.
+const TIMELINE_VIEW_MAX_BYTES: usize = 64 * 1024;
 
 pub(crate) fn open(root: &Path) -> Result<LibrarySession, String> {
     let database = root.join("catalog.sqlite");
@@ -33,6 +38,47 @@ pub(crate) fn verify_private(connection: &rusqlite::Connection) -> Result<(), St
         return Err("this directory is not an independent editing session".into());
     }
     Ok(())
+}
+
+pub(crate) fn timeline_view(root: &Path) -> Result<String, String> {
+    let connection = Connection::open_with_flags(
+        root.join("catalog.sqlite"),
+        OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .map_err(|error| error.to_string())?;
+    verify_private(&connection)?;
+    connection
+        .query_row(
+            "SELECT value FROM catalog_meta WHERE key = ?1 AND length(CAST(value AS BLOB)) <= ?2",
+            params![TIMELINE_VIEW_KEY, TIMELINE_VIEW_MAX_BYTES as i64],
+            |row| row.get(0),
+        )
+        .optional()
+        .map(Option::unwrap_or_default)
+        .map_err(|error| error.to_string())
+}
+
+pub(crate) fn checkpoint_timeline_view(root: &Path, view: &str) -> Result<(), String> {
+    if view.len() > TIMELINE_VIEW_MAX_BYTES {
+        return Err("timeline view exceeds the size limit".into());
+    }
+    let connection = Connection::open_with_flags(
+        root.join("catalog.sqlite"),
+        OpenFlags::SQLITE_OPEN_READ_WRITE,
+    )
+    .map_err(|error| error.to_string())?;
+    connection
+        .busy_timeout(Duration::from_millis(30))
+        .map_err(|error| error.to_string())?;
+    verify_private(&connection)?;
+    connection
+        .execute(
+            "INSERT INTO catalog_meta(key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE value <> excluded.value",
+            params![TIMELINE_VIEW_KEY, view],
+        )
+        .map(|_| ())
+        .map_err(|error| error.to_string())
 }
 
 pub(crate) fn import(root: &Path, input: &Path) -> Result<String, String> {

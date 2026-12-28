@@ -309,7 +309,48 @@ Rectangle {
     function historySnapshot(): var {
         const content = copyAssembly(document);
         for (const key of ["revisionId", "revisionNumber", "createdAtMillis"]) delete content[key];
-        return {document: content, ids: selectedClipIds.slice(), primary: selectedClipId, marker: selectedMarkerId};
+        return {document: content, selection: timelineSelection(), playhead: playheadMillis};
+    }
+
+    function timelineSelection(): var {
+        return {track: tracks[selectedTrackIndex]?.id || "", clips: selectedClipIds.slice(), primary: selectedClipId,
+                marker: selectedMarkerId, range: timeSelection, previewSelection: previewSelection,
+                previewMarker: previewMarkerId};
+    }
+
+    function restoreTimelineSelection(selection: var): void {
+        // A sequence read from a QVariantMap comes from Qt as an array-like object.
+        const clips = selection.clips;
+        const ids = clips && Number.isInteger(clips.length) && clips.length <= clipLimit
+            ? Array.from(new Set(Array.from(clips))) : [];
+        const locations = new Map();
+        for (let index = 0; index < tracks.length; ++index) {
+            for (const clip of tracks[index].clips) locations.set(clip.id, index);
+        }
+        selectedClipIds = ids.filter(id => locations.has(id));
+        selectedClipId = selectedClipIds.includes(selection.primary) ? selection.primary : selectedClipIds[0] || "";
+        const trackIndex = selectedClipId ? locations.get(selectedClipId) : tracks.findIndex(track => track.id === selection.track);
+        selectedTrackIndex = trackIndex >= 0 ? trackIndex : tracks.length ? 0 : -1;
+        selectedMarkerId = markers.some(marker => marker.id === selection.marker) ? selection.marker : "";
+        const previewMarker = markerRange(document, selection.previewMarker);
+        previewMarkerId = previewMarker && previewMarker.end <= durationMillis ? selection.previewMarker : "";
+        const range = selection.range;
+        timeSelection = range && Number.isInteger(range.start) && Number.isInteger(range.end)
+            && 0 <= range.start && range.start < range.end && range.end <= durationMillis
+            ? {start: range.start, end: range.end} : null;
+        previewSelection = selection.previewSelection === true;
+    }
+
+    function timelineView(): var {
+        return {assemblyId: document.id, revisionId: document.revisionId,
+                selection: timelineSelection(), playhead: playheadMillis};
+    }
+
+    function restoreTimelineView(view: var): void {
+        if (view.assemblyId !== document.id || view.revisionId !== document.revisionId || !view.selection)
+            return;
+        restoreTimelineSelection(view.selection);
+        if (Number.isFinite(view.playhead)) seekTo(view.playhead);
     }
 
     function reloadLatestRevision(): void {
@@ -462,12 +503,7 @@ Rectangle {
         future.push(historySnapshot());
         undoStack = previous;
         redoStack = future;
-        publishDocument(withSavedRevisionBase(target.document));
-        selectedClipIds = target.ids;
-        selectedClipId = target.primary;
-        selectedMarkerId = target.marker || "";
-        dirty = authoredJson(document) !== savedDocumentJson;
-        reconcileSelection();
+        restoreHistorySnapshot(target);
     }
 
     function redo(): void {
@@ -480,12 +516,16 @@ Rectangle {
         previous.push(historySnapshot());
         undoStack = previous;
         redoStack = future;
+        restoreHistorySnapshot(target);
+    }
+
+    function restoreHistorySnapshot(target: var): void {
+        // Recover a cursor clamped by a shortening edit without moving a cursor that the user has since repositioned.
+        const restorePlayhead = playheadMillis === durationMillis && target.playhead > playheadMillis;
         publishDocument(withSavedRevisionBase(target.document));
-        selectedClipIds = target.ids;
-        selectedClipId = target.primary;
-        selectedMarkerId = target.marker || "";
+        restoreTimelineSelection(target.selection);
+        if (restorePlayhead) seekTo(target.playhead);
         dirty = authoredJson(document) !== savedDocumentJson;
-        reconcileSelection();
     }
 
     // Complete the focused field before reading dirty state or changing its clip.

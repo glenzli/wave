@@ -59,6 +59,40 @@ fn independent_entry_rejects_a_library_catalog_before_mutating_it() {
     drop(echo_catalog::open_catalog(&root.join("catalog.sqlite")).unwrap());
     let before = fs::read(root.join("catalog.sqlite")).unwrap();
     assert!(open(&root).is_err());
+    assert!(timeline_view(&root).is_err());
+    assert!(checkpoint_timeline_view(&root, "{}").is_err());
     assert_eq!(before, fs::read(root.join("catalog.sqlite")).unwrap());
     fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn optional_timeline_view_survives_private_reopen_and_portable_save() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("private");
+    drop(open(&root).unwrap());
+    assert!(timeline_view(&root).unwrap().is_empty());
+
+    let view = r#"{"assemblyId":"interview","revisionId":7,"playhead":2698800}"#;
+    checkpoint_timeline_view(&root, view).unwrap();
+    drop(open(&root).unwrap());
+    assert_eq!(timeline_view(&root).unwrap(), view);
+    assert!(
+        checkpoint_timeline_view(&root, &"字".repeat(TIMELINE_VIEW_MAX_BYTES / 3 + 1)).is_err()
+    );
+    assert_eq!(timeline_view(&root).unwrap(), view);
+
+    let project = temp.path().join("Interview.wave");
+    crate::editor_project::save(&root, &project).unwrap();
+    let reopened = temp.path().join("reopened");
+    crate::editor_project::open(&project, &reopened).unwrap();
+    assert_eq!(timeline_view(&reopened).unwrap(), view);
+
+    Connection::open(reopened.join("catalog.sqlite"))
+        .unwrap()
+        .execute(
+            "UPDATE catalog_meta SET value = ?1 WHERE key = ?2",
+            params!["a".repeat(TIMELINE_VIEW_MAX_BYTES + 1), TIMELINE_VIEW_KEY],
+        )
+        .unwrap();
+    assert!(timeline_view(&reopened).unwrap().is_empty());
 }

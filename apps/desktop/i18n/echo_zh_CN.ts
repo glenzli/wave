@@ -3524,7 +3524,12 @@
             <translation>请将旧工程另存为新的 .wave 文件。</translation>
         </message>
         <message>
-            <location line="+18" />
+            <location line="+8" />
+            <source>A folder already uses this project name. Choose another name or location.</source>
+            <translation>已有同名文件夹。请选择其他工程名或保存位置。</translation>
+        </message>
+        <message>
+            <location line="+15" />
             <source>The project could not be saved: %1</source>
             <translation>无法保存工程：%1</translation>
         </message>

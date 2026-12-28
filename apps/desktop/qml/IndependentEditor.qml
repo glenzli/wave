@@ -41,7 +41,14 @@ ApplicationWindow {
         fixtureRoot: window.speedValidation ? independentSmokeRoot : ""
         phase: waveAssistantTestCase
     }
-    IndependentInterviewSmoke { id: interviewSmoke; shell: window; assembly: assembly; fixtureRoot: window.interviewValidation ? independentSmokeRoot : ""; phase: waveAssistantTestCase }
+    IndependentInterviewSmoke {
+        id: interviewSmoke
+        shell: window
+        assembly: assembly
+        savePicker: saveDialog
+        fixtureRoot: window.interviewValidation ? independentSmokeRoot : ""
+        phase: waveAssistantTestCase
+    }
     IndependentDialogueSmoke {
         id: dialogueSmoke
         shell: window
@@ -443,8 +450,15 @@ ApplicationWindow {
             return externalReview.keepDialogueReview(saveAs);
         if (!canSaveProject || !flushDrafts()) return false;
         if (saveAs || !independentEditor.projectPath || !independentEditor.projectPath.toLowerCase().endsWith(".wave")) saveDialog.open();
-        else independentEditor.saveProject(independentEditor.projectUrl);
+        else saveProjectTo(independentEditor.projectUrl);
         return true;
+    }
+    function saveProjectTo(destination: url): void {
+        checkpointTimelineView();
+        independentEditor.saveProject(destination);
+    }
+    function checkpointTimelineView(): void {
+        if (assembly.hasDocument) independentEditor.checkpointTimelineView(assembly.timelineView());
     }
     function openExistingProject(): void {
         if (!processing)
@@ -483,7 +497,16 @@ ApplicationWindow {
         Theme.mode = uiPrefs.mode;
         refreshSources();
         assembly.refreshAssemblies();
-        if (assembly.hasDocument) multitrack = true;
+        if (assembly.hasDocument) {
+            multitrack = true;
+            const view = independentEditor.savedTimelineView();
+            if (view.assemblyId && view.assemblyId !== assembly.document.id
+                    && assembly.assemblies.some(item => item.assemblyId === view.assemblyId)) {
+                const saved = backend.soundAssembly(view.assemblyId);
+                if (saved?.revisionId === view.revisionId) assembly.loadRevision(saved);
+            }
+            assembly.restoreTimelineView(view);
+        }
         ready = true; projectDirty = assets.length > 0 && !independentEditor.projectPath;
     }
     onActiveChanged: if (active && ready && !assets.length) independentEditor.refreshRecentProjects()
@@ -529,7 +552,10 @@ ApplicationWindow {
     }
     Timer {
         id: recoveryTimer; interval: 1500
-        onTriggered: if (!processing && !editor.adjustment.gestureActive) checkpointDrafts(); else restart();
+        onTriggered: {
+            if (window.processing || editor.adjustment.gestureActive) restart();
+            else if (window.checkpointDrafts()) window.checkpointTimelineView();
+        }
     }
     Shortcut { sequences: [StandardKey.Save]; onActivated: saveProject(false) }
     Shortcut { sequences: [StandardKey.SaveAs]; onActivated: saveProject(true) }
@@ -802,7 +828,7 @@ ApplicationWindow {
     FileDialog {
         id: saveDialog; title: qsTr("Save project"); fileMode: FileDialog.SaveFile
         nameFilters: [qsTr("Wave projects (*.wave)")]; defaultSuffix: "wave"
-        onAccepted: independentEditor.saveProject(selectedFile)
+        onAccepted: window.saveProjectTo(selectedFile)
         onRejected: window.closeAfterSave = false
     }
     Dialog {

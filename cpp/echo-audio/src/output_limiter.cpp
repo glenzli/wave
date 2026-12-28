@@ -51,10 +51,27 @@ void OutputLimiter::process_interleaved(
     if (samples == nullptr || frame_count == 0 || channel_count == 0) {
         return;
     }
+    // The cubic phases have a maximum absolute coefficient sum of 1.25.
+    // Three quarters of the ceiling leaves room for both overshoot and rounding.
+    const float interpolation_guard = ceiling_amplitude_ * 0.75F;
     for (std::size_t first = 0; first < frame_count; first += kLookAheadFrames) {
         const std::size_t end = std::min(first + kLookAheadFrames, frame_count);
-        const float peak =
-            enabled_ ? estimate_true_peak(samples, first, end, frame_count, channel_count) : 0.0F;
+        const std::size_t first_checked = first == 0 ? 0 : first - 1;
+        const std::size_t end_checked = end + std::min<std::size_t>(2, frame_count - end);
+        const bool below_ceiling = enabled_
+                                   && std::all_of(
+                                       samples + first_checked * channel_count,
+                                       samples + end_checked * channel_count,
+                                       [interpolation_guard](float sample) {
+                                           return std::abs(sample) <= interpolation_guard;
+                                       }
+                                   );
+        if (below_ceiling && gain_ == 1.0F) {
+            continue;
+        }
+        const float peak = enabled_ && !below_ceiling
+                               ? estimate_true_peak(samples, first, end, frame_count, channel_count)
+                               : 0.0F;
         const float target =
             enabled_ && peak > ceiling_amplitude_ ? ceiling_amplitude_ / peak : 1.0F;
         const float clamp_amplitude =

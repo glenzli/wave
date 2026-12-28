@@ -33,6 +33,7 @@ Item {
     property real impactMeasureStarted: 0
     property string backgroundTarget: ""
     property var backgroundSwitches: []
+    property int repairCheckboxIndex: 0
     property var rowContinuity: []
     onStageChanged: if (fixtureRoot.length) console.info("Dialogue rehearsal stage " + stage)
 
@@ -412,14 +413,30 @@ Item {
             facts.auditioned = auditionIndex;
             facts.individualAuditions = rowContinuity;
             require(review.clipRows.every(row => row.heardOriginal && row.heardEdit), "A/B did not reach a repair interval");
-            for (let index = 0; index < review.clipRows.length; ++index) {
+            facts.repairExclusions = {checkboxes: 0, reviewActions: 0};
+            stage = 53;
+            break;
+        case 53:
+            while (repairCheckboxIndex < review.clipRows.length) {
+                const index = repairCheckboxIndex;
                 const row = review.clipRows[index];
                 const target = matchingCase(row.preview.clip_id, row.start, row.end);
                 if (target.decline) {
+                    require(row.included && !row.error, "repair cannot be unchecked");
                     const checkbox = control(review.contentItem, "includeDialogueRepair-" + index);
-                    require(checkbox && checkbox.enabled && checkbox.checked, "repair checkbox unavailable");
-                    checkbox.click();
+                    if (checkbox && checkbox.enabled && checkbox.checked) {
+                        checkbox.click();
+                        ++facts.repairExclusions.checkboxes;
+                    } else {
+                        // A virtualized row shares the same action as its checkbox.
+                        review.setIncluded(index, false);
+                        ++facts.repairExclusions.reviewActions;
+                    }
+                    require(!review.clipRows[index].included, "repair stayed checked after exclusion");
+                    ++repairCheckboxIndex;
+                    return;
                 }
+                ++repairCheckboxIndex;
             }
             require(review.includedClips.length === expectedAdoptions, "the batch did not retain its checked repairs");
             facts.acceptedPlans = review.includedClips.map(row => facts.entry.proposal.edits.find(edit =>
@@ -542,6 +559,20 @@ Item {
             clickReview("measureFullMixImpact");
             require(review.measuringFullImpact && materialPlayer.active && review.playingRole === "original",
                 "the full measurement did not start behind the same stream");
+            stage = 52;
+            break;
+        case 52:
+            require(!review.notice && review.measuringFullImpact,
+                review.notice || "measurement ended before the scan audition");
+            if (waveProposalImpact.progress <= 0.30 || review.preparingMix)
+                return;
+            if (!materialPlayer.active) {
+                clickReview("auditionPlan-original");
+                return;
+            }
+            if (!materialPlayer.firstDeviceReadWallMillis() || review.playingRole !== "original")
+                return;
+            facts.backgroundScanProgress = waveProposalImpact.progress;
             materialPlayer.armAuditionContinuityCheck();
             backgroundTarget = "edit";
             compareTo(backgroundTarget);

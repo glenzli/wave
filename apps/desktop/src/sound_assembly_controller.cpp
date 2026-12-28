@@ -1,4 +1,5 @@
 #include "sound_assembly_controller.hpp"
+#include "assembly_impact_activity.hpp"
 #include "assembly_mix_projection.hpp"
 #include "assembly_render_space.hpp"
 #include "audio_export_options.hpp"
@@ -961,6 +962,7 @@ void SoundAssemblyController::start(
                                 alternate ? alternate->audition_end_frame : std::nullopt,
                             pinned_sources,
                             job = std::move(*projected)](std::stop_token stop_token) mutable {
+        [[maybe_unused]] const AssemblyImpactActivity activity(audition_end_frame.has_value());
         PreparedAssemblySourceCache source_cache(
             QDir(preview_directory_.path()).filePath(QStringLiteral("sources")),
             peer_source_cache_

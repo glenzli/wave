@@ -51,7 +51,9 @@ struct AlgorithmicReverb::Engine {
 
         void write(float sample) {
             samples[cursor] = finite(sample);
-            cursor = (cursor + 1) % samples.size();
+            if (++cursor == samples.size()) {
+                cursor = 0;
+            }
         }
 
         void reset() {
@@ -63,6 +65,8 @@ struct AlgorithmicReverb::Engine {
 
     ReverbAdjustment adjustment;
     std::uint32_t sample_rate;
+    const float ducking_attack_alpha;
+    const float ducking_release_alpha;
     std::vector<float> pre_left;
     std::vector<float> pre_right;
     std::size_t pre_cursor = 0;
@@ -80,7 +84,9 @@ struct AlgorithmicReverb::Engine {
     std::unique_ptr<SpringSpaceReverb> spring;
 
     Engine(ReverbAdjustment authored, std::uint32_t rate, std::size_t channel_count) :
-        adjustment(authored), sample_rate(rate) {
+        adjustment(authored), sample_rate(rate),
+        ducking_attack_alpha(envelope_alpha(authored.ducking.attack_millis, rate)),
+        ducking_release_alpha(envelope_alpha(authored.ducking.release_millis, rate)) {
         if (adjustment.character == ReverbCharacter::Spring) {
             spring = std::make_unique<SpringSpaceReverb>(adjustment, sample_rate, channel_count);
             return;
@@ -133,8 +139,9 @@ struct AlgorithmicReverb::Engine {
         ));
     }
 
-    [[nodiscard]] float delayed(const std::vector<float>& buffer, std::size_t frames) const {
-        return buffer[(pre_cursor + buffer.size() - frames % buffer.size()) % buffer.size()];
+    [[nodiscard]] std::size_t pre_delay_index(std::size_t frames) const {
+        // The stereo buffers contain one more frame than the longest tap.
+        return pre_cursor >= frames ? pre_cursor - frames : pre_left.size() - (frames - pre_cursor);
     }
 
     [[nodiscard]] float filter_wet(float sample, std::size_t channel) {
@@ -157,18 +164,21 @@ struct AlgorithmicReverb::Engine {
         right = finite(right);
         pre_left[pre_cursor] = left;
         pre_right[pre_cursor] = right;
-        const float pre_l = delayed(pre_left, pre_delay_frames);
-        const float pre_r = delayed(pre_right, pre_delay_frames);
+        const auto pre_index = pre_delay_index(pre_delay_frames);
+        const float pre_l = pre_left[pre_index];
+        const float pre_r = pre_right[pre_index];
 
         float early_l = 0.0F;
         float early_r = 0.0F;
         constexpr std::array<float, 4> early_gain{0.42F, 0.31F, 0.23F, 0.17F};
         for (std::size_t index = 0; index < early_frames.size(); ++index) {
-            early_l += delayed(pre_left, early_frames[index]) * early_gain[index];
-            early_r += delayed(pre_right, early_frames[index])
-                       * early_gain[early_frames.size() - 1 - index];
+            const auto tap = pre_delay_index(early_frames[index]);
+            early_l += pre_left[tap] * early_gain[index];
+            early_r += pre_right[tap] * early_gain[early_frames.size() - 1 - index];
         }
-        pre_cursor = (pre_cursor + 1) % pre_left.size();
+        if (++pre_cursor == pre_left.size()) {
+            pre_cursor = 0;
+        }
 
         std::array<float, 4> tail{};
         float sum = 0.0F;
@@ -300,12 +310,10 @@ void AlgorithmicReverb::process_interleaved(
         float& right = samples[frame * channel_count + (channel_count == 1 ? 0 : 1)];
         const float input_left = left;
         const float input_right = right;
-        const ReverbDuckingAdjustment& envelope_adjustment = active_->adjustment.ducking;
         const float target =
             std::clamp(0.5F * (std::abs(input_left) + std::abs(input_right)), 0.0F, 1.0F);
-        const float alpha = target > ducking_envelope_
-                                ? envelope_alpha(envelope_adjustment.attack_millis, sample_rate_)
-                                : envelope_alpha(envelope_adjustment.release_millis, sample_rate_);
+        const float alpha = target > ducking_envelope_ ? active_->ducking_attack_alpha
+                                                       : active_->ducking_release_alpha;
         ducking_envelope_ = target + alpha * (ducking_envelope_ - target);
         const auto apply_ducking = [&](std::array<float, 2> rendered, ReverbAdjustment adjustment) {
             if (!adjustment.ducking.enabled) {

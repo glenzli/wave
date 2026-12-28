@@ -432,7 +432,9 @@ struct ImpactBatch {
         std::array<std::int32_t, AssemblyMixer::block_frames * impact_channels> pcm;
         std::size_t frames;
     };
-    std::array<Block, 8> blocks;
+    explicit ImpactBatch(std::size_t capacity) : blocks(capacity) {}
+
+    std::vector<Block> blocks;
     std::size_t count = 0;
 
     void
@@ -557,26 +559,29 @@ AssemblyMixImpact AudioExporter::measure_assembly_impact(
     const AVChannelLayout stereo = AV_CHANNEL_LAYOUT_STEREO;
     const auto left_converter = delivery_converter(stereo, AV_SAMPLE_FMT_S32, 48000, 24);
     const auto right_converter = delivery_converter(stereo, AV_SAMPLE_FMT_S32, 48000, 24);
-    auto left = std::make_unique<ImpactBatch>();
-    auto right = std::make_unique<ImpactBatch>();
+    const bool parallel_scan = preview_end_frame && std::thread::hardware_concurrency() > 2;
+    // Whole-project scans let each producer do more work between handoffs.
+    // The mixer still checks for cancellation before every audio block.
+    const std::size_t page_blocks = parallel_scan ? 32 : 8;
+    ImpactBatch left(page_blocks), right(page_blocks);
     std::optional<ImpactCandidate> parallel;
-    if (preview_end_frame && std::thread::hardware_concurrency() > 2)
-        parallel.emplace(*right, after, right_converter.get());
+    if (parallel_scan)
+        parallel.emplace(right, after, right_converter.get());
     auto gap = gaps.begin();
     bool found_in_gap = false;
     for (auto frame = start; gap != gaps.end();) {
         if (parallel)
             parallel->request();
-        left->render(before, left_converter.get(), callbacks);
+        left.render(before, left_converter.get(), callbacks);
         if (parallel)
             parallel->wait(callbacks);
         else
-            right->render(after, right_converter.get(), callbacks);
-        if (!left->count || left->count != right->count)
+            right.render(after, right_converter.get(), callbacks);
+        if (!left.count || left.count != right.count)
             throw std::runtime_error("mix impact render lost alignment");
-        for (std::size_t block = 0; block < left->count && gap != gaps.end(); ++block) {
-            const auto& a = left->blocks[block];
-            const auto& b = right->blocks[block];
+        for (std::size_t block = 0; block < left.count && gap != gaps.end(); ++block) {
+            const auto& a = left.blocks[block];
+            const auto& b = right.blocks[block];
             if (a.frames != b.frames)
                 throw std::runtime_error("mix impact render lost alignment");
             const auto block_end = frame + a.frames;

@@ -192,6 +192,7 @@ qt_add_executable(
     src/prepared_assembly_source_cache.hpp
     src/assembly_render_space.cpp
     src/assembly_render_space.hpp
+    src/assembly_impact_activity.hpp
     src/sound_assembly_controller.cpp
     src/assembly_stem_export.cpp
     src/sound_assembly_controller.hpp
@@ -218,7 +219,10 @@ qt_add_executable(
     src/mac_titlebar.hpp
 )
 if(APPLE)
-    target_sources(echo-desktop PRIVATE src/mac_titlebar.mm)
+    target_sources(echo-desktop PRIVATE src/mac_titlebar.mm src/assembly_impact_activity_mac.mm)
+    set_source_files_properties(src/assembly_impact_activity_mac.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    find_library(WAVE_FOUNDATION_FRAMEWORK Foundation REQUIRED)
+    target_link_libraries(echo-desktop PRIVATE "${WAVE_FOUNDATION_FRAMEWORK}")
 
     set(ECHO_APP_ICON_FILE "${CMAKE_CURRENT_SOURCE_DIR}/assets/app-icon.icns")
     set_source_files_properties(

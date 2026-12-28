@@ -31,7 +31,8 @@ Item {
     readonly property var liveSeekTargets: coldJump ? [2684000, 0] : [1356000, 2684000]
     readonly property bool coldJump: phase === "interview-transport-cold-jump"
     readonly property bool coldTailAtomic: phase === "interview-transport-tail-atomic"
-    readonly property bool coldTail: phase === "interview-transport-tail" || coldTailAtomic
+    readonly property bool captureBuffering: phase === "interview-transport-tail-screenshot"
+    readonly property bool coldTail: phase === "interview-transport-tail" || coldTailAtomic || captureBuffering
     readonly property bool transportOnly: phase === "interview-transport" || coldJump || coldTail
     readonly property bool saveWhilePlaying: phase === "interview-save-playing"
     readonly property bool reopenPlayingSave: phase === "interview-save-playing-reopen"
@@ -301,6 +302,11 @@ Item {
             if (!mixPreparedAt && !render.running)
                 mixPreparedAt = Date.now();
             require(Date.now() - started < 240000, "Core Audio did not begin the interview preview");
+            if (coldTail && !coldTailAtomic && sampleIndex === 0 && assembly.previewBuffering && !facts.coldTailBufferingShown) {
+                facts.coldTailBufferingShown = true;
+                if (captureBuffering)
+                    assembly.grabToImage(result => result.saveToFile(fixtureRoot + "/Cold tail buffering.png"));
+            }
             if (!player.playing)
                 return;
             // QAudioSink starts before the first mixer meter update reaches QML.
@@ -310,6 +316,13 @@ Item {
                 firstDeviceReadAt = player.firstDeviceReadWallMillis();
                 if (!firstDeviceReadAt)
                     return;
+                if (coldTail && !coldTailAtomic && sampleIndex === 0) {
+                    if (assembly.previewBuffering)
+                        return;
+                    require(firstDeviceReadAt - started < 300 || facts.coldTailBufferingShown,
+                        "cold playback waited without indicating audio buffering");
+                    facts.coldTailBufferingCleared = true;
+                }
                 sampledDialoguePeak = Math.max(sampledDialoguePeak, dialoguePeakAt(sampleStarts[sampleIndex]));
             }
             if (!firstMeterAt)

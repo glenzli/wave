@@ -9,6 +9,35 @@
 
 namespace {
 
+void disabled_limiter_keeps_neutral_samples_and_finishes_release() {
+    echo::audio::OutputLimiter limiter({}, 48'000);
+    const float maximum = std::numeric_limits<float>::max();
+    const float infinity = std::numeric_limits<float>::infinity();
+    std::array samples{
+        -0.0F,
+        maximum,
+        -maximum,
+        1.25F,
+        infinity,
+        -infinity,
+        std::numeric_limits<float>::quiet_NaN(),
+        0.25F
+    };
+    limiter.process_interleaved(samples.data(), samples.size() / 2, 2);
+    const std::array expected{-0.0F, maximum, -maximum, 1.25F, 0.0F, 0.0F, 0.0F, 0.25F};
+    assert(samples == expected);
+    assert(std::signbit(samples[0]));
+
+    limiter.update({.enabled = true, .ceiling_centibels = 0, .release_millis = 100});
+    samples.fill(2.0F);
+    limiter.process_interleaved(samples.data(), samples.size() / 2, 2);
+    limiter.update({});
+    samples.fill(1.0F);
+    limiter.process_interleaved(samples.data(), samples.size() / 2, 2);
+    assert(samples.front() > 0.5F && samples.back() < 1.0F);
+    assert(samples.front() < samples.back());
+}
+
 void quiet_samples_and_lookahead_keep_their_exact_semantics() {
     echo::audio::OutputLimiter limiter(
         {.enabled = true, .ceiling_centibels = 0, .release_millis = 100},
@@ -45,6 +74,7 @@ void quiet_samples_and_lookahead_keep_their_exact_semantics() {
 } // namespace
 
 int main() {
+    disabled_limiter_keeps_neutral_samples_and_finishes_release();
     quiet_samples_and_lookahead_keep_their_exact_semantics();
 
     constexpr std::uint32_t sample_rate = 48'000;

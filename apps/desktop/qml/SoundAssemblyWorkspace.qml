@@ -111,6 +111,7 @@ Rectangle {
     property real previewStartMillis: 0
     readonly property bool previewCurrent: soundAssemblyController.hasPreview && previewDocumentJson === previewKey
     readonly property bool transportBusy: soundAssemblyController.running && !soundAssemblyController.preparingPlayback
+    readonly property bool previewBuffering: playbackOwned && player.playing && player.buffering
     readonly property real scrollPosition: timelineFlick.contentX
     readonly property real laneViewportWidth: Math.max(1, timelineFlick.width - trackHeaderWidth)
     signal editClipRequested(var asset, var revision, string clipId)
@@ -1842,6 +1843,12 @@ Rectangle {
                     }
                     Item {
                         Layout.fillWidth: true
+                    }
+                    Text {
+                        visible: workspace.previewBuffering
+                        text: qsTr("Buffering audio…")
+                        font.pixelSize: Theme.fontMeta
+                        color: Theme.textSecondary
                     }
                     Text {
                         visible: workspace.selectionCount > 1

@@ -6042,6 +6042,10 @@
     <context>
         <name>SoundAssemblyWorkspace</name>
         <message>
+            <source>Buffering audio…</source>
+            <translation>正在缓冲音频…</translation>
+        </message>
+        <message>
             <source>This edit would exceed the automation point limit.</source>
             <translation>这次编辑会超出自动化关键点上限。</translation>
         </message>

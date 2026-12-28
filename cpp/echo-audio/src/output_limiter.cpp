@@ -51,6 +51,14 @@ void OutputLimiter::process_interleaved(
     if (samples == nullptr || frame_count == 0 || channel_count == 0) {
         return;
     }
+    if (!enabled_ && gain_ == 1.0F) {
+        const auto sample_count = frame_count * channel_count;
+        for (std::size_t index = 0; index < sample_count; ++index) {
+            if (!std::isfinite(samples[index]))
+                samples[index] = 0.0F;
+        }
+        return;
+    }
     // The cubic phases have a maximum absolute coefficient sum of 1.25.
     // Three quarters of the ceiling leaves room for both overshoot and rounding.
     const float interpolation_guard = ceiling_amplitude_ * 0.75F;

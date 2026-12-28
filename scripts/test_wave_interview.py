@@ -61,7 +61,7 @@ def run(app, root, phase, arguments, *, workspace=None, platform="offscreen"):
     return result
 
 
-TRANSPORT_PHASES = ("transport", "transport-tail", "transport-cold-jump")
+TRANSPORT_PHASES = ("transport", "transport-tail", "transport-cold-jump", "transport-tail-screenshot")
 
 
 def transport_probe(app, root, phase, project, platform, keep_workspace):
@@ -69,7 +69,11 @@ def transport_probe(app, root, phase, project, platform, keep_workspace):
     if keep_workspace:
         return run(app, root, phase, arguments, platform=platform)
     with TemporaryDirectory(prefix=".wave-transport-", dir=root) as workspace:
-        return run(app, root, phase, arguments, workspace=Path(workspace), platform=platform)
+        result = run(app, root, phase, arguments, workspace=Path(workspace), platform=platform)
+        if phase == "transport-tail-screenshot":
+            image = Path(workspace) / "Cold tail buffering.png"
+            image.replace(root / image.name)
+        return result
 
 
 def checkpoint_crash(app, root, project, platform):

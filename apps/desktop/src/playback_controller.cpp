@@ -838,6 +838,10 @@ bool PlaybackController::isActive() const {
     return current_session_ != nullptr && !ended_;
 }
 
+bool PlaybackController::isBuffering() const {
+    return isPlaying() && current_session_->buffered_frames() == 0 && !current_session_->is_ended();
+}
+
 qint64 PlaybackController::position() const {
     const auto session = current_session_;
     return session != nullptr ? static_cast<qint64>(session->position_millis()) : 0;

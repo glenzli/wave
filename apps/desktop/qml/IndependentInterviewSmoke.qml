@@ -38,12 +38,42 @@ Item {
     readonly property bool coldTail: phase === "interview-transport-tail" || coldTailAtomic || captureBuffering
     readonly property bool rapidSeekZoomed: phase === "interview-transport-rapid-seek-zoomed"
     readonly property bool rapidSeek: phase === "interview-transport-rapid-seek" || rapidSeekZoomed
-    readonly property bool cancelAndEdit: phase === "interview-transport-cancel-edit"
+    readonly property bool proveEditedSound: phase === "interview-transport-edit-proof"
+    readonly property bool cancelAndEdit: phase === "interview-transport-cancel-edit" || proveEditedSound
     readonly property bool transportOnly: phase === "interview-transport" || coldJump || coldTail || rapidSeek
     readonly property bool saveWhilePlaying: phase === "interview-save-playing"
     readonly property bool reopenPlayingSave: phase === "interview-save-playing-reopen"
     readonly property int projectDuration: 2700000
     readonly property string title: "Community Workshop Interview"
+    property bool watchingEditedPlayback: false
+    property real lastEditedUiTick: 0
+    property real editedUiStart: 0
+    property real editedUiFirstTick: -1
+    property real editedUiMaxGap: 0
+    property real editedDeviceObservedAt: 0
+    property var editedPreparationStages: []
+    property var beforeEditedTransport: null
+
+    Connections {
+        target: smoke.assembly
+        enabled: smoke.watchingEditedPlayback
+        function onPlaybackPreparationStage(step: string): void {
+            smoke.editedPreparationStages.push({step, millis: Date.now() - smoke.started});
+        }
+    }
+
+    Timer {
+        interval: 16
+        repeat: true
+        running: smoke.watchingEditedPlayback
+        onTriggered: {
+            const now = Date.now();
+            if (smoke.editedUiFirstTick < 0)
+                smoke.editedUiFirstTick = now - smoke.editedUiStart;
+            smoke.editedUiMaxGap = Math.max(smoke.editedUiMaxGap, now - smoke.lastEditedUiTick);
+            smoke.lastEditedUiTick = now;
+        }
+    }
 
     function require(condition, message) {
         if (!condition)
@@ -370,6 +400,16 @@ Item {
                 stage = 110;
                 return;
             }
+            if (phase === "interview-transport-edit-reopen") {
+                const guest = assembly.tracks.find(track => track.name === "02 Guest");
+                const clip = guest?.clips.find(item => item.timelineStartMillis === 2670000);
+                require(clip?.gainCentibels === -375, "the edited tail gain did not reopen");
+                facts.reopenedEditedRevision = assembly.document.revisionId;
+                render.exportOptions = {format: "wav_pcm24", sampleRate: 48000, channels: 2};
+                render.exportAssembly(assembly.document, url("Reopened tail.wav"), 2669000, 2690000);
+                stage = 148;
+                return;
+            }
             if (phase === "interview-storage") {
                 render.exportOptions = {format: "wav_pcm24", sampleRate: 48000, channels: 2};
                 started = Date.now();
@@ -512,7 +552,14 @@ Item {
             const clip = assembly.tracks[track]?.clips.find(item => item.timelineStartMillis === 2670000);
             require(clip, "the tail dialogue clip is missing");
             assembly.selectClip(track, clip.id);
+            if (proveEditedSound)
+                beforeEditedTransport = assembly.copyAssembly(assembly.document);
+            facts.beforeEditedRevision = assembly.document.revisionId;
+            facts.editedClipId = clip.id;
+            lastEditedUiTick = editedUiStart = Date.now();
+            watchingEditedPlayback = true;
             assembly.setClipValue("gainCentibels", -375);
+            facts.editCallMillis = Date.now() - editedUiStart;
             require(assembly.tracks[track].clips.find(item => item.id === clip.id)?.gainCentibels === -375,
                 "the manual edit after cancellation did not stick");
             assembly.clearTimeSelection();
@@ -521,6 +568,8 @@ Item {
             started = Date.now();
             assembly.togglePlayback();
             facts.editedPlayCallMillis = Date.now() - started;
+            facts.editedRevision = assembly.document.revisionId;
+            require(facts.editedRevision > facts.beforeEditedRevision, "playback did not checkpoint the edited revision");
             stage = 136;
             return;
         }
@@ -530,7 +579,47 @@ Item {
             facts.editedTailFirstDeviceReadMillis = player.firstDeviceReadWallMillis() - started;
             facts.editedTailFrame = player.firstDeviceReadStartFrame();
             require(facts.editedTailFrame === 2684000 * 48, "the edited tail started at the wrong frame");
+            require(assembly.previewCurrent && assembly.clipById(facts.editedClipId)?.gainCentibels === -375,
+                "the edited revision did not remain current during playback");
+            editedDeviceObservedAt = Date.now();
+            stage = 137;
+            return;
+        case 137:
+            if (Date.now() - editedDeviceObservedAt < 250) return;
+            require(editedUiFirstTick >= 0, "the GUI heartbeat did not resume");
+            facts.editedUiFirstTickMillis = editedUiFirstTick;
+            facts.editedUiMaxGapMillis = editedUiMaxGap;
+            facts.editedPreparationStages = editedPreparationStages;
+            watchingEditedPlayback = false;
             assembly.stopTransport();
+            if (proveEditedSound) {
+                render.exportOptions = {format: "wav_pcm24", sampleRate: 48000, channels: 2};
+                render.exportAssembly(beforeEditedTransport, url("Unedited tail.wav"), 2669000, 2690000);
+                stage = 138;
+            } else {
+                finish();
+            }
+            return;
+        case 138:
+            if (render.running) return;
+            require(render.hasResult, render.errorText || "the original tail proof could not render");
+            render.exportAssembly(assembly.document, url("Edited tail.wav"), 2669000, 2690000);
+            stage = 139;
+            return;
+        case 139:
+            if (render.running) return;
+            require(render.hasResult, render.errorText || "the edited tail proof could not render");
+            shell.saveProjectTo(url("Edited audition.wave"));
+            stage = 149;
+            return;
+        case 148:
+            if (render.running) return;
+            require(render.hasResult, render.errorText || "the reopened edit proof could not render");
+            finish();
+            return;
+        case 149:
+            if (independentEditor.busy) return;
+            require(independentEditor.projectPath.endsWith("/Edited audition.wave"), "the edited revision could not be saved");
             finish();
             return;
         case 101:

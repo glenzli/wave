@@ -62,12 +62,13 @@ def run(app, root, phase, arguments, *, workspace=None, platform="offscreen"):
 
 
 TRANSPORT_PHASES = ("transport", "transport-tail", "transport-cold-jump", "transport-tail-screenshot",
-                    "transport-rapid-seek", "transport-rapid-seek-zoomed", "transport-cancel-edit")
+                    "transport-rapid-seek", "transport-rapid-seek-zoomed", "transport-cancel-edit",
+                    "transport-edit-proof", "transport-edit-reopen")
 
 
 def transport_probe(app, root, phase, project, platform, keep_workspace):
     arguments = ["--project", project.resolve()]
-    if keep_workspace:
+    if keep_workspace or phase in ("transport-edit-proof", "transport-edit-reopen"):
         return run(app, root, phase, arguments, platform=platform)
     with TemporaryDirectory(prefix=".wave-transport-", dir=root) as workspace:
         result = run(app, root, phase, arguments, workspace=Path(workspace), platform=platform)

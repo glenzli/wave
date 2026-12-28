@@ -123,6 +123,7 @@ Rectangle {
     signal clipSpeedRequested()
     signal recordSourceRequested()
     signal inspectorSpaceRequested()
+    signal playbackPreparationStage(string step)
 
     readonly property bool canUndo: undoStack.length > 0
     readonly property bool canRedo: redoStack.length > 0
@@ -217,8 +218,11 @@ Rectangle {
     }
 
     function refreshAssemblies(): void {
+        playbackPreparationStage("refreshAssets");
         refreshLibraryAssets();
+        playbackPreparationStage("refreshAssemblyList");
         refreshAssemblyList();
+        playbackPreparationStage("refreshFinished");
     }
 
     function refreshLibraryAssets(): void {
@@ -546,20 +550,27 @@ Rectangle {
     function checkpointRevision(): var {
         if (!hasDocument)
             return null;
+        playbackPreparationStage("serializeDraft");
         const authored = Object.assign({}, document, savedRevisionBase);
         delete authored.clipSources;
+        playbackPreparationStage("saveCatalog");
         const saved = backend.saveSoundAssembly(authored);
         if (!saved || saved.error) {
             if (saved && saved.errorCode === "assembly_revision_conflict") revisionConflict = true;
             presentError(saved && saved.error ? saved.error : qsTr("The assembly version could not be saved."));
             return null;
         }
+        playbackPreparationStage("copySavedRevision");
         rememberRevisionBase(saved);
-        publishDocument(copyAssembly(saved));
+        const checkpoint = copyAssembly(saved);
+        playbackPreparationStage("publishRevision");
+        publishDocument(checkpoint);
+        playbackPreparationStage("updateSavedState");
         savedDocumentJson = authoredJson(document);
         dirty = false;
-        refreshAssemblies();
+        // The backend already refreshed the catalog views via soundAssembliesChanged.
         reconcileSelection();
+        playbackPreparationStage("checkpointFinished");
         return document;
     }
 
@@ -587,12 +598,14 @@ Rectangle {
     }
 
     function preparePlayback(revision: var): void {
+        playbackPreparationStage("preparePlayback");
         pendingPreviewJson = previewKey;
         previewStartMillis = playheadMillis < previewRangeStart || playheadMillis >= previewRangeEnd ? previewRangeStart : playheadMillis;
         playbackOwned = true;
         const fullTimeline = previewRangeStart === 0 && previewRangeEnd === durationMillis;
         soundAssemblyController.prepareRangePreview(revision, previewRangeStart, previewRangeEnd,
             fullTimeline ? previewStartMillis : -1);
+        playbackPreparationStage("playbackSubmitted");
     }
 
     function exportMix(range: var): bool {
@@ -852,12 +865,16 @@ Rectangle {
         applySelectionResult({tracks: Selection.move(tracks, selectedClipIds, timelineStartMillis - clip.timelineStartMillis), ids: selectedClipIds.slice()});
     }
 
+    function sourceSpansForClip(clip: var, originalDuration: real): var {
+        // An Original needs no adjusted pin. Leave the native source list in the document.
+        const source = clip.adjustmentRevisionId === 0 ? ({})
+            : Editing.pinnedSource(clip, document.clipSources || [], libraryAssets);
+        return source === null ? [] : Editing.sourceSpans(source, originalDuration);
+    }
+
     function sourceDurationFor(clip: var): real {
         const asset = sourceAsset(clip);
-        const source = Editing.pinnedSource(clip, document.clipSources || [], libraryAssets);
-        if (source === null)
-            return clip.sourceEndMillis;
-        const spans = Editing.sourceSpans(source, asset ? asset.durationMillis : clip.sourceEndMillis);
+        const spans = sourceSpansForClip(clip, asset ? asset.durationMillis : clip.sourceEndMillis);
         return spans.length ? spans[spans.length - 1].end : clip.sourceEndMillis;
     }
     function setClipTiming(key: string, value: real): void {
@@ -1716,7 +1733,7 @@ Rectangle {
                                 width: trackColumn.width
                                 automationEditing: workspace.automationEditing
                                 sourceAssets: workspace.libraryAssets
-                                clipSources: workspace.document.clipSources || []
+                                sourceSpansForClip: workspace.sourceSpansForClip
                                 waveforms: assemblyWaveforms.sourceWaveforms
                                 snapPosition: workspace.snapPosition
                                 horizontalOffset: timelineFlick.contentX

@@ -22,7 +22,7 @@ Rectangle {
     property real viewportWidth: 1200
     property bool laneInViewport: true
     property var sourceAssets: []
-    property var clipSources: []
+    required property var sourceSpansForClip
     property var waveforms: ({})
     property var snapPosition
     property bool anySolo: false
@@ -52,15 +52,8 @@ Rectangle {
     border.width: 1
     border.color: Theme.border
 
-    function sourceFor(clip: var): var {
-        return Editing.pinnedSource(clip, clipSources, sourceAssets);
-    }
     function assetFor(clip: var): var {
         return sourceAssets.find(source => source.id === clip.assetId) || ({});
-    }
-    function spansFor(clip: var): var {
-        const source = sourceFor(clip);
-        return source === null ? [] : Editing.sourceSpans(source, Number(assetFor(clip).durationMillis || 0));
     }
 
     function timeAtLaneX(x: real): real {
@@ -134,7 +127,8 @@ Rectangle {
                         sourceAsset: trackRow.assetFor(clipData)
                         automationEditing: trackRow.automationEditing
                         title: SoundSemantics.sourceTitle(sourceAsset) || qsTr("Unavailable source")
-                        sourceSpans: trackRow.spansFor(clipData)
+                        sourceSpans: clipLoader.clip
+                            ? trackRow.sourceSpansForClip(clipData, Number(sourceAsset.durationMillis || 0)) : []
                         sourceDuration: sourceSpans.length ? sourceSpans[sourceSpans.length - 1].end : clipData.sourceEndMillis
                         originalDuration: Number(sourceAsset.durationMillis || sourceDuration)
                         waveformLevels: trackRow.waveforms[clipData.assetId] || []

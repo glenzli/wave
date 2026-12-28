@@ -9,6 +9,7 @@ TestCase {
     width: 700; height: 300
     visible: true
     when: windowShown
+    property int adjustedDuration: 1300
     SoundAssemblyTrack {
         id: track
         width: 680
@@ -18,6 +19,10 @@ TestCase {
         playheadMillis: 0
         selectedClipId: ""
         canDeleteTrack: false
+        sourceSpansForClip: function (clip, duration) {
+            const end = clip.adjustmentRevisionId === 7 ? test.adjustedDuration : duration;
+            return [{start: 0, end: end, sourceStart: 0, sourceEnd: end, silent: false}];
+        }
     }
     SignalSpy { id: edits; target: track; signalName: "trackValueRequested" }
     SignalSpy { id: previews; target: track; signalName: "trackPreviewRequested" }
@@ -31,6 +36,7 @@ TestCase {
         track.horizontalOffset = 0;
         track.laneInViewport = true;
         track.sourceAssets = [];
+        test.adjustedDuration = 1300;
         track.track = {id:"track",name:"Ambience",clips:[],gainCentibels:0,panPercent:0,muted:false,solo:false};
     }
     function sliderInside(item) {
@@ -119,5 +125,19 @@ TestCase {
         tryVerify(() => findChild(track, "assemblyClip_overview") === null);
         track.laneInViewport = true;
         tryVerify(() => findChild(track, "assemblyClip_overview") !== null);
+    }
+
+    function test_adjusted_source_geometry_tracks_the_current_lookup() {
+        const clip = {id: "adjusted", assetId: "source", timelineStartMillis: 0,
+            sourceStartMillis: 0, sourceEndMillis: 800, adjustmentRevisionId: 7,
+            fadeInMillis: 0, fadeOutMillis: 0};
+        track.sourceAssets = [{id: "source", durationMillis: 3000}];
+        track.track = Object.assign({}, track.track, {clips: [clip]});
+        const item = findChild(track, "assemblyClip_adjusted");
+        compare(item.originalDuration, 3000);
+        compare(item.sourceDuration, 1300);
+        test.adjustedDuration = 1800;
+        tryCompare(item, "sourceDuration", 1800);
+        compare(findChild(track, "assemblyClip_adjusted"), item);
     }
 }

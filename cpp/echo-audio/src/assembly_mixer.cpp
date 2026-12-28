@@ -222,7 +222,7 @@ std::size_t read_exact(
     return received;
 }
 
-void mix_clip(
+bool mix_clip(
     ClipState& state,
     std::uint64_t cursor_frame,
     std::size_t frame_count,
@@ -230,12 +230,12 @@ void mix_clip(
     std::vector<float>& scratch,
     const OfflineRenderCallbacks& callbacks
 ) {
-    if (cancelled(callbacks))
-        throw OfflineRenderCancelled();
     if (state.clip->muted || cursor_frame >= state.timeline_end_frame
         || cursor_frame + frame_count <= state.timeline_start_frame) {
-        return;
+        return false;
     }
+    if (cancelled(callbacks))
+        throw OfflineRenderCancelled();
     const std::uint64_t overlap_start = std::max(cursor_frame, state.timeline_start_frame);
     const std::uint64_t overlap_end =
         std::min(cursor_frame + static_cast<std::uint64_t>(frame_count), state.timeline_end_frame);
@@ -319,6 +319,7 @@ void mix_clip(
         state.session.reset();
         state.prepared.reset();
     }
+    return true;
 }
 
 struct MixRamp {
@@ -502,6 +503,7 @@ class AssemblyMixer::Impl {
                 ramp.reset();
         master_.reset();
     }
+    template <bool CollectTrackPeaks>
     std::span<const float> next(const OfflineRenderCallbacks& callbacks) {
         if (cancelled(callbacks))
             throw OfflineRenderCancelled();
@@ -517,16 +519,17 @@ class AssemblyMixer::Impl {
                 const auto frames = static_cast<std::size_t>(
                     std::min<std::uint64_t>(AssemblyMixer::block_frames, target - cursor_)
                 );
-                mix_block(frames, callbacks);
+                mix_block<false>(frames, callbacks);
             }
             needs_warmup_ = false;
         }
         const auto frames = static_cast<std::size_t>(
             std::min<std::uint64_t>(AssemblyMixer::block_frames, end_ - cursor_)
         );
-        mix_block(frames, callbacks);
+        mix_block<CollectTrackPeaks>(frames, callbacks);
         return mix_;
     }
+    template <bool CollectTrackPeaks>
     void mix_block(std::size_t frames, const OfflineRenderCallbacks& callbacks) {
         mix_.assign(frames * kChannels, 0.0F);
         for (auto& inputs : bus_mix_)
@@ -542,14 +545,23 @@ class AssemblyMixer::Impl {
             const bool silent = left_[track].current == 0 && left_[track].target == 0
                                 && right_[track].current == 0 && right_[track].target == 0;
             track_mix_.assign(frames * kChannels, 0.0F);
+            bool mixed_input = false;
             for (auto& state : clips) {
                 if (silent) {
                     // Reopening at the current source offset prevents stale audio on unmute.
                     state.prepared.reset();
                     state.session.reset();
                 } else {
-                    mix_clip(state, cursor_, frames, track_mix_, scratch_, callbacks);
+                    mixed_input |=
+                        mix_clip(state, cursor_, frames, track_mix_, scratch_, callbacks);
                 }
+            }
+            if constexpr (!CollectTrackPeaks) {
+                // With no input, inserts, sends or unsettled faders, this strip
+                // has neither audible samples nor state to advance.
+                if (!mixed_input && route.inserts.empty() && route.sends.empty()
+                    && left_[track].remaining == 0 && right_[track].remaining == 0)
+                    continue;
             }
             track_inserts_[track].process(track_mix_.data(), frames, kChannels);
             auto* output = route.output_bus_index   ? &bus_mix_[*route.output_bus_index]
@@ -567,13 +579,16 @@ class AssemblyMixer::Impl {
                 }
                 track_mix_[frame * 2] = left;
                 track_mix_[frame * 2 + 1] = right;
-                left_peak = std::max(left_peak, std::abs(left));
-                right_peak = std::max(right_peak, std::abs(right));
+                if constexpr (CollectTrackPeaks) {
+                    left_peak = std::max(left_peak, std::abs(left));
+                    right_peak = std::max(right_peak, std::abs(right));
+                }
             }
-            peaks_[track] = {
-                20 * std::log10(std::max(left_peak, 0.00031622777F)),
-                20 * std::log10(std::max(right_peak, 0.00031622777F))
-            };
+            if constexpr (CollectTrackPeaks)
+                peaks_[track] = {
+                    20 * std::log10(std::max(left_peak, 0.00031622777F)),
+                    20 * std::log10(std::max(right_peak, 0.00031622777F))
+                };
             for (const auto& send : route.sends) {
                 auto& target = bus_mix_[send.bus_index];
                 auto& gain = send_gains_[track][send.bus_index];
@@ -641,8 +656,9 @@ class AssemblyMixer::Impl {
 AssemblyMixer::AssemblyMixer(AssemblyMixPlan plan) :
     impl_(std::make_unique<Impl>(std::move(plan))) {}
 AssemblyMixer::~AssemblyMixer() = default;
-std::span<const float> AssemblyMixer::next(const OfflineRenderCallbacks& callbacks) {
-    return impl_->next(callbacks);
+std::span<const float>
+AssemblyMixer::next(const OfflineRenderCallbacks& callbacks, bool collect_track_peaks) {
+    return collect_track_peaks ? impl_->next<true>(callbacks) : impl_->next<false>(callbacks);
 }
 void AssemblyMixer::seek(std::uint64_t millis) {
     impl_->seek(millis);

@@ -131,6 +131,8 @@ int main(int argc, char* argv[]) {
         PlaybackController candidate_player;
         SoundAssemblyController sound_assembly(backend, player);
         SoundAssemblyController proposal_mix(backend, material_player);
+        SoundAssemblyController proposal_impact(backend, material_player);
+        proposal_mix.sharePreparedSourcesWith(proposal_impact);
         PlaybackController collaboration_guide_player;
         SoundAssemblyController collaboration_guide(backend, collaboration_guide_player);
         PlaybackController assembly_history_player;
@@ -219,6 +221,10 @@ int main(int argc, char* argv[]) {
             &wave_external_audio_edit
         );
         engine.rootContext()->setContextProperty(QStringLiteral("waveProposalMix"), &proposal_mix);
+        engine.rootContext()->setContextProperty(
+            QStringLiteral("waveProposalImpact"),
+            &proposal_impact
+        );
         engine.rootContext()->setContextProperty(
             QStringLiteral("waveCollaborationGuide"),
             &collaboration_guide

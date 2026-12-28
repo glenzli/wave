@@ -530,6 +530,30 @@ void effect_tail_impact(const AssemblyClipSource& source) {
     assert(delay.first_difference_after_preview == (400 + 1200) * 48);
     assert(delay.outside_differences.front().start_frame == *delay.first_difference_after_preview);
     assert(delay.outside_differences.front().end_frame > 12'000 * 48);
+    const auto sequential = AudioExporter::measure_assembly_impact(original, candidate, edits);
+    assert(sequential.outside_differences.size() == 1);
+    assert(
+        sequential.outside_differences.front().start_frame
+        == delay.outside_differences.front().start_frame
+    );
+    assert(
+        sequential.outside_differences.front().end_frame
+        == delay.outside_differences.front().end_frame
+    );
+
+    bool stop = false;
+    try {
+        (void)AudioExporter::measure_assembly_impact(
+            original,
+            candidate,
+            edits,
+            {.cancelled = [&] { return stop; }, .progress = [&](double) { stop = true; }},
+            audition_end * 48
+        );
+        assert(false && "cancellation must not return a partial mix impact report");
+    } catch (const OfflineRenderCancelled&) {
+        assert(stop);
+    }
 
     // A jump well past the default warmup still receives the repaired input.
     constexpr std::uint64_t cue_millis = 16'384;

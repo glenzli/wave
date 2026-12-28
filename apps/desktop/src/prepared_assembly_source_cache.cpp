@@ -71,7 +71,8 @@ QByteArray sourceDigest(const QString& path, const echo::audio::OfflineRenderCal
 }
 } // namespace
 
-PreparedAssemblySourceCache::PreparedAssemblySourceCache(QString root) : root_(std::move(root)) {}
+PreparedAssemblySourceCache::PreparedAssemblySourceCache(QString root, QString peerRoot) :
+    root_(std::move(root)), peer_root_(std::move(peerRoot)) {}
 
 PreparedAssemblySourceCache::Result PreparedAssemblySourceCache::prepare(
     const QString& source,
@@ -102,15 +103,27 @@ PreparedAssemblySourceCache::Result PreparedAssemblySourceCache::prepare(
             preparingSource->finish(path.toStdString());
         return {path, true};
     };
+    const auto cached = [&](const QString& path) {
+        if (QFileInfo(path).size() > 44)
+            return true;
+        if (peer_root_.isEmpty())
+            return false;
+        // Both directories publish only complete entries. Link the inode so
+        // each worker can keep or evict its own reference independently.
+        const auto peer = QDir(peer_root_).filePath(QFileInfo(path).fileName());
+        std::error_code error;
+        std::filesystem::create_hard_link(peer.toStdString(), path.toStdString(), error);
+        return !error || QFileInfo(path).size() > 44;
+    };
     auto path = fileForKey();
     // Only atomic, complete writes are admitted. The cache directory is private to this process.
-    if (QFileInfo(path).size() > 44)
+    if (cached(path))
         return reuse(path);
     if (maximumFrames != 0) {
         key.addData(QByteArrayLiteral("|frames|"));
         key.addData(QByteArray::number(maximumFrames));
         path = fileForKey();
-        if (QFileInfo(path).size() > 44)
+        if (cached(path))
             return reuse(path);
     }
     const auto render = [&](echo::audio::RenderByteSink& sink) {

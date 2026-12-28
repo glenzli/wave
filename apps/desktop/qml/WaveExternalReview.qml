@@ -59,7 +59,7 @@ Popup {
         && mixImpact.outside.some(span => span.start_frame === mixImpact.window_start_frame
             || span.end_frame === mixImpact.window_end_frame)
     readonly property bool hasTailCue: !!mixImpact && !!mixImpact.project_wide && mixImpact.tail_cue_frame !== undefined
-    readonly property bool preparingMix: !!mixAudition.pendingRole || measuringFullImpact
+    readonly property bool preparingMix: !!mixAudition.pendingRole
     readonly property bool seamContext: !!details.denoise || !!details.replace_sound || dialogueBatch
     readonly property real mixStartMillis: seamContext ? Math.max(0, details.start_ms - 500) : details.start_ms || 0
     readonly property real mixEndMillis: seamContext
@@ -88,10 +88,13 @@ Popup {
         transport: materialPlayer
         editedRanges: review.mixImpact ? [] : review.mixImpactEdits
         onFailed: message => review.notice = message
-        onImpactMeasured: impact => review.mixImpact = impact
+        onImpactMeasured: impact => {
+            if (!review.mixImpact || !review.mixImpact.project_wide)
+                review.mixImpact = impact;
+        }
     }
     Connections {
-        target: waveProposalMix
+        target: waveProposalImpact
         function onPreviewImpactMeasured(impact): void {
             if (!review.measuringFullImpact)
                 return;
@@ -102,9 +105,9 @@ Popup {
                 review.mixImpact = impact;
         }
         function onStateChanged(): void {
-            if (review.measuringFullImpact && !waveProposalMix.running && waveProposalMix.errorText) {
+            if (review.measuringFullImpact && !waveProposalImpact.running && waveProposalImpact.errorText) {
                 review.measuringFullImpact = false;
-                review.notice = waveProposalMix.errorText;
+                review.notice = waveProposalImpact.errorText;
             }
         }
     }
@@ -148,7 +151,7 @@ Popup {
         materialPlayer.stop();
         proposal = job;
         mixReview = null;
-        mixImpact = null;
+        invalidateMixImpact();
         savedMix = workspace.clone(workspace.document);
         compareMix = true;
         targetLabel = pinned.title;
@@ -240,7 +243,7 @@ Popup {
         stopAudition();
         proposal = {assistant_id: id, draft: draft};
         savedMix = workspace.copyAssembly(workspace.document);
-        mixImpact = null;
+        invalidateMixImpact();
         targetLabel = label;
         compareMix = true;
         heardOriginal = false;
@@ -275,7 +278,7 @@ Popup {
         }
         stopAudition();
         batchAudition = false;
-        mixImpact = null;
+        invalidateMixImpact();
         focusedClip = index;
         notice = "";
         mixReview = preview;
@@ -297,7 +300,7 @@ Popup {
         const end = Math.max(...includedClips.map(row => row.end));
         stopAudition();
         batchCueMillis = 0;
-        mixImpact = null;
+        invalidateMixImpact();
         notice = "";
         mixReview = {proposed_mix: result.proposed_mix, start_ms: start, end_ms: end, audition_duration_ms: end - start};
         batchAudition = true;
@@ -319,12 +322,23 @@ Popup {
     }
 
     function measureFullImpact(): void {
-        if (!ready || !listeningToMix || preparingMix || !mixImpactEdits.length)
+        if (!ready || !listeningToMix || measuringFullImpact || !mixImpactEdits.length)
             return;
-        stopAudition();
         notice = "";
         measuringFullImpact = true;
-        waveProposalMix.measureHandoffImpact(savedMix, details.proposed_mix, mixImpactEdits, mixEndMillis);
+        waveProposalImpact.measureHandoffImpact(savedMix, details.proposed_mix, mixImpactEdits, mixEndMillis);
+    }
+
+    function cancelFullImpact(): void {
+        if (!measuringFullImpact)
+            return;
+        measuringFullImpact = false;
+        waveProposalImpact.cancel();
+    }
+
+    function invalidateMixImpact(): void {
+        cancelFullImpact();
+        mixImpact = null;
     }
 
     function auditionImpactTail(): void {
@@ -343,6 +357,7 @@ Popup {
         if (!batchAudition)
             return;
         if (!previewIncludedDialogue()) {
+            invalidateMixImpact();
             const first = clipRows.findIndex(row => !row.error);
             if (first >= 0) focusClip(first);
         }
@@ -370,7 +385,7 @@ Popup {
 
     function audition(role: string, path: string): void {
         const useMix = listeningToMix && role !== "sound";
-        if (!ready || measuringFullImpact || (!path && !useMix))
+        if (!ready || (!path && !useMix))
             return;
         const stop = materialPlayer.active && playingRole === role && !mixAudition.switchingRole;
         const compare = materialPlayer.active && playingRole && playingRole !== "sound" && role !== "sound";
@@ -400,10 +415,6 @@ Popup {
 
     function stopAudition(): void {
         const ownsMix = !!mixAudition.firstRole;
-        if (measuringFullImpact) {
-            measuringFullImpact = false;
-            waveProposalMix.cancel();
-        }
         tailCueMillis = -1;
         tailEndMillis = 0;
         isolatedRole = "";
@@ -415,6 +426,7 @@ Popup {
     function adopt(): void {
         if (!ready || !auditioned || preparingMix || !shell.flushDrafts())
             return;
+        cancelFullImpact();
         stopAudition();
         if (dialogueBatch) {
             if (!shell.assistantProposalIsCurrent(proposal.assistant_id, proposal.draft)) {
@@ -448,6 +460,7 @@ Popup {
     function dismiss(): void {
         if (accepting)
             return;
+        cancelFullImpact();
         if (proposal && (status !== "failed" || proposal.assistant_id))
             report("dismissed", ({}));
         proposal = null;
@@ -464,7 +477,7 @@ Popup {
 
     function mixImpactText(): string {
         if (measuringFullImpact)
-            return qsTr("Measuring the full 24-bit mix… %1%").arg(Math.floor(waveProposalMix.progress * 100));
+            return qsTr("Measuring the full 24-bit mix… %1%").arg(Math.floor(waveProposalImpact.progress * 100));
         if (!mixImpact)
             return mixAudition.firstRole ? qsTr("Measuring the mix impact…")
                 : qsTr("Audition the mix to measure differences beyond the edit.");
@@ -602,7 +615,7 @@ Popup {
         stopAudition();
         savedMix = null;
         mixReview = null;
-        mixImpact = null;
+        invalidateMixImpact();
         focusedClip = -1;
         clipRows = [];
         dialogueBatch = false;
@@ -621,7 +634,7 @@ Popup {
                 font.pixelSize: 16
                 font.weight: Font.DemiBold
             }
-            BusyIndicator { visible: review.running || review.accepting || review.preparingMix; running: visible; implicitWidth: 22; implicitHeight: 22 }
+            BusyIndicator { visible: review.running || review.accepting || review.preparingMix || review.measuringFullImpact; running: visible; implicitWidth: 22; implicitHeight: 22 }
         }
         Label {
             Layout.fillWidth: true
@@ -756,12 +769,12 @@ Popup {
             EchoButton {
                 objectName: "measureFullMixImpact"
                 visible: !review.hasTailCue
-                enabled: review.measuringFullImpact || (!review.preparingMix && !review.accepting)
+                enabled: review.measuringFullImpact || !review.accepting
                 compact: true
                 ghost: true
                 text: review.measuringFullImpact ? qsTr("Cancel measurement") : qsTr("Measure full mix impact")
                 onClicked: {
-                    if (review.measuringFullImpact) review.stopAudition();
+                    if (review.measuringFullImpact) review.cancelFullImpact();
                     else review.measureFullImpact();
                 }
             }
@@ -811,8 +824,7 @@ Popup {
                     readonly property bool playing: materialPlayer.active && review.playingRole === modelData.roleName
                     source: playing ? "qrc:/EchoDesktop/icons/stop.svg" : "qrc:/EchoDesktop/icons/play.svg"
                     toolTipText: playing ? qsTr("Stop %1").arg(modelData.label) : qsTr("Audition %1").arg(modelData.label)
-                    enabled: review.ready && !review.measuringFullImpact
-                        && (auditionRow.mixRow || (!!modelData.path && !review.preparingMix))
+                    enabled: review.ready && (auditionRow.mixRow || (!!modelData.path && !review.preparingMix))
                     onClicked: review.audition(modelData.roleName, modelData.path)
                 }
             }

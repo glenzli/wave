@@ -9,7 +9,7 @@
 
 class PreparedAssemblySourceCache {
   public:
-    explicit PreparedAssemblySourceCache(QString root);
+    explicit PreparedAssemblySourceCache(QString root, QString peerRoot = {});
     struct Result {
         QString path;
         bool reused = false;
@@ -32,4 +32,5 @@ class PreparedAssemblySourceCache {
 
   private:
     QString root_;
+    QString peer_root_;
 };

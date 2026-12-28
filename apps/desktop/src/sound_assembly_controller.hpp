@@ -44,6 +44,7 @@ class SoundAssemblyController : public QObject {
         QObject* parent = nullptr
     );
     ~SoundAssemblyController() override;
+    void sharePreparedSourcesWith(SoundAssemblyController& peer);
 
     Q_INVOKABLE void preparePreview(const QVariantMap& revision);
     Q_INVOKABLE void prepareRangePreview(
@@ -174,6 +175,7 @@ class SoundAssemblyController : public QObject {
     DesktopBackend& backend_;
     PlaybackController& player_;
     QTemporaryDir preview_directory_;
+    QString peer_source_cache_;
     std::jthread worker_;
     std::atomic<std::uint64_t> generation_{0};
     int reused_source_count_ = 0;

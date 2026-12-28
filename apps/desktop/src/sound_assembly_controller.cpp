@@ -587,6 +587,13 @@ SoundAssemblyController::SoundAssemblyController(
     preview_directory_.setAutoRemove(true);
 }
 
+void SoundAssemblyController::sharePreparedSourcesWith(SoundAssemblyController& peer) {
+    if (!preview_directory_.isValid() || !peer.preview_directory_.isValid())
+        return;
+    peer_source_cache_ = QDir(peer.preview_directory_.path()).filePath(QStringLiteral("sources"));
+    peer.peer_source_cache_ = QDir(preview_directory_.path()).filePath(QStringLiteral("sources"));
+}
+
 SoundAssemblyController::~SoundAssemblyController() {
     player_.stop();
     stopWorker();
@@ -852,7 +859,7 @@ void SoundAssemblyController::start(
         }
     }
     stopWorker();
-    if (preview) {
+    if (preview && !(alternate && alternate->audition_end_frame)) {
         preview_plan_.reset();
         alternate_preview_plan_.reset();
         preview_revision_.clear();
@@ -955,7 +962,8 @@ void SoundAssemblyController::start(
                             pinned_sources,
                             job = std::move(*projected)](std::stop_token stop_token) mutable {
         PreparedAssemblySourceCache source_cache(
-            QDir(preview_directory_.path()).filePath(QStringLiteral("sources"))
+            QDir(preview_directory_.path()).filePath(QStringLiteral("sources")),
+            peer_source_cache_
         );
         bool preparing_sources = false;
         try {
@@ -984,6 +992,7 @@ void SoundAssemblyController::start(
                                              : stems            ? 0.25
                                                                 : 0.6;
             preparing_sources = true;
+            const auto preparation_begin = std::chrono::steady_clock::now();
             const int reused_sources = prepare_assembly_sources(
                 job,
                 source_cache,
@@ -993,6 +1002,7 @@ void SoundAssemblyController::start(
                 [this] { return player_.firstDeviceReadWallMillis() > 0; }
             );
             preparing_sources = false;
+            const auto preparation_end = std::chrono::steady_clock::now();
 
             if (preview) {
                 if (stop_token.stop_requested())
@@ -1007,6 +1017,7 @@ void SoundAssemblyController::start(
                 if (job.alternate && !edited_ranges.isEmpty()) {
                     try {
                         auto last_progress = std::chrono::steady_clock::now();
+                        const auto scan_begin = last_progress;
                         mix_impact = measure_preview_impact(
                             job,
                             edited_ranges,
@@ -1026,6 +1037,26 @@ void SoundAssemblyController::start(
                                  }},
                             audition_end_frame
                         );
+                        if (audition_end_frame) {
+                            using std::chrono::duration_cast;
+                            using std::chrono::milliseconds;
+                            mix_impact.insert(
+                                QStringLiteral("preparation_ms"),
+                                static_cast<qlonglong>(
+                                    duration_cast<milliseconds>(preparation_end - preparation_begin)
+                                        .count()
+                                )
+                            );
+                            mix_impact.insert(
+                                QStringLiteral("scan_ms"),
+                                static_cast<qlonglong>(duration_cast<milliseconds>(
+                                                           std::chrono::steady_clock::now()
+                                                           - scan_begin
+                                )
+                                                           .count())
+                            );
+                            mix_impact.insert(QStringLiteral("reused_sources"), reused_sources);
+                        }
                     } catch (const echo::audio::OfflineRenderCancelled&) {
                         throw;
                     } catch (const std::exception& error) {

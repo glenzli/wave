@@ -14,7 +14,8 @@ class AssemblyMixer {
     ~AssemblyMixer();
     AssemblyMixer(const AssemblyMixer&) = delete;
     AssemblyMixer& operator=(const AssemblyMixer&) = delete;
-    std::span<const float> next(const OfflineRenderCallbacks& callbacks = {});
+    std::span<const float>
+    next(const OfflineRenderCallbacks& callbacks = {}, bool collect_track_peaks = true);
     // Milliseconds relative to the prepared preview window. Seeking resets DSP history.
     void seek(std::uint64_t millis);
     // Producer thread only. Ramps controls over 10 ms without resetting readers.

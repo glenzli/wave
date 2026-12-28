@@ -31,6 +31,8 @@ Item {
     property real switchRequested: 0
     property real batchSeekTarget: 0
     property real impactMeasureStarted: 0
+    property string backgroundTarget: ""
+    property var backgroundSwitches: []
     property var rowContinuity: []
     onStageChanged: if (fixtureRoot.length) console.info("Dialogue rehearsal stage " + stage)
 
@@ -493,21 +495,74 @@ Item {
             if (tailEffect) {
                 facts.originalListeningEndMillis = review.mixEndMillis;
                 clickReview("measureFullMixImpact");
-                require(review.measuringFullImpact, "the review did not start the full mix measurement");
-                require(!control(review.contentItem, "auditionPlan-original").enabled
-                    && !control(review.contentItem, "auditionPlan-edit").enabled,
-                    "audition controls could replace the running measurement");
-                facts.measurementOwnsPreview = true;
-                clickReview("measureFullMixImpact");
-                require(!review.measuringFullImpact && !waveProposalMix.running, "the measurement could not be cancelled");
+                require(review.measuringFullImpact && materialPlayer.active,
+                    "starting the measurement stopped the audible review");
                 impactMeasureStarted = Date.now();
-                clickReview("measureFullMixImpact");
-                stage = 25;
+                stage = 48;
                 break;
             }
             review.stopAudition();
             renderProbe("preview", review.mixReview.proposed_mix, false);
             stage = 18;
+            break;
+        case 48: {
+            require(!review.notice && review.measuringFullImpact, review.notice || "measurement ended before the cancellation probe");
+            if (Date.now() - impactMeasureStarted < 250)
+                return;
+            const position = materialPlayer.position;
+            const role = review.playingRole;
+            const cancelledAt = Date.now();
+            clickReview("measureFullMixImpact");
+            require(!review.measuringFullImpact && !waveProposalImpact.running && materialPlayer.active
+                && review.playingRole === role && materialPlayer.position >= position,
+                "cancelling the measurement disturbed the audible review");
+            facts.measurementIsolation = {cancel_ms: Date.now() - cancelledAt};
+            clickReview("measureFullMixImpact");
+            const differentRow = review.clipRows.findIndex(row => !row.included);
+            require(differentRow >= 0 && review.focusClip(differentRow), "could not change the measured repair");
+            require(!review.measuringFullImpact && !waveProposalImpact.running && !review.mixImpact,
+                "the previous subset's result survived the focus change");
+            clickReview("measureFullMixImpact");
+            require(review.measuringFullImpact, "the new focus could not start its own measurement");
+            clickReview("auditionSelectedDialogue");
+            require(review.batchAudition && !review.measuringFullImpact && !review.mixImpact,
+                "the individual repair's result survived the return to the checked batch");
+            facts.measurementIsolation.focus_and_subset_reset = true;
+            clickReview("auditionPlan-original");
+            stage = 50;
+            break;
+        }
+        case 50:
+            require(!review.notice && !materialPlayer.errorText, review.notice || materialPlayer.errorText);
+            if (review.preparingMix || review.playingRole !== "original"
+                || !materialPlayer.firstDeviceReadWallMillis() || materialPlayer.position < 150)
+                return;
+            require(!review.mixImpact || !review.mixImpact.project_wide, "a stale full result appeared in the new review");
+            facts.measurementStartWallMillis = impactMeasureStarted = Date.now();
+            clickReview("measureFullMixImpact");
+            require(review.measuringFullImpact && materialPlayer.active && review.playingRole === "original",
+                "the full measurement did not start behind the same stream");
+            materialPlayer.armAuditionContinuityCheck();
+            backgroundTarget = "edit";
+            compareTo(backgroundTarget);
+            stage = 51;
+            break;
+        case 51:
+            require(!review.notice && !materialPlayer.errorText, review.notice || materialPlayer.errorText);
+            if (review.preparingMix || review.playingRole !== backgroundTarget)
+                return;
+            require(review.measuringFullImpact && materialPlayer.active,
+                "A/B stopped playing or replaced the active full mix measurement");
+            backgroundSwitches.push({role: backgroundTarget, wall_ms: materialPlayer.firstDeviceReadWallMillis(),
+                elapsed_ms: materialPlayer.firstDeviceReadWallMillis() - switchRequested,
+                position_ms: review.activeAuditionStartMillis});
+            if (backgroundSwitches.length < 6) {
+                backgroundTarget = backgroundTarget === "edit" ? "original" : "edit";
+                compareTo(backgroundTarget);
+                return;
+            }
+            facts.backgroundAB = {device: readContinuity(6), switches: backgroundSwitches};
+            stage = 25;
             break;
         case 25:
             if (review.measuringFullImpact)
@@ -515,7 +570,8 @@ Item {
             require(!review.notice && review.mixImpact && review.mixImpact.project_wide && review.hasTailCue,
                 review.notice || "the full mix did not locate a late effect tail");
             facts.fullMixImpact = readMixImpact(facts.acceptedPlans.map(edit => edit.plan), true);
-            facts.fullMixMeasurementMillis = Date.now() - impactMeasureStarted;
+            facts.measurementFinishWallMillis = Date.now();
+            facts.fullMixMeasurementMillis = facts.measurementFinishWallMillis - impactMeasureStarted;
             require(facts.fullMixImpact.tail_cue_frame >= facts.originalListeningEndMillis * 48
                 && facts.fullMixImpact.outside.some(span => span.end_frame > (facts.originalListeningEndMillis + 500) * 48),
                 "the full mix report did not extend beyond the original listening window");

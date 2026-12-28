@@ -10,8 +10,12 @@
 #include <cerrno>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdio>
+#include <cstring>
+#include <exception>
 #include <memory>
+#include <mutex>
 #include <span>
 #include <stdexcept>
 #include <thread>
@@ -420,6 +424,101 @@ OfflineRenderResult AudioExporter::render_assembly(
     );
 }
 
+namespace {
+constexpr std::size_t impact_channels = 2;
+
+struct ImpactBatch {
+    struct Block {
+        std::array<std::int32_t, AssemblyMixer::block_frames * impact_channels> pcm;
+        std::size_t frames;
+    };
+    std::array<Block, 8> blocks;
+    std::size_t count = 0;
+
+    void
+    render(AssemblyMixer& mixer, SwrContext* converter, const OfflineRenderCallbacks& callbacks) {
+        count = 0;
+        for (auto& block : blocks) {
+            const auto samples = mixer.next(callbacks, false);
+            if (samples.empty())
+                break;
+            block.frames = samples.size() / impact_channels;
+            const int frames = static_cast<int>(block.frames);
+            const auto* input = reinterpret_cast<const uint8_t*>(samples.data());
+            auto* bytes = reinterpret_cast<uint8_t*>(block.pcm.data());
+            const int produced = swr_convert(converter, &bytes, frames, &input, frames);
+            require_ffmpeg(produced, "convert mix impact samples");
+            if (produced != frames)
+                throw std::runtime_error("mix impact conversion changed the frame count");
+            ++count;
+        }
+    }
+};
+
+// Compare pages in order with two budgeted producers. Each mixer and delivery
+// converter keeps its own full history and is accessed by only one thread.
+class ImpactCandidate {
+  public:
+    ImpactCandidate(ImpactBatch& batch, AssemblyMixer& mixer, SwrContext* converter) :
+        worker_([this, &batch, &mixer, converter](std::stop_token stop) {
+            try {
+                const OfflineRenderCallbacks callbacks{.cancelled = [&stop] {
+                    return stop.stop_requested();
+                }};
+                for (;;) {
+                    {
+                        std::unique_lock lock(mutex_);
+                        if (!changed_.wait(lock, stop, [this] { return requested_; }))
+                            return;
+                        requested_ = false;
+                    }
+                    batch.render(mixer, converter, callbacks);
+                    {
+                        std::lock_guard lock(mutex_);
+                        complete_ = true;
+                    }
+                    changed_.notify_all();
+                }
+            } catch (...) {
+                {
+                    std::lock_guard lock(mutex_);
+                    failure_ = std::current_exception();
+                    complete_ = true;
+                }
+                changed_.notify_all();
+            }
+        }) {}
+
+    void request() {
+        {
+            std::lock_guard lock(mutex_);
+            complete_ = false;
+            requested_ = true;
+        }
+        changed_.notify_all();
+    }
+
+    void wait(const OfflineRenderCallbacks& callbacks) {
+        std::unique_lock lock(mutex_);
+        while (!complete_) {
+            if (callbacks.cancelled && callbacks.cancelled())
+                throw OfflineRenderCancelled();
+            changed_.wait_for(lock, std::chrono::milliseconds(20));
+        }
+        if (failure_)
+            std::rethrow_exception(failure_);
+    }
+
+  private:
+    std::mutex mutex_;
+    std::condition_variable_any changed_;
+    bool requested_ = false;
+    bool complete_ = false;
+    std::exception_ptr failure_;
+    std::jthread worker_;
+};
+} // namespace
+
 AssemblyMixImpact AudioExporter::measure_assembly_impact(
     const AssemblyMixPlan& original,
     const AssemblyMixPlan& candidate,
@@ -455,55 +554,65 @@ AssemblyMixImpact AudioExporter::measure_assembly_impact(
     if (gaps.empty())
         return impact;
 
-    constexpr std::size_t channels = 2;
     const AVChannelLayout stereo = AV_CHANNEL_LAYOUT_STEREO;
     const auto left_converter = delivery_converter(stereo, AV_SAMPLE_FMT_S32, 48000, 24);
     const auto right_converter = delivery_converter(stereo, AV_SAMPLE_FMT_S32, 48000, 24);
-    std::array<std::int32_t, AssemblyMixer::block_frames * channels> left, right;
-    const auto convert = [](SwrContext* swr, std::span<const float> samples, auto& output) {
-        const int frames = static_cast<int>(samples.size() / channels);
-        const auto* input = reinterpret_cast<const uint8_t*>(samples.data());
-        auto* bytes = reinterpret_cast<uint8_t*>(output.data());
-        const int produced = swr_convert(swr, &bytes, frames, &input, frames);
-        require_ffmpeg(produced, "convert mix impact samples");
-        if (produced != frames)
-            throw std::runtime_error("mix impact conversion changed the frame count");
-    };
+    auto left = std::make_unique<ImpactBatch>();
+    auto right = std::make_unique<ImpactBatch>();
+    std::optional<ImpactCandidate> parallel;
+    if (preview_end_frame && std::thread::hardware_concurrency() > 2)
+        parallel.emplace(*right, after, right_converter.get());
     auto gap = gaps.begin();
     bool found_in_gap = false;
     for (auto frame = start; gap != gaps.end();) {
-        const auto a = before.next(callbacks);
-        const auto b = after.next(callbacks);
-        if (a.empty() || a.size() != b.size())
+        if (parallel)
+            parallel->request();
+        left->render(before, left_converter.get(), callbacks);
+        if (parallel)
+            parallel->wait(callbacks);
+        else
+            right->render(after, right_converter.get(), callbacks);
+        if (!left->count || left->count != right->count)
             throw std::runtime_error("mix impact render lost alignment");
-        convert(left_converter.get(), a, left);
-        convert(right_converter.get(), b, right);
-        const auto block_end = frame + a.size() / channels;
-        while (gap != gaps.end() && gap->start_frame < block_end) {
-            const auto last = std::min(block_end, gap->end_frame);
-            for (auto cursor = std::max(frame, gap->start_frame); cursor < last; ++cursor) {
-                const auto offset = (cursor - frame) * channels;
-                // WAV24 writes the high 24 bits of each converted sample.
-                const auto changed =
-                    (left[offset] ^ right[offset]) | (left[offset + 1] ^ right[offset + 1]);
-                if ((static_cast<std::uint32_t>(changed) >> 8U) == 0)
-                    continue;
-                if (preview_end_frame && cursor >= *preview_end_frame
-                    && !impact.first_difference_after_preview)
-                    impact.first_difference_after_preview = cursor;
-                if (!found_in_gap) {
-                    impact.outside_differences.push_back({cursor, cursor + 1});
-                    found_in_gap = true;
-                } else {
-                    impact.outside_differences.back().end_frame = cursor + 1;
+        for (std::size_t block = 0; block < left->count && gap != gaps.end(); ++block) {
+            const auto& a = left->blocks[block];
+            const auto& b = right->blocks[block];
+            if (a.frames != b.frames)
+                throw std::runtime_error("mix impact render lost alignment");
+            const auto block_end = frame + a.frames;
+            if (gap->start_frame < block_end) {
+                const auto bytes = a.frames * impact_channels * sizeof(std::int32_t);
+                const bool identical = std::memcmp(a.pcm.data(), b.pcm.data(), bytes) == 0;
+                while (gap != gaps.end() && gap->start_frame < block_end) {
+                    const auto last = std::min(block_end, gap->end_frame);
+                    if (!identical) {
+                        for (auto cursor = std::max(frame, gap->start_frame); cursor < last;
+                             ++cursor) {
+                            const auto offset = (cursor - frame) * impact_channels;
+                            // WAV24 writes the high 24 bits of each converted sample.
+                            const auto changed = (a.pcm[offset] ^ b.pcm[offset])
+                                                 | (a.pcm[offset + 1] ^ b.pcm[offset + 1]);
+                            if ((static_cast<std::uint32_t>(changed) >> 8U) == 0)
+                                continue;
+                            if (preview_end_frame && cursor >= *preview_end_frame
+                                && !impact.first_difference_after_preview)
+                                impact.first_difference_after_preview = cursor;
+                            if (!found_in_gap) {
+                                impact.outside_differences.push_back({cursor, cursor + 1});
+                                found_in_gap = true;
+                            } else {
+                                impact.outside_differences.back().end_frame = cursor + 1;
+                            }
+                        }
+                    }
+                    if (last != gap->end_frame)
+                        break;
+                    ++gap;
+                    found_in_gap = false;
                 }
             }
-            if (last != gap->end_frame)
-                break;
-            ++gap;
-            found_in_gap = false;
+            frame = block_end;
         }
-        frame = block_end;
         if (callbacks.progress)
             callbacks.progress(
                 static_cast<double>(frame - start) / static_cast<double>(before.frame_count())

@@ -24,6 +24,7 @@ Popup {
     property var savedMix: null
     property var mixReview: null
     property var mixImpact: null
+    property var fullImpactToRestore: null
     property bool measuringFullImpact: false
     property int tailCueMillis: -1
     property int tailEndMillis: 0
@@ -43,6 +44,7 @@ Popup {
     readonly property var details: mixReview || waveExternalAudioEdit.details || ({})
     readonly property bool ready: status === "review_required"
     readonly property bool canKeepDialogueReview: dialogueBatch && ready && !!proposal
+    readonly property bool canLeaveDialoguePreparation: dialogueBatch && (status === "running" || status === "failed")
     readonly property bool running: waveExternalAudioEdit.running
     readonly property bool accepting: waveExternalAudioEdit.accepting
     readonly property bool auditioned: clipRows.length
@@ -103,6 +105,7 @@ Popup {
             if (!review.measuringFullImpact)
                 return;
             review.measuringFullImpact = false;
+            review.fullImpactToRestore = null;
             if (impact.unavailable)
                 review.notice = qsTr("The full mix impact could not be measured.");
             else
@@ -111,6 +114,7 @@ Popup {
         function onStateChanged(): void {
             if (review.measuringFullImpact && !waveProposalImpact.running && waveProposalImpact.errorText) {
                 review.measuringFullImpact = false;
+                review.fullImpactToRestore = null;
                 review.notice = waveProposalImpact.errorText;
             }
         }
@@ -261,7 +265,7 @@ Popup {
 
     function focusClip(index: int): bool {
         const row = clipRows[index];
-        if (!row || (index === focusedClip && !batchAudition))
+        if (!ready || accepting || !row || (index === focusedClip && !batchAudition))
             return false;
         if (row.error) {
             notice = row.error;
@@ -294,9 +298,10 @@ Popup {
         return true;
     }
 
-    function previewIncludedDialogue(): bool {
+    function previewIncludedDialogue(cue: var): bool {
         if (!dialogueBatch || !ready || !includedClips.length)
             return false;
+        const previousCue = cue === undefined ? batchCueRange() : cue;
         const result = waveExternalAudioEdit.dialoguePreview(includedClips.map(row => row.preview.batch_index), savedMix);
         if (!result.proposed_mix) {
             stopAudition();
@@ -306,11 +311,12 @@ Popup {
         const start = Math.min(...includedClips.map(row => row.start));
         const end = Math.max(...includedClips.map(row => row.end));
         stopAudition();
-        batchCueMillis = 0;
         invalidateMixImpact();
         notice = "";
         mixReview = {proposed_mix: result.proposed_mix, start_ms: start, end_ms: end, audition_duration_ms: end - start};
         batchAudition = true;
+        const retained = includedClips.find(row => matchesDialogueRange(row, previousCue));
+        batchCueMillis = retained ? batchOffsetFor(retained) : 0;
         restoreFullImpact();
         return true;
     }
@@ -319,7 +325,7 @@ Popup {
         const row = includedClips[index];
         if (!ready || !batchAudition || !row || accepting)
             return;
-        batchCueMillis = Math.max(0, row.start - 500 - mixStartMillis);
+        batchCueMillis = batchOffsetFor(row);
         if (tailEndMillis) {
             const role = mixAudition.pendingRole || mixAudition.playingRole;
             stopAudition();
@@ -333,9 +339,10 @@ Popup {
         if (!ready || !listeningToMix || measuringFullImpact || !mixImpactEdits.length)
             return;
         notice = "";
+        fullImpactToRestore = saved && saved.portable_key ? saved : fullImpactToRestore;
         measuringFullImpact = true;
         waveProposalImpact.measureHandoffImpact(savedMix, details.proposed_mix, mixImpactEdits,
-            mixEndMillis, dialogueBatch, saved || ({}));
+            mixEndMillis, dialogueBatch, fullImpactToRestore || ({}));
     }
 
     function cancelFullImpact(): void {
@@ -348,6 +355,7 @@ Popup {
     function invalidateMixImpact(): void {
         cancelFullImpact();
         mixImpact = null;
+        fullImpactToRestore = null;
     }
 
     function restoreFullImpact(): void {
@@ -406,10 +414,13 @@ Popup {
     }
 
     function setIncluded(index: int, included: bool): void {
+        if (!ready || accepting)
+            return;
+        const cue = batchCueRange();
         updateClipRow(index, {included: included});
         if (!batchAudition)
             return;
-        if (!previewIncludedDialogue()) {
+        if (!previewIncludedDialogue(cue)) {
             invalidateMixImpact();
             const first = clipRows.findIndex(row => !row.error);
             if (first >= 0) focusClip(first);
@@ -433,6 +444,15 @@ Popup {
             && row.start === range.start_ms && row.end === range.end_ms;
     }
 
+    function batchOffsetFor(row: var): real {
+        return Math.max(0, row.start - 500 - mixStartMillis);
+    }
+
+    function batchCueRange(): var {
+        const row = batchAudition ? includedClips.find(item => batchOffsetFor(item) === batchCueMillis) : null;
+        return row ? dialogueRange(row) : null;
+    }
+
     function restoreDialogueReview(previews: var): void {
         const saved = pendingDialogueState;
         pendingDialogueState = null;
@@ -452,12 +472,7 @@ Popup {
             status = "failed";
             return;
         }
-        const batchRestored = saved && saved.batch && previewIncludedDialogue();
-        if (batchRestored && saved.cue) {
-            const index = includedClips.findIndex(row => matchesDialogueRange(row, saved.cue));
-            if (index >= 0)
-                jumpToBatchRepair(index);
-        }
+        const batchRestored = saved && saved.batch && previewIncludedDialogue(saved.cue);
         if (saved && saved.impact && includedClips.length === saved.checked.length
             && (saved.batch ? batchRestored : focus >= 0))
             measureFullImpact(saved.impact);
@@ -470,8 +485,11 @@ Popup {
             notice = qsTr("The project changed. Ask again before applying the edit.");
             return false;
         }
-        const impact = mixImpact && mixImpact.portable_key && fullImpactSourcesAreCurrent()
-            ? Object.assign({}, mixImpact) : null;
+        // Carry a previous measurement through a second save while its inputs
+        // are still being checked. Reopening still validates that receipt.
+        const completed = mixImpact && mixImpact.portable_key && fullImpactSourcesAreCurrent()
+            ? mixImpact : fullImpactToRestore;
+        const impact = completed ? Object.assign({}, completed) : null;
         if (impact) {
             delete impact.measurement_id;
             delete impact.preparation_ms;
@@ -480,15 +498,14 @@ Popup {
             delete impact.restored;
         }
         cancelFullImpact();
-        const cue = batchAudition ? includedClips.find(row =>
-            Math.max(0, row.start - 500 - mixStartMillis) === batchCueMillis) : null;
+        const cue = batchCueRange();
         stopAudition();
         saveAfterKeeping = typeof saveAs === "boolean" ? saveAs : null;
         status = "keeping";
         if (!waveExternalAudioEdit.keepDialogueReview(proposal.assistant_id, {
             checked: includedClips.map(dialogueRange),
             focus: focusedClip >= 0 ? dialogueRange(clipRows[focusedClip]) : null,
-            cue: cue ? dialogueRange(cue) : null,
+            cue: cue,
             proposal_revision_id: proposal.base_revision,
             batch: batchAudition, selection: shell.assistantReviewSelection(), impact: impact
         })) {
@@ -584,11 +601,11 @@ Popup {
         waveExternalAudioEdit.accept("replace", qsTr("Sound effects"));
     }
 
-    function dismiss(): void {
-        if (accepting || status === "keeping")
+    function closeReview(discardProposal: bool): void {
+        if (accepting || status === "keeping" || (!discardProposal && !canLeaveDialoguePreparation))
             return;
         cancelFullImpact();
-        if (proposal && (status !== "failed" || proposal.assistant_id))
+        if (discardProposal && proposal && (status !== "failed" || proposal.assistant_id))
             report("dismissed", ({}));
         proposal = null;
         status = "";
@@ -775,7 +792,8 @@ Popup {
         Label {
             Layout.fillWidth: true
             visible: review.running || review.ready || review.accepting
-            text: review.running ? qsTr("Preparing the requested edits…")
+            text: review.status === "keeping" ? qsTr("Saving the review…")
+                : review.running ? qsTr("Preparing the requested edits…")
                 : review.accepting ? qsTr("Applying the proposal…")
                 : review.preparingMix ? qsTr("Preparing the mix audition…")
                 : review.dialogueBatch ? qsTr("Listen to each repair in context. Audition the checked repairs together before applying.")
@@ -800,7 +818,7 @@ Popup {
                 EchoCheckBox {
                     objectName: "includeDialogueRepair-" + index
                     checked: modelData.included
-                    enabled: !modelData.error && !review.accepting
+                    enabled: review.ready && !modelData.error && !review.accepting
                     Accessible.name: review.dialogueBatch ? qsTr("Include repair at %1").arg(Timecode.format(modelData.start))
                         : qsTr("Include %1").arg(modelData.title)
                     onToggled: review.setIncluded(index, checked)
@@ -811,7 +829,7 @@ Popup {
                     compact: true
                     ghost: true
                     selected: !review.batchAudition && review.focusedClip === index
-                    enabled: !review.accepting
+                    enabled: review.ready && !review.accepting
                     onClicked: review.focusClip(index)
                 }
                 Label {
@@ -988,16 +1006,23 @@ Popup {
                 objectName: "keepDialogueReview"
                 text: qsTr("Keep review for later")
                 ghost: true
-                visible: review.dialogueBatch
+                visible: review.dialogueBatch && (review.ready || review.status === "keeping")
                 enabled: review.canKeepDialogueReview
                 onClicked: review.keepDialogueReview()
+            }
+            EchoButton {
+                objectName: "cancelDialoguePreparation"
+                text: review.running ? qsTr("Cancel preparation") : qsTr("Close review")
+                ghost: true
+                visible: review.canLeaveDialoguePreparation
+                onClicked: review.closeReview(false)
             }
             Item { Layout.fillWidth: true }
             EchoButton {
                 text: qsTr("Dismiss proposal")
                 ghost: true
                 enabled: !review.accepting && review.status !== "keeping"
-                onClicked: review.dismiss()
+                onClicked: review.closeReview(true)
             }
             EchoButton {
                 objectName: "adoptTimelinePlan"

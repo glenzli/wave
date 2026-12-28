@@ -10752,6 +10752,14 @@ Role: %6</source>
             <translation>保留审阅</translation>
         </message>
         <message>
+            <source>Cancel preparation</source>
+            <translation>取消准备</translation>
+        </message>
+        <message>
+            <source>Close review</source>
+            <translation>关闭审阅</translation>
+        </message>
+        <message>
             <source>Original selection</source>
             <translation>原始选区</translation>
         </message>
@@ -10806,6 +10814,10 @@ Role: %6</source>
         <message>
             <source>Preparing the requested edits…</source>
             <translation>正在准备本次编辑…</translation>
+        </message>
+        <message>
+            <source>Saving the review…</source>
+            <translation>正在保存审阅…</translation>
         </message>
         <message>
             <source>Sound effects</source>

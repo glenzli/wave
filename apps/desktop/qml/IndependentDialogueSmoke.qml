@@ -331,7 +331,7 @@ Item {
             assembly.clearTimeSelection();
             assembly.selectedClipIds = Array.from(new Set(targets.map(test => test.id)));
             assembly.selectedClipId = targets[0].id;
-            if (editReviewCase === "seed")
+            if (editReviewCase === "seed" || editReviewCase === "impact-seed")
                 assembly.selectTimeRange(targets[0].timeline + 30000, targets[0].timeline + 440000);
             if (continuous) {
                 require(assembly.selectedClipIds.length === 1, "continuous fixture selected more than one clip");
@@ -464,6 +464,16 @@ Item {
                 editReviewCase === "outside" ? "the unrelated move and split blocked the pending review"
                     : "the native chat button did not open the selected proposal");
             facts.openedFromChat = true;
+            if (editReviewCase === "cancel-prep" && !facts.cancelRetried) {
+                require(review.running, "the reopened review was not preparing");
+                const cancel = control(review.contentItem, "cancelDialoguePreparation");
+                facts.canCancelPreparation = !!cancel && cancel.enabled;
+                require(facts.canCancelPreparation, "the saved review has no reversible preparation cancel");
+                facts.reviewBeforeCancel = waveExternalAudioEdit.savedDialogueReview(facts.entry.id);
+                cancel.clicked();
+                stage = 85;
+                break;
+            }
             stage = 7;
             break;
         }
@@ -475,7 +485,7 @@ Item {
             facts.candidatePreparation = review.clipRows.map(row => ({start_ms: row.start, millis: row.preview.preparation_ms}));
             require(review.ready && review.listeningToMix && review.clipRows.length === facts.proposed
                 && review.clipRows.every(row => !row.error), review.notice || "some repair candidates could not be prepared: " + review.status);
-            if (editReviewCase === "seed") {
+            if (editReviewCase === "seed" || editReviewCase === "impact-seed") {
                 for (let index = 0; index < review.clipRows.length; ++index) {
                     if (targets.find(test => test.timeline + test.start === review.clipRows[index].start).decline)
                         review.setIncluded(index, false);
@@ -489,6 +499,12 @@ Item {
                 require(facts.keptCue > 0, "the seed review did not jump to the second repair");
                 facts.keptSelection = assembly.timeSelection;
                 facts.keptPreviewRange = assembly.previewSelection;
+                if (editReviewCase === "impact-seed") {
+                    review.measureFullImpact(null);
+                    require(review.measuringFullImpact, "the saved review fixture did not start its full measurement");
+                    stage = 81;
+                    break;
+                }
                 projectSaveCountBeforeReview = projectSaveCount;
                 require(shell.saveProject(false), "the pending review could not be saved from the project action");
                 stage = 63;
@@ -511,6 +527,37 @@ Item {
                 require(assembly.authoredJson(assembly.document) === assembly.authoredJson(before),
                     "opening the review overwrote a manual edit");
                 require(facts.restoredTakes === 2, "unchanged denoise inputs did not reuse their cached takes");
+                if (editReviewCase === "quiet-rekeep") {
+                    require(review.measuringFullImpact && !review.mixImpact
+                        && waveProposalImpact.startedHandoffImpactScans() === 0,
+                        "the saved impact was not still being checked");
+                    const check = control(review.contentItem, "includeDialogueRepair-0");
+                    require(review.clipRows[0].included, "the first repair is not checked");
+                    projectSaveCountBeforeReview = projectSaveCount;
+                    require(shell.saveProject(false) && review.status === "keeping",
+                        "saving while the old impact is checked did not start");
+                    facts.checkboxEnabledWhileSaving = !!check && check.enabled;
+                    if (facts.checkboxEnabledWhileSaving)
+                        check.click();
+                    else if (!check)
+                        review.setIncluded(0, false);
+                    facts.checkedWhileSaving = review.includedClips.map(row => row.start);
+                    stage = 63;
+                    break;
+                }
+                if (editReviewCase === "verified-rekeep" || editReviewCase === "cancel-prep") {
+                    stage = 86;
+                    break;
+                }
+                if (editReviewCase === "refresh-impact") {
+                    stage = 87;
+                    break;
+                }
+                if (editReviewCase === "changed-batch") {
+                    clickReview("auditionPlan-original");
+                    stage = 82;
+                    break;
+                }
                 if (editReviewCase === "outside") {
                     projectSaveCountBeforeReview = projectSaveCount;
                     require(shell.saveProject(false), "the reviewed manual revision could not be saved");
@@ -546,6 +593,92 @@ Item {
                 "an unheard batch could be applied");
             clickReview("auditionPlan-original");
             stage = 8;
+            break;
+        case 81:
+            require(!review.notice, review.notice);
+            if (review.measuringFullImpact)
+                return;
+            require(review.mixImpact && review.mixImpact.project_wide && review.hasTailCue,
+                "the fixture could not establish a completed full measurement");
+            facts.keptImpact = readMixImpact(review.mixImpactEdits, true);
+            projectSaveCountBeforeReview = projectSaveCount;
+            require(shell.saveProject(false), "the measured review could not be saved");
+            stage = 63;
+            break;
+        case 82: {
+            require(!review.notice && !materialPlayer.errorText, review.notice || materialPlayer.errorText);
+            const cue = fixture[0].kept_cue;
+            if (!materialPlayer.playing || review.preparingMix || materialPlayer.position < cue + 120)
+                return;
+            compareTo("edit");
+            require(review.preparingMix && review.playingRole === "original", "A/B did not enter a pending switch");
+            const checkbox = control(review.contentItem, "includeDialogueRepair-2");
+            require(!review.clipRows[2].included, "the third repair is already checked");
+            if (checkbox && checkbox.enabled)
+                checkbox.click();
+            else
+                review.setIncluded(2, true);
+            facts.changedBatch = {before: cue, after: review.batchCueMillis,
+                checked: review.includedClips.map(row => row.start), active: materialPlayer.active};
+            require(facts.changedBatch.after === cue, "changing a different repair lost the current batch cue");
+            require(facts.changedBatch.checked.length === 3 && !materialPlayer.active && !review.preparingMix
+                && (!review.mixImpact || !review.mixImpact.project_wide), "an obsolete mix or measurement survived a batch change");
+            clickReview("auditionPlan-original");
+            stage = 83;
+            break;
+        }
+        case 83: {
+            const cue = fixture[0].kept_cue;
+            require(!review.notice && !materialPlayer.errorText, review.notice || materialPlayer.errorText);
+            if (!materialPlayer.playing || review.preparingMix || materialPlayer.position < cue + 120)
+                return;
+            require(review.activeAuditionStartMillis === cue, "the new batch did not play the preserved cue");
+            materialPlayer.armAuditionContinuityCheck();
+            compareTo("edit");
+            stage = 84;
+            break;
+        }
+        case 84:
+            require(!review.notice && !materialPlayer.errorText, review.notice || materialPlayer.errorText);
+            if (review.preparingMix || review.playingRole !== "edit")
+                return;
+            facts.changedBatchDevice = readContinuity(1);
+            projectSaveCountBeforeReview = projectSaveCount;
+            require(shell.saveProject(false), "the changed batch could not be saved");
+            stage = 63;
+            break;
+        case 85:
+            if (review.running || review.visible)
+                return;
+            require(waveExternalAudioEdit.savedDialogueReview(facts.entry.id) === facts.reviewBeforeCancel
+                && waveAssistant.exchanges.find(entry => entry.id === facts.entry.id).resolution === ""
+                && !materialPlayer.active && assembly.authoredJson(assembly.document) === assembly.authoredJson(before),
+                "canceling a preparation changed the saved review or the project");
+            facts.cancelRetried = true;
+            stage = 6;
+            break;
+        case 86:
+            if (review.measuringFullImpact)
+                return;
+            facts.restoredImpactScans = waveProposalImpact.startedHandoffImpactScans();
+            require(review.mixImpact && review.mixImpact.restored && waveProposalImpact.startedHandoffImpactScans() === 0
+                && review.mixImpact.portable_key === fixture[0].kept_impact_key,
+                "the identical saved mix needed another full scan");
+            facts.restoredImpact = readMixImpact(review.mixImpactEdits, true);
+            finish();
+            break;
+        case 87:
+            require(!review.notice, review.notice);
+            if (review.measuringFullImpact)
+                return;
+            facts.refreshImpactScans = waveProposalImpact.startedHandoffImpactScans();
+            require(review.mixImpact && !review.mixImpact.restored && facts.refreshImpactScans === 1
+                && review.mixImpact.portable_key !== fixture[0].kept_impact_key,
+                "a different renderer did not perform one fresh scan");
+            facts.keptImpact = readMixImpact(review.mixImpactEdits, true);
+            projectSaveCountBeforeReview = projectSaveCount;
+            require(shell.saveProject(false), "the current renderer measurement could not be saved");
+            stage = 63;
             break;
         case 80: {
             require(!review.notice && !materialPlayer.errorText, review.notice || materialPlayer.errorText);
@@ -889,6 +1022,21 @@ Item {
                 && shell.assistantProposalIsCurrent(facts.entry.id, facts.entry.proposal),
                 "saving from the review changed the arrangement or resolved its proposal");
             facts.savedFromReview = true;
+            if (editReviewCase === "quiet-rekeep" || editReviewCase === "changed-batch") {
+                const saved = JSON.parse(waveExternalAudioEdit.savedDialogueReview(facts.entry.id)).state;
+                facts.keptAfterChange = {impact: saved.impact, checked: saved.checked.map(row => row.start_ms),
+                    cue: saved.cue};
+                if (editReviewCase === "quiet-rekeep") {
+                    require(saved.impact && saved.impact.portable_key === fixture[0].kept_impact_key,
+                        "keeping again before verification erased the completed full impact");
+                    require(!facts.checkboxEnabledWhileSaving
+                        && JSON.stringify(facts.checkedWhileSaving) === JSON.stringify(fixture[0].kept_checks),
+                        "the repair selection changed while the older review was being saved");
+                } else {
+                    require(!saved.impact && saved.cue && saved.cue.start_ms === fixture[0].kept_checks[1],
+                        "the changed selection saved an obsolete impact or lost its cue");
+                }
+            }
             finish();
             break;
         case 60:

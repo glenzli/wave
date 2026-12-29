@@ -6157,6 +6157,11 @@
             <translation>正在准备 %1%</translation>
         </message>
         <message>
+            <location line="+0" />
+            <source>Exporting %1%</source>
+            <translation>正在导出 %1%</translation>
+        </message>
+        <message>
             <location line="+24" />
             <source>Cancel</source>
             <translation>取消</translation>

@@ -22,7 +22,7 @@ Rectangle {
     SourceDisclosureDialog { id: disclosure; catalogBackend: typeof backend !== "undefined" ? backend : null }
     color: Theme.panelRaised
     implicitWidth: 280
-    enabled: workspace.hasDocument && !renderController.running
+    enabled: workspace.hasDocument && !workspace.processing
 
     component Caption: Text {
         color: Theme.textSecondary
@@ -341,7 +341,7 @@ Rectangle {
                         visible: workspace.duckingVisible
                         Layout.fillWidth: true
                         document: workspace.document; targetTrackIndex: workspace.selectedTrackIndex
-                        assets: workspace.libraryAssets; waveforms: inspector.waveforms; blocked: renderController.running
+                        assets: workspace.libraryAssets; waveforms: inspector.waveforms; blocked: workspace.processing
                         onApplyRequested: candidates => {
                             workspace.mutate(next => {
                                 for (const clip of next.tracks[workspace.selectedTrackIndex].clips) {

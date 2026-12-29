@@ -145,6 +145,8 @@ int main(int argc, char* argv[]) {
         ClipSpeedController clip_speed(backend);
         PlaybackController candidate_player;
         SoundAssemblyController sound_assembly(backend, player);
+        SoundAssemblyController assembly_delivery(backend, player);
+        sound_assembly.sharePreparedSourcesWith(assembly_delivery);
         SoundAssemblyController proposal_mix(backend, material_player);
         SoundAssemblyController proposal_impact(backend, material_player);
         proposal_mix.sharePreparedSourcesWith(proposal_impact);
@@ -305,6 +307,10 @@ int main(int argc, char* argv[]) {
         engine.rootContext()->setContextProperty(
             QStringLiteral("soundAssemblyController"),
             &sound_assembly
+        );
+        engine.rootContext()->setContextProperty(
+            QStringLiteral("assemblyDeliveryController"),
+            &assembly_delivery
         );
         engine.rootContext()->setContextProperty(
             QStringLiteral("loudnessAnalyzer"),

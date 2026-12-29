@@ -156,7 +156,7 @@ ApplicationWindow {
     function openSettings(): void { settingsDialog.open(); }
     SourceDisclosureSmoke { id: disclosureSmoke; shell: window; editor: editor; fixtureRoot: !independentHandoffValidation && independentDisclosureValidation ? independentSmokeRoot : ""; reopening: independentSmokeReopen }
     ClickRepairSmoke { id: clickSmoke; shell: window; editor: editor; fixtureRoot: !independentHandoffValidation && independentClickValidation && !independentDisclosureValidation ? independentSmokeRoot : ""; reopening: independentSmokeReopen }
-    readonly property bool processing: clipSpeedDialog.visible || externalReview.visible || roughCutReview.visible || waveExternalAudioEdit.running || waveExternalAudioEdit.accepting || audioEditDialog.visible || waveAudioEdit.running || waveAudioEdit.accepting || waveRecording.recording || waveRecording.requesting || waveAssistant.busy || dialogueAnalysis.running || generatedNarration.accepting || generatedSoundMaterial.accepting || clickAnalysis.running || selectionTranscription.running || independentEditor.busy || renderExporter.running || renderedSpectralWorkingCopy.running || soundAssemblyController.running || noiseProfile.running || !!rhythmCue.transfer
+    readonly property bool processing: clipSpeedDialog.visible || externalReview.visible || roughCutReview.visible || waveExternalAudioEdit.running || waveExternalAudioEdit.accepting || audioEditDialog.visible || waveAudioEdit.running || waveAudioEdit.accepting || waveRecording.recording || waveRecording.requesting || waveAssistant.busy || dialogueAnalysis.running || generatedNarration.accepting || generatedSoundMaterial.accepting || clickAnalysis.running || selectionTranscription.running || independentEditor.busy || renderExporter.running || renderedSpectralWorkingCopy.running || assembly.processing || noiseProfile.running || !!rhythmCue.transfer
     readonly property bool canSaveProject: !processing || (externalReview.visible && externalReview.canKeepDialogueReview)
 
     function assistantContext(scope: string, includeTranscript: bool, expectedBase: var): var {
@@ -727,6 +727,7 @@ ApplicationWindow {
                 }
                 SoundAssemblyWorkspace {
                     id: assembly
+                    deliveryController: assemblyDeliveryController
                     reviewSourceRange: roughCutReview.focusedSourceRange
                     musicReviewVisible: roughCutReview.visible && !!roughCutReview.musicEdit
                     waveActionsEnabled: !window.processing

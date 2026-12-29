@@ -469,10 +469,10 @@ Item {
             stage = 25;
             break;
         case 27:
-            if (soundAssemblyController.running) return;
-            require(soundAssemblyController.hasResult, soundAssemblyController.errorText || "music delivery did not finish");
-            facts.delivery = soundAssemblyController.outputPath;
-            facts.stemCount = soundAssemblyController.stemCount;
+            if (assembly.deliveryController.running) return;
+            require(assembly.deliveryController.hasResult, assembly.deliveryController.errorText || "music delivery did not finish");
+            facts.delivery = assembly.deliveryController.outputPath;
+            facts.stemCount = assembly.deliveryController.stemCount;
             finish();
             break;
         case 29:

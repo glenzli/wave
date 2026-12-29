@@ -25,7 +25,7 @@ Rectangle {
         ? strip.volumeAutomation : ({enabled: false, points: []})
     readonly property var points: automation.points
     readonly property int pointLimit: workspace.volumeAutomationPointLimit
-    readonly property bool editable: !!strip && !soundAssemblyController.running
+    readonly property bool editable: !!strip && !workspace.processing
     readonly property real scrollPosition: workspace.scrollPosition
     readonly property real pixelsPerSecond: workspace.pixelsPerSecond
     readonly property int minimumGain: -9600

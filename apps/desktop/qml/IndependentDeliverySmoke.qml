@@ -16,6 +16,8 @@ Item {
     readonly property bool longInterview: phase === "delivery-long"
     readonly property bool batchValidation: phase.startsWith("delivery-batch-")
     readonly property bool cancelValidation: phase.startsWith("delivery-export-cancel-")
+    readonly property bool transportDuringDelivery: phase.startsWith("delivery-export-transport")
+    readonly property var delivery: assembly.deliveryDialog.exporter
     readonly property bool singleValidation: phase.startsWith("delivery-single-")
     property var batchSources: []
     readonly property var outputs: longInterview ? [
@@ -95,6 +97,100 @@ Item {
         return sample;
     }
     function finish() { reportJson = JSON.stringify({ok: true, facts: facts}); }
+
+    function playDeliveryCue(target: int): void {
+        const play = findItem(assembly, "assemblyPreviewButton");
+        require(play?.enabled, "the Preview button is disabled during delivery");
+        assembly.seekTo(target);
+        samplePosition = target;
+        player.armFirstDeviceReadTiming(target * 48);
+        player.armAuditionContinuityCheck(target * 48);
+        sampleWall = Date.now();
+        play.clicked();
+    }
+
+    function deliveryTransportStep(): void {
+        const render = delivery;
+        const idle = phase.endsWith("-idle");
+        const cancel = phase.endsWith("-cancel");
+        require(!render.errorText && !player.errorText, render.errorText || player.errorText);
+        switch (stage) {
+        case 0: {
+            if (!shell.ready || independentEditor.busy) return;
+            shell.showMultitrack();
+            require(assembly.totalClipCount() === 344 && assembly.durationMillis === 2700000 && !player.active,
+                "delivery transport needs a cold 45-minute interview");
+            facts.playbacks = [];
+            if (!idle) {
+                require(shell.exportAudio(), "could not open the normal delivery dialog");
+                const dialog = assembly.deliveryDialog;
+                require(dialog.applyPreset("master"), "the WAV master preset is unavailable");
+                dialog.destination = url("Concurrent master.wav");
+                facts.revision = dialog.revision.revisionId;
+                deliveryStarted = Date.now();
+                require(dialog.requestExport() && render.exporting && shell.processing,
+                    "full-length delivery did not start");
+                const gain = assembly.tracks[0].gainCentibels;
+                assembly.setTrackValue(0, "gainCentibels", gain - 250);
+                require(assembly.tracks[0].gainCentibels === gain, "delivery lost its edit guard");
+                facts.editGuarded = true;
+            }
+            playDeliveryCue(2684000);
+            stage = 200;
+            return;
+        }
+        case 200:
+        case 201: {
+            require((idle || render.exporting) && Date.now() - sampleWall < 18000,
+                "the device did not reach the requested cue during delivery");
+            const first = player.firstDeviceReadWallMillis();
+            if (!first || Date.now() - first < 550) return;
+            require(player.playing && player.firstDeviceReadStartFrame() === samplePosition * 48
+                && player.position > samplePosition, "playback reached the wrong cue");
+            const device = player.finishAuditionContinuityCheck();
+            require(device.missing_frames === 0, "the device ran out of frames during delivery");
+            facts.playbacks.push({targetMillis: samplePosition, firstDeviceFrame: player.firstDeviceReadStartFrame(),
+                firstDeviceMillis: first - sampleWall, device});
+            if (stage === 200) {
+                const stop = findItem(assembly, "stopAssemblyTransport");
+                require(stop?.enabled, "the timeline Stop control is unavailable");
+                const before = Date.now();
+                stop.clicked();
+                facts.stopMillis = Date.now() - before;
+                require(!player.active && (idle || render.exporting),
+                    "stopping playback cancelled delivery");
+                playDeliveryCue(12000);
+                stage = 201;
+                return;
+            }
+            if (idle) {
+                finish();
+                return;
+            }
+            samplePosition = player.position;
+            player.armAuditionContinuityCheck();
+            if (cancel) requestDeliveryCancel();
+            stage = 202;
+            return;
+        }
+        case 202:
+            require(player.playing && player.position >= samplePosition, "delivery interrupted playback");
+            if (render.running || player.position < samplePosition + 150) return;
+            facts.finish = player.finishAuditionContinuityCheck();
+            require(facts.finish.missing_frames === 0 && assembly.document.revisionId === facts.revision,
+                "delivery changed playback or project revision");
+            require(cancel ? render.exportCancelled && !render.hasResult : render.hasResult,
+                "delivery reported the wrong outcome");
+            facts.exportMillis = Date.now() - deliveryStarted;
+            facts.exportCancelled = render.exportCancelled;
+            facts.output = render.outputPath;
+            facts.previewReusedSources = soundAssemblyController.reusedSourceCount;
+            facts.deliveryReusedSources = render.reusedSourceCount;
+            finish();
+            return;
+        }
+    }
+
     function batchStep() {
         switch (stage) {
         case 0:
@@ -174,19 +270,19 @@ Item {
         stage = 100;
     }
     function requestDeliveryCancel() {
-        const control = findItem(assembly, "cancelAssemblyDelivery") || findItem(assembly, "assemblyPreviewButton");
+        const control = findItem(assembly, "cancelAssemblyDelivery");
         require(control?.enabled, "the export has no active cancel control");
         const started = Date.now();
         control.clicked();
-        facts.cancel = {requestMs: Date.now() - started, waitingForAcknowledgement: soundAssemblyController.running};
+        facts.cancel = {requestMs: Date.now() - started, waitingForAcknowledgement: delivery.running};
     }
 
     Connections {
-        target: soundAssemblyController
+        target: smoke.delivery
         function onProgressChanged() {
             const threshold = smoke.phase.endsWith("late") ? 1 : 0.25;
             if (smoke.cancelValidation && smoke.stage === 111 && !smoke.facts.cancel
-                    && soundAssemblyController.running && soundAssemblyController.progress >= threshold) {
+                    && smoke.delivery.running && smoke.delivery.progress >= threshold) {
                 try { smoke.requestDeliveryCancel(); }
                 catch (error) { smoke.reportJson = JSON.stringify({ok: false, stage: smoke.stage, error: String(error), facts: smoke.facts}); }
             }
@@ -194,7 +290,7 @@ Item {
     }
 
     function exportCancellationStep() {
-        const render = soundAssemblyController;
+        const render = delivery;
         switch (stage) {
         case 0:
             if (!shell.ready || independentEditor.busy) return;
@@ -205,8 +301,8 @@ Item {
             stage = 110;
             return;
         case 110: {
-            if (render.errorText) throw new Error(render.errorText);
-            if (!player.playing || render.running) return;
+            if (soundAssemblyController.errorText) throw new Error(soundAssemblyController.errorText);
+            if (!player.playing || soundAssemblyController.running) return;
             player.armAuditionContinuityCheck();
             samplePosition = player.position;
             require(assembly.exportMix(interviewRange), "could not open the Wave export dialog");
@@ -295,8 +391,10 @@ Item {
     function step() {
         if (batchValidation) { batchStep(); return; }
         if (cancelValidation) { exportCancellationStep(); return; }
+        if (transportDuringDelivery) { deliveryTransportStep(); return; }
         if (singleValidation) { singleDeliveryStep(); return; }
-        const exporter = soundAssemblyController;
+        const exporter = delivery;
+        const preview = soundAssemblyController;
         switch (stage) {
         case 0:
             if (!shell.ready || independentEditor.busy) return;
@@ -455,7 +553,7 @@ Item {
             break;
         }
         case 20:
-            require(!player.errorText && !exporter.errorText, player.errorText || exporter.errorText);
+            require(!player.errorText && !preview.errorText, player.errorText || preview.errorText);
             if (!player.playing || !player.firstDeviceReadWallMillis() || !assembly.previewCurrent) return;
             sampleFrames();
             stage = 21;
@@ -503,7 +601,7 @@ Item {
             stage = 24;
             break;
         case 24:
-            require(!player.errorText && !exporter.errorText, player.errorText || exporter.errorText);
+            require(!player.errorText && !preview.errorText, player.errorText || preview.errorText);
             if (!releaseDeviceArmed || !player.firstDeviceReadWallMillis() || !player.playing
                 || !assembly.previewCurrent || player.position < releasePosition + 80) return;
             facts.resumedAfterCommit = true;
@@ -584,7 +682,7 @@ Item {
             stage = 5;
             break;
         case 40:
-            require(!player.errorText && !exporter.errorText, player.errorText || exporter.errorText);
+            require(!player.errorText && !preview.errorText, player.errorText || preview.errorText);
             if (!player.playing || !player.firstDeviceReadWallMillis() || !assembly.previewCurrent) return;
             facts.sectionFirstDeviceMillis = player.firstDeviceReadWallMillis() - tailStarted;
             gestures = 0;
@@ -622,22 +720,22 @@ Item {
             assembly.seekTo(2684000);
             viewport.contentX = Math.max(0, assembly.laneXAtTime(2684000) - 240);
             player.armFirstDeviceReadTiming();
-            facts.tailPreparingBeforePlay = exporter.preparingPlayback;
+            facts.tailPreparingBeforePlay = preview.preparingPlayback;
             tailStarted = Date.now();
             assembly.togglePlayback();
             facts.tailPlayCallMillis = Date.now() - tailStarted;
-            facts.tailPreparingAfterPlay = exporter.preparingPlayback;
+            facts.tailPreparingAfterPlay = preview.preparingPlayback;
             stage = 44;
             break;
         case 44: {
-            require(!player.errorText && !exporter.errorText, player.errorText || exporter.errorText);
+            require(!player.errorText && !preview.errorText, player.errorText || preview.errorText);
             if (!player.playing || !player.firstDeviceReadWallMillis() || player.position < 2684060) return;
             facts.tailFirstDeviceMillis = player.firstDeviceReadWallMillis() - tailStarted;
-            facts.tailPreparationWasRunning = exporter.preparingPlayback;
+            facts.tailPreparationWasRunning = preview.preparingPlayback;
             const stop = findItem(assembly, "stopAssemblyTransport");
             require(stop && stop.enabled, "the timeline Stop control is unavailable");
             stop.clicked();
-            require(!player.active && !exporter.preparingPlayback && assembly.playheadMillis === 0,
+            require(!player.active && !preview.preparingPlayback && assembly.playheadMillis === 0,
                 "stopping the transport left a pending playback preparation");
             assembly.selectClip(interviewTrack, interviewClip);
             const muted = !!assembly.clipById(interviewClip).muted;

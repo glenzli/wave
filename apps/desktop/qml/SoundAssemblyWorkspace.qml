@@ -13,6 +13,9 @@ import "WaveRoughCut.js" as RoughCut
 Rectangle {
     id: workspace
 
+    required property var deliveryController
+    readonly property bool processing: soundAssemblyController.running || deliveryController.running
+    readonly property real operationProgress: deliveryController.running ? deliveryController.progress : soundAssemblyController.progress
     readonly property bool independentMode: backend.independentEditing === true
     property var document: ({})
     property var assemblies: []
@@ -75,9 +78,9 @@ Rectangle {
     property string errorText: ""
     property bool memorySavedNotice: false
     readonly property string noticeText: memorySavedNotice ? qsTr("This version is now in your memory library.")
-        : soundAssemblyController.exportCancelled ? qsTr("Export cancelled.")
-        : soundAssemblyController.hasResult && soundAssemblyController.stemCount > 0
-            ? qsTr("Exported %1 audio files to %2").arg(soundAssemblyController.stemCount).arg(soundAssemblyController.outputPath) : ""
+        : deliveryController.exportCancelled ? qsTr("Export cancelled.")
+        : deliveryController.hasResult && deliveryController.stemCount > 0
+            ? qsTr("Exported %1 audio files to %2").arg(deliveryController.stemCount).arg(deliveryController.outputPath) : ""
     property bool sourcesVisible: false
     property bool inspectorVisible: true
     property bool inspectorSpaceAvailable: true
@@ -114,7 +117,7 @@ Rectangle {
     onPreviewKeyChanged: { if (playbackOwned && !publishingLiveMix) stopPlayback(); }
     property real previewStartMillis: 0
     readonly property bool previewCurrent: soundAssemblyController.hasPreview && previewDocumentJson === previewKey
-    readonly property bool transportBusy: soundAssemblyController.running && !soundAssemblyController.preparingPlayback && !soundAssemblyController.exporting
+    readonly property bool transportBusy: soundAssemblyController.running && !soundAssemblyController.preparingPlayback
     readonly property bool previewBuffering: playbackOwned && player.playing && player.buffering
     readonly property real scrollPosition: timelineFlick.contentX
     readonly property real laneViewportWidth: Math.max(1, timelineFlick.width - trackHeaderWidth)
@@ -276,7 +279,7 @@ Rectangle {
 
     function openAssembly(assemblyId: string): void {
         commitFocusedInput();
-        if (dirty && !saveRevision())
+        if (deliveryController.running || (dirty && !saveRevision()))
             return;
         soundAssemblyController.cancel();
         materialPlayer.stop();
@@ -297,7 +300,7 @@ Rectangle {
     }
 
     function archiveCurrentAssembly(): void {
-        if (!hasDocument) return;
+        if (!hasDocument || processing) return;
         if (backend.archiveSoundAssembly(document.id)) {
             stopPlayback();
             document = ({});
@@ -363,6 +366,7 @@ Rectangle {
 
     function reloadLatestRevision(): void {
         // Called only after explicit confirmation. A failed read retains the draft.
+        if (deliveryController.running) return;
         soundAssemblyController.cancel();
         materialPlayer.stop();
         loadRevision(backend.soundAssembly(document.id));
@@ -378,7 +382,7 @@ Rectangle {
     }
 
     function mutate(callback: var): void {
-        if (!hasDocument || soundAssemblyController.running)
+        if (!hasDocument || processing)
             return;
         const next = copyAssembly(document);
         callback(next);
@@ -405,7 +409,7 @@ Rectangle {
     }
 
     function previewTrackValue(trackIndex: int, key: string, value: var): void {
-        if (!previewCurrent || !playbackOwned || !player.active) return;
+        if (processing || !previewCurrent || !playbackOwned || !player.active) return;
         const next = copyAssembly(document);
         next.tracks[trackIndex][key] = value;
         soundAssemblyController.updatePreviewMix(next, true);
@@ -452,7 +456,7 @@ Rectangle {
     }
 
     function addMarker(useSelection: bool): void {
-        if (!hasDocument || soundAssemblyController.running || markers.length >= 256 || (useSelection && !editingRange)) return;
+        if (!hasDocument || processing || markers.length >= 256 || (useSelection && !editingRange)) return;
         const marker = {id: backend.newAssemblyObjectId(), name: (useSelection ? qsTr("Range %1") : qsTr("Marker %1")).arg(markers.length + 1),
                         startMillis: Math.round(useSelection ? editingRange.start : playheadMillis)};
         if (useSelection) marker.endMillis = Math.round(editingRange.end);
@@ -583,7 +587,7 @@ Rectangle {
 
     function restoreHistoryRevision(revision: var): void {
         commitFocusedInput();
-        if (!hasDocument || !revision || revision.id!==document.id || soundAssemblyController.running)
+        if (!hasDocument || !revision || revision.id!==document.id || processing)
             return;
         if (authoredJson(revision)===authoredJson(document)) return;
         pushUndo();
@@ -612,9 +616,10 @@ Rectangle {
     }
 
     function exportMix(range: var): bool {
+        if (!hasDocument || processing) return false;
         commitFocusedInput();
         const revision = dirty ? saveRevision() : document;
-        if (!hasDocument || !revision || soundAssemblyController.running)
+        if (!revision)
             return false;
         exportDialog.revision = clone(revision);
         exportDialog.timeRange = range ? clone(range) : null;
@@ -623,6 +628,7 @@ Rectangle {
     }
 
     function keepMemory(): void {
+        if (processing) return;
         commitFocusedInput();
         materialPlayer.stop();
         const revision = dirty ? saveRevision() : document;
@@ -733,7 +739,7 @@ Rectangle {
     }
 
     function applySelectionResult(result: var): bool {
-        if (!hasDocument || soundAssemblyController.running) return false;
+        if (!hasDocument || processing) return false;
         if (result.error) {
             const messages = {capacity: qsTr("This edit would exceed the %1-clip limit.").arg(clipLimit),
                 automationCapacity: qsTr("This edit would exceed the automation point limit."),
@@ -771,7 +777,7 @@ Rectangle {
 
     function applyVolumeAutomation(stripId: string, lane: var, isBus: bool): void {
         const index = (isBus ? buses : tracks).findIndex(strip => strip.id === stripId);
-        if (!hasDocument || soundAssemblyController.running || index < 0)
+        if (!hasDocument || processing || index < 0)
             return;
         const position = playheadMillis;
         const resume = previewCurrent && playbackOwned && player.playing;
@@ -811,7 +817,7 @@ Rectangle {
     }
 
     function addMixBus(): string {
-        if (buses.length >= busLimit || !hasDocument || soundAssemblyController.running)
+        if (buses.length >= busLimit || !hasDocument || processing)
             return "";
         const id = backend.newAssemblyObjectId();
         mutate(next => {
@@ -863,7 +869,7 @@ Rectangle {
 
     function moveClip(trackIndex: int, clipId: string, timelineStartMillis: real): void {
         const location = clipLocation(clipId);
-        if (!location || soundAssemblyController.running) return;
+        if (!location || processing) return;
         const clip = tracks[location.trackIndex].clips[location.clipIndex];
         if (!selectedClipIds.includes(clipId)) selectClip(trackIndex, clipId);
         const moved = Selection.move(tracks, selectedClipIds, timelineStartMillis - clip.timelineStartMillis);
@@ -904,7 +910,7 @@ Rectangle {
 
     function copySelectedClips(): void {
         commitFocusedInput();
-        if (!hasDocument || soundAssemblyController.running) return;
+        if (!hasDocument || processing) return;
         const copied = Selection.copy(tracks, selectedClipIds);
         if (!copied) return;
         clipClipboard = copied;
@@ -913,7 +919,7 @@ Rectangle {
 
     function cutSelectedClips(): void {
         commitFocusedInput();
-        if (!hasDocument || soundAssemblyController.running) return;
+        if (!hasDocument || processing) return;
         const copied = Selection.copy(tracks, selectedClipIds);
         if (copied && applySelectionResult(Selection.remove(tracks, selectedClipIds))) {
             clipClipboard = copied;
@@ -1137,7 +1143,7 @@ Rectangle {
     }
 
     function adoptRoughCut(base: var, revision: var): bool {
-        if (!hasDocument || dirty || soundAssemblyController.running || !revision
+        if (!hasDocument || dirty || processing || !revision
             || base.revisionId !== document.revisionId || authoredJson(base) !== authoredJson(document)) return false;
         const authored = Object.assign({}, revision, savedRevisionBase);
         delete authored.clipSources;
@@ -1165,10 +1171,6 @@ Rectangle {
     }
     function togglePlayback(): void {
         commitFocusedInput();
-        if (soundAssemblyController.exporting) {
-            if (playbackOwned && previewCurrent && player.active) player.togglePause();
-            return;
-        }
         if (transportBusy) {
             pendingPreviewJson = "";
             soundAssemblyController.cancel();
@@ -1287,7 +1289,7 @@ Rectangle {
         const command = event.modifiers & (Qt.ControlModifier | Qt.MetaModifier);
         if (event.key === Qt.Key_Space && event.modifiers === Qt.NoModifier)
             togglePlayback();
-        else if (soundAssemblyController.running)
+        else if (processing)
             return;
         else if (event.key === Qt.Key_Escape && timeSelection)
             clearTimeSelection();
@@ -1536,7 +1538,7 @@ Rectangle {
                         source: "qrc:/EchoDesktop/icons/waveform.svg"
                         toolTipText: qsTr("Vox dubbing…")
                         visible: workspace.independentMode
-                        enabled: workspace.hasDocument && !soundAssemblyController.running
+                        enabled: workspace.hasDocument && !workspace.processing
                         onClicked: workspace.voxDubbingRequested()
                     }
                     EchoIconButton {
@@ -1544,12 +1546,13 @@ Rectangle {
                         source: "qrc:/EchoDesktop/icons/album.svg"
                         toolTipText: qsTr("Rhythm cues…")
                         visible: workspace.independentMode
-                        enabled: workspace.hasDocument && !soundAssemblyController.running
+                        enabled: workspace.hasDocument && !workspace.processing
                         onClicked: workspace.rhythmCueRequested()
                     }
                     Text {
-                        visible: soundAssemblyController.running
-                        text: qsTr("Preparing %1%").arg(Math.round(soundAssemblyController.progress * 100))
+                        visible: workspace.processing
+                        text: (workspace.deliveryController.running ? qsTr("Exporting %1%") : qsTr("Preparing %1%"))
+                            .arg(Math.round(workspace.operationProgress * 100))
                         color: Theme.textSecondary
                         font.pixelSize: Theme.fontMeta
                     }
@@ -1602,7 +1605,7 @@ Rectangle {
                     EchoButton {
                         visible: !workspace.independentMode
                         text: qsTr("Keep in memories")
-                        enabled: workspace.hasDocument && !soundAssemblyController.running
+                        enabled: workspace.hasDocument && !workspace.processing
                         onClicked: workspace.keepMemory()
                     }
 
@@ -1619,7 +1622,7 @@ Rectangle {
                         objectName: "assemblyHistoryButton"
                         source: "qrc:/EchoDesktop/icons/history.svg"
                         toolTipText: qsTr("Compare project versions")
-                        enabled: workspace.hasDocument && !soundAssemblyController.running
+                        enabled: workspace.hasDocument && !workspace.processing
                         onClicked: versionHistory.present()
                     }
 
@@ -1647,16 +1650,17 @@ Rectangle {
                     id: assemblyMenu
                     MenuItem {
                         text: qsTr("Mixdown…")
-                        enabled: workspace.hasDocument && !soundAssemblyController.running
+                        enabled: workspace.hasDocument && !workspace.processing
                         onTriggered: workspace.exportMix()
                     }
                     MenuItem {
                         text: qsTr("Export time selection…")
-                        enabled: !!workspace.selectedTimeRange && !soundAssemblyController.running
+                        enabled: !!workspace.selectedTimeRange && !workspace.processing
                         onTriggered: workspace.exportMix(workspace.selectedTimeRange)
                     }
                     MenuItem {
                         text: qsTr("Archive assembly")
+                        enabled: !workspace.processing
                         onTriggered: workspace.archiveCurrentAssembly()
                     }
                 }
@@ -1664,22 +1668,22 @@ Rectangle {
 
             RowLayout {
                 Layout.fillWidth: true
-                visible: soundAssemblyController.running
+                visible: workspace.processing
                 spacing: Theme.spaceSm
                 ProgressBar {
                     Layout.fillWidth: true
                     Layout.preferredHeight: 3
                     from: 0
                     to: 1
-                    value: soundAssemblyController.progress
+                    value: workspace.operationProgress
                 }
                 EchoButton {
                     objectName: "cancelAssemblyDelivery"
-                    visible: soundAssemblyController.exporting
-                    enabled: !soundAssemblyController.cancellingExport
+                    visible: workspace.deliveryController.exporting
+                    enabled: !workspace.deliveryController.cancellingExport
                     ghost: true
-                    text: soundAssemblyController.cancellingExport ? qsTr("Cancelling…") : qsTr("Cancel export")
-                    onClicked: soundAssemblyController.cancelExport()
+                    text: workspace.deliveryController.cancellingExport ? qsTr("Cancelling…") : qsTr("Cancel export")
+                    onClicked: workspace.deliveryController.cancelExport()
                 }
             }
 
@@ -1741,7 +1745,7 @@ Rectangle {
                         id: trackColumn
                         width: timelineFlick.contentWidth
                         spacing: 1
-                        enabled: !soundAssemblyController.running
+                        enabled: !workspace.processing
                         Repeater {
                             objectName: "assemblyTimelineTracks"
                             model: timelineTrackModel
@@ -1880,8 +1884,7 @@ Rectangle {
                               : workspace.playbackOwned && player.playing ? "qrc:/EchoDesktop/icons/pause.svg"
                               : "qrc:/EchoDesktop/icons/play.svg"
                         toolTipText: text
-                        enabled: workspace.hasDocument && (!soundAssemblyController.exporting
-                            || (workspace.playbackOwned && workspace.previewCurrent && player.active))
+                        enabled: workspace.hasDocument
                         buttonSize: Theme.transportPlaySize
                         iconSize: 18
                         focusPolicy: Qt.TabFocus
@@ -1928,7 +1931,7 @@ Rectangle {
                         source: "qrc:/EchoDesktop/icons/crop.svg"
                         toolTipText: qsTr("Select exact time range · Shift-drag the ruler")
                         accessibleName: qsTr("Select exact time range")
-                        enabled: workspace.durationMillis > 0 && !soundAssemblyController.running
+                        enabled: workspace.durationMillis > 0 && !workspace.processing
                         onClicked: {
                             const range = workspace.editingRange;
                             const start = Math.min(workspace.playheadMillis, Math.max(0, workspace.durationMillis - 1000));
@@ -1987,7 +1990,7 @@ Rectangle {
                         source: "qrc:/EchoDesktop/icons/play.svg"
                         toolTipText: qsTr("Preview selection range")
                         selected: workspace.previewSelection || workspace.previewMarkerId.length > 0
-                        enabled: !!workspace.editingRange && !soundAssemblyController.running
+                        enabled: !!workspace.editingRange && !workspace.processing
                         onClicked: {
                             const wasRange = workspace.previewSelection || workspace.previewMarkerId.length > 0;
                             workspace.previewMarkerId = "";
@@ -2035,13 +2038,13 @@ Rectangle {
             Layout.maximumWidth: Theme.editorInspectorWidth
             Layout.fillHeight: true
             workspace: workspace
-            renderController: soundAssemblyController
+            renderController: workspace.deliveryController
             waveforms: assemblyWaveforms.waveforms
         }
         SoundAssemblyMarkers {
             id: markerInspector
             visible: workspace.inspectorSpaceAvailable && workspace.markersVisible
-            enabled: workspace.hasDocument && !soundAssemblyController.running
+            enabled: workspace.hasDocument && !workspace.processing
             Layout.preferredWidth: Theme.editorInspectorWidth
             Layout.minimumWidth: Theme.editorInspectorWidth
             Layout.maximumWidth: Theme.editorInspectorWidth
@@ -2051,7 +2054,7 @@ Rectangle {
         AssemblyMixInspector {
             id: mixInspector
             visible: workspace.inspectorSpaceAvailable && workspace.mixerVisible && workspace.hasDocument
-            enabled: !soundAssemblyController.running
+            enabled: !workspace.processing
             Layout.preferredWidth: Theme.editorInspectorWidth
             Layout.minimumWidth: Theme.editorInspectorWidth
             Layout.maximumWidth: Theme.editorInspectorWidth
@@ -2093,7 +2096,7 @@ Rectangle {
         }
     }
 
-    AssemblyExportDialog { id:exportDialog; exporter:soundAssemblyController }
+    AssemblyExportDialog { id:exportDialog; exporter:workspace.deliveryController }
 
     Dialog {
         id: reloadConfirmation
@@ -2159,6 +2162,13 @@ Rectangle {
         target: backend
         function onAssetsChanged(): void {
             workspace.refreshLibraryAssets();
+        }
+    }
+    Connections {
+        target: workspace.deliveryController
+        function onStateChanged(): void {
+            if (workspace.deliveryController.errorText)
+                workspace.presentError(workspace.deliveryController.errorText);
         }
     }
     Connections {

@@ -39,7 +39,7 @@ A compatible local Infer Runtime with a Wave grant enables transcription, speech
 
 ## Try Wave or build from source
 
-The currently available preview package is for Apple silicon on macOS 26 or later. See [GitHub Releases](https://github.com/glenzli/wave/releases) for downloads and signing details. Building from source produces a Debug version for local use.
+Download the DMG for Apple silicon on macOS 26 or later from the [Wave 0.2.0 release](https://github.com/glenzli/wave/releases/tag/v0.2.0). Check the download against the published SHA-256 checksum, open the disk image and drag Wave into Applications. The app is ad hoc signed and the package has no Apple notarization. The source build commands below produce a Debug build for local use.
 
 To get started, import audio, switch to the multitrack workspace and save a `.wave` project. Choose a master or complete delivery in the export dialog. The progress display identifies the revision being rendered. Editing, mixing and export run locally in Wave. Optional AI features use the local tools and permissions you configure.
 

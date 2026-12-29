@@ -39,7 +39,7 @@ Wave 是一款非破坏性音频编辑器。可以用波形和频谱修整一段
 
 ## 试用与从源码构建
 
-当前提供的预览安装包适用于 Apple Silicon 上的 macOS 26 或更新版本。下载和签名说明见 [GitHub 发布页](https://github.com/glenzli/wave/releases)。从源码构建会生成用于本机试用的 Debug 版。
+从 [Wave 0.2.0 发布页](https://github.com/glenzli/wave/releases/tag/v0.2.0) 下载适用于 Apple Silicon 和 macOS 26 或更新版本的 DMG。用发布页提供的 SHA-256 校验值核对下载文件，再打开磁盘映像，将 Wave 拖入「应用程序」。应用采用 ad-hoc 签名，交付包未经过 Apple 公证。下方的源码构建命令生成用于本机试用的 Debug 版。
 
 首次使用时可以导入音频，切换到多轨编排并保存为 `.wave`。从导出对话框选择母带或完整交付，进度会显示正在导出的修订号。核心编辑、混音和导出在 Wave 内运行，AI 功能使用你配置的本机工具与授权。
 

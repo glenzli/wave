@@ -428,22 +428,29 @@ Item {
         id: tab
         implicitHeight: Theme.workbenchBarHeight
         padding: Theme.spaceSm
-        background: Rectangle {
-            color: tab.hovered ? Theme.surfaceSubtle : Theme.transparent
+        background: Item {
             Rectangle {
-                anchors.horizontalCenter: parent.horizontalCenter
-                anchors.bottom: parent.bottom
-                width: Math.min(64, tab.implicitContentWidth + 12)
-                height: 2
-                visible: tab.checked
-                color: Theme.accent
+                anchors.centerIn: parent
+                width: Math.min(parent.width - 8, Math.max(64, tab.implicitContentWidth + 28))
+                height: Theme.compactControlHeight
+                radius: Theme.controlRadius
+                color: tab.checked
+                    ? (tab.down ? Theme.selectedControlPressed : tab.hovered ? Theme.selectedControlHover : Theme.selectedControlSurface)
+                    : tab.down ? Theme.buttonGhostPressed : tab.hovered ? Theme.buttonGhostHover : Theme.transparent
+                Behavior on color {
+                    enabled: tab.enabled && !tab.down
+                    ColorAnimation { duration: Theme.controlHoverMillis; easing.type: Easing.OutCubic }
+                }
+                border.width: tab.visualFocus ? 2 : 0
+                border.color: Theme.focusRing
             }
         }
         contentItem: Text {
             text: tab.text
-            color: tab.checked ? Theme.textPrimary : Theme.textMuted
+            color: tab.checked ? Theme.accentSelectionText : Theme.textSecondary
             font.pixelSize: Theme.fontBody
             font.weight: tab.checked ? Font.DemiBold : Font.Medium
+            renderType: Theme.controlTextRenderType
             horizontalAlignment: Text.AlignHCenter
             verticalAlignment: Text.AlignVCenter
         }

@@ -44,6 +44,7 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
+#include <QFont>
 #include <QGuiApplication>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -80,6 +81,18 @@ int main(int argc, char* argv[]) {
     }
 #endif
     QGuiApplication application(argc, argv);
+#if defined(Q_OS_MACOS)
+    // Match the system UI stack used by the companion apps. Keeping the
+    // system family first preserves Latin text and gives Han glyphs the
+    // named PingFang faces at the requested weight.
+    auto interface_font = QGuiApplication::font();
+    auto interface_families = interface_font.families();
+    if (!interface_families.contains(QStringLiteral("PingFang SC"))) {
+        interface_families.append(QStringLiteral("PingFang SC"));
+        interface_font.setFamilies(interface_families);
+        QGuiApplication::setFont(interface_font);
+    }
+#endif
     QGuiApplication::setApplicationName(QStringLiteral("Wave"));
     QGuiApplication::setOrganizationName(QStringLiteral("Wave"));
     qputenv("QT_QUICK_CONTROLS_STYLE", "Basic");
@@ -479,6 +492,16 @@ int main(int argc, char* argv[]) {
             auto* timer = new QTimer(root);
             timer->setInterval(200);
             QObject::connect(timer, &QTimer::timeout, root, [root, reportPath, review, adoption] {
+                const QString capture_path =
+                    root->property("independentSmokeCapturePath").toString();
+                if (!capture_path.isEmpty()) {
+                    auto* const window = qobject_cast<QQuickWindow*>(root);
+                    root->setProperty(
+                        "independentSmokeCaptureSucceeded",
+                        window && window->grabWindow().save(capture_path)
+                    );
+                    root->setProperty("independentSmokeCapturePath", QString());
+                }
                 const int stage = root->property("independentSmokeStage").toInt();
                 if ((stage == 3 || stage == 6)
                     && !QFile::exists(reportPath + QStringLiteral(".%1.png").arg(stage))) {

@@ -16,6 +16,7 @@ class PreparedPcmSource {
     ~PreparedPcmSource();
 
     void publish_bytes(std::uint64_t size);
+    void publish_window(std::uint64_t begin, std::uint64_t end);
     void finish(std::string cached_path = {});
     void fail();
 
@@ -23,7 +24,11 @@ class PreparedPcmSource {
         return staging_path_;
     }
     std::string read_path(const OfflineRenderCallbacks& callbacks) const;
-    void wait_for_bytes(std::uint64_t size, const OfflineRenderCallbacks& callbacks) const;
+    void wait_for_bytes(
+        std::uint64_t begin,
+        std::uint64_t end,
+        const OfflineRenderCallbacks& callbacks
+    ) const;
 
   private:
     const std::string staging_path_;
@@ -31,6 +36,8 @@ class PreparedPcmSource {
     mutable std::condition_variable changed_;
     std::string cached_path_;
     std::uint64_t available_bytes_ = 0;
+    std::uint64_t window_begin_ = 0;
+    std::uint64_t window_end_ = 0;
     mutable std::uint64_t next_notification_byte_ = 0;
     bool finished_ = false;
     bool failed_ = false;

@@ -11,24 +11,31 @@ Button {
     property string toolTipText: ""
     property string accessibleName: toolTipText
     property bool selected: checkable && checked
-    property color selectedSurfaceColor: Theme.accentSurfaceQuiet
+    property bool primary: false
+    property bool showLabel: false
+    property color selectedSurfaceColor: Theme.selectedControlSurface
     property color selectedIconColor: Theme.accentSelectionText
     property color hoverSurfaceColor: Theme.buttonGhostHover
-    property int iconSize: 16
+    property int iconSize: Theme.controlIconSize
     property int buttonSize: Theme.compactControlHeight
     property int cornerRadius: Theme.compactControlRadius
 
-    implicitWidth: buttonSize
+    implicitWidth: showLabel ? Math.max(buttonSize, implicitContentWidth + leftPadding + rightPadding) : buttonSize
     implicitHeight: buttonSize
     hoverEnabled: true
     padding: 0
     focusPolicy: Qt.NoFocus
-    display: AbstractButton.IconOnly
+    horizontalPadding: showLabel ? Theme.spaceSm : 0
+    display: showLabel ? AbstractButton.TextBesideIcon : AbstractButton.IconOnly
+    font.pixelSize: Theme.fontBody
+    font.weight: Font.DemiBold
+    palette.buttonText: enabled ? Theme.textPrimary : Theme.textDisabled
     icon.source: control.source
     icon.width: control.iconSize
     icon.height: control.iconSize
     icon.color: !control.enabled ? Theme.textDisabled
-        : control.selected ? control.selectedIconColor : Theme.textSecondary
+        : control.primary ? Theme.primaryControlText
+        : control.selected ? control.selectedIconColor : Theme.controlIconInk
 
     EchoToolTip {
         hovered: control.hovered && !control.down
@@ -39,19 +46,25 @@ Button {
 
     background: Rectangle {
         radius: cornerRadius
-        Behavior on color { ColorAnimation { duration: 100 } }
+        border.width: control.visualFocus ? 2 : 0
+        border.color: Theme.focusRing
+        Behavior on color {
+            enabled: control.enabled && !control.down
+            ColorAnimation { duration: Theme.controlHoverMillis; easing.type: Easing.OutCubic }
+        }
         color: {
             if (!control.enabled) {
-                return Theme.transparent
+                return control.primary ? Theme.controlQuiet : Theme.transparent
             }
-            if (control.down || control.checked) {
-                return control.selected ? Theme.accentSurface
-                                        : Theme.buttonGhostPressed
-            }
-            if (control.hovered) {
-                return control.selected ? Theme.accentSurface : control.hoverSurfaceColor
-            }
-            return control.selected ? control.selectedSurfaceColor : Theme.transparent
+            if (control.primary)
+                return control.down ? Theme.primaryControlPressed
+                    : control.hovered ? Theme.primaryControlHover : Theme.primaryControl
+            if (control.selected)
+                return control.down ? Theme.selectedControlPressed
+                    : control.hovered ? Theme.selectedControlHover : control.selectedSurfaceColor
+            if (control.down || control.checked)
+                return Theme.buttonGhostPressed
+            return control.hovered ? control.hoverSurfaceColor : Theme.transparent
         }
     }
 }

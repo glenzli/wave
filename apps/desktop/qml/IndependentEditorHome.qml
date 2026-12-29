@@ -1,4 +1,4 @@
-//! Standalone start page: one action row and a bounded, direct recent-project list.
+//! Wave's welcome page, with editing actions and a bounded recent-project list.
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
@@ -13,104 +13,291 @@ Item {
     signal openProjectRequested()
     signal generationRequested(var anchor)
 
-    ColumnLayout {
-        id: content
+    RowLayout {
         anchors.centerIn: parent
-        width: Math.min(780, home.width - 64)
-        height: Math.min(500, home.height - 56)
-        spacing: 0
-        Text { text: qsTr("Sound editing"); color: Theme.textPrimary; font.pixelSize: 24; font.weight: Font.DemiBold }
-        Text { Layout.topMargin: 8; text: qsTr("Drop audio here, or pick up where you left off."); color: Theme.textMuted; font.pixelSize: Theme.fontBody }
-        RowLayout {
-            id: actions
-            objectName: "editorStartActions"
-            Layout.fillWidth: true; Layout.topMargin: 20; Layout.bottomMargin: 24
-            spacing: Theme.spaceSm
-            Repeater {
-                model: [
-                    {key: "audio", title: qsTr("Open audio…"), detail: qsTr("Edit, repair or arrange"), icon: "waveform"},
-                    {key: "record", title: qsTr("Record audio…"), detail: qsTr("Capture a new source"), icon: "mic"},
-                    {key: "project", title: qsTr("Open project…"), detail: qsTr("Continue a Wave or Echo project"), icon: "folder"},
-                    {key: "generation", title: qsTr("Generate a sound…"), detail: qsTr("Sound effects, backgrounds or narration"), icon: "sparkles"}
-                ]
-                delegate: AbstractButton {
-                    id: action
-                    required property var modelData
-                    objectName: "editorStart-" + modelData.key
-                    Layout.fillWidth: true; Layout.preferredWidth: 1
-                    implicitHeight: 64
-                    enabled: modelData.key !== "generation" || home.generationAvailable
-                    Accessible.name: modelData.title
-                    Accessible.role: Accessible.Button
-                    onClicked: {
-                        if (modelData.key === "audio") home.openAudioRequested();
-                        else if (modelData.key === "record") home.recordRequested();
-                        else if (modelData.key === "project") home.openProjectRequested();
-                        else home.generationRequested(action);
+        width: Math.max(0, Math.min(896, home.width - 64))
+        spacing: 40
+
+        ColumnLayout {
+            Layout.fillWidth: true
+            Layout.preferredWidth: 1
+            Layout.alignment: Qt.AlignTop
+            spacing: Theme.spaceMd
+
+            RowLayout {
+                spacing: Theme.spaceMd
+                Rectangle {
+                    Layout.preferredWidth: 44
+                    Layout.preferredHeight: 44
+                    radius: Theme.panelRadius
+                    color: Theme.surfaceSubtle
+                    EchoIcon {
+                        anchors.centerIn: parent
+                        source: "qrc:/EchoDesktop/icons/waveform.svg"
+                        size: 26
+                        color: Theme.textPrimary
                     }
-                    background: Rectangle {
-                        color: action.down ? Theme.accentSurface : action.hovered ? Theme.accentSurfaceQuiet : Theme.panelRaised
-                        radius: Theme.panelRadius
-                        border.color: action.activeFocus ? Theme.focusRing : action.hovered ? Theme.borderStrong : Theme.border
+                }
+                Text {
+                    text: "Wave"
+                    color: Theme.textPrimary
+                    font.pixelSize: 34
+                    font.weight: Theme.documentTitleWeight
+                    renderType: Theme.controlTextRenderType
+                }
+            }
+            Text {
+                text: qsTr("Drop audio here, or pick up where you left off.")
+                Layout.fillWidth: true
+                Layout.bottomMargin: Theme.spaceLg
+                wrapMode: Text.Wrap
+                color: Theme.textMuted
+                font.pixelSize: Theme.fontReading
+                renderType: Theme.controlTextRenderType
+            }
+            StartAction {
+                objectName: "editorStart-audio"
+                Layout.fillWidth: true
+                primary: true
+                text: qsTr("Open audio…")
+                detail: qsTr("Edit, repair or arrange")
+                glyph: "waveform"
+                onClicked: home.openAudioRequested()
+            }
+            StartAction {
+                objectName: "editorStart-project"
+                Layout.fillWidth: true
+                text: qsTr("Open project…")
+                detail: qsTr("Continue a Wave or Echo project")
+                glyph: "folder"
+                onClicked: home.openProjectRequested()
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Theme.spaceMd
+                StartAction {
+                    objectName: "editorStart-record"
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 1
+                    compact: true
+                    text: qsTr("Record audio…")
+                    detail: qsTr("Capture a new source")
+                    glyph: "mic"
+                    onClicked: home.recordRequested()
+                }
+                StartAction {
+                    id: generateAction
+                    objectName: "editorStart-generation"
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 1
+                    compact: true
+                    text: qsTr("Generate a sound…")
+                    detail: qsTr("Sound effects, backgrounds or narration")
+                    glyph: "sparkles"
+                    enabled: home.generationAvailable
+                    onClicked: home.generationRequested(generateAction)
+                }
+            }
+        }
+
+        Rectangle {
+            objectName: "editorRecentCard"
+            Layout.fillWidth: true
+            Layout.preferredWidth: 1
+            Layout.preferredHeight: 408
+            Layout.alignment: Qt.AlignTop
+            radius: Theme.cardRadius
+            color: Theme.panelRaised
+            border.color: Theme.border
+
+            ColumnLayout {
+                anchors.fill: parent
+                anchors.margins: 20
+                spacing: Theme.spaceMd
+
+                RowLayout {
+                    spacing: Theme.spaceSm
+                    EchoIcon {
+                        source: "qrc:/EchoDesktop/icons/clock.svg"
+                        size: 19
+                        color: Theme.textSecondary
                     }
-                    contentItem: RowLayout {
-                        anchors.fill: parent; anchors.margins: Theme.spaceMd; spacing: Theme.spaceSm
-                        EchoIcon { source: "qrc:/EchoDesktop/icons/" + action.modelData.icon + ".svg"; size: 18; color: action.enabled ? Theme.textSecondary : Theme.textDisabled }
-                        ColumnLayout {
-                            Layout.fillWidth: true; spacing: Theme.spaceXs
-                            Text { Layout.fillWidth: true; text: action.modelData.title; elide: Text.ElideRight; color: action.enabled ? Theme.textPrimary : Theme.textDisabled; font.pixelSize: 13; font.weight: Font.Medium }
-                            Text { Layout.fillWidth: true; text: action.modelData.detail; elide: Text.ElideRight; color: Theme.textMuted; font.pixelSize: Theme.fontMeta }
+                    Text {
+                        text: qsTr("Recent projects")
+                        color: Theme.textPrimary
+                        font.pixelSize: 17
+                        font.weight: Font.DemiBold
+                        renderType: Theme.controlTextRenderType
+                    }
+                }
+
+                ListView {
+                    id: recentList
+                    objectName: "editorRecentProjects"
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    clip: true
+                    spacing: 2
+                    boundsBehavior: Flickable.StopAtBounds
+                    model: home.projects
+                    ScrollBar.vertical: ScrollBar {}
+                    delegate: AbstractButton {
+                        id: row
+                        required property var modelData
+                        required property int index
+                        readonly property bool recovery: modelData.kind === "recovery"
+                        readonly property string dateText: Qt.formatDateTime(new Date(Number(modelData.modifiedMillis)), "yyyy/MM/dd hh:mm")
+                        objectName: "editorRecentProject-" + index
+                        width: recentList.width
+                        height: 54
+                        horizontalPadding: Theme.spaceSm
+                        verticalPadding: 0
+                        hoverEnabled: true
+                        Accessible.name: modelData.title + " · " + (recovery ? qsTr("Recoverable edit") : qsTr("Saved project")) + " · " + dateText
+                        onClicked: home.controller.openRecentProject(modelData.path, recovery)
+                        background: Rectangle {
+                            color: row.down ? Theme.buttonGhostPressed : row.hovered ? Theme.buttonGhostHover : Theme.transparent
+                            radius: Theme.controlRadius
+                            border.width: row.visualFocus ? 2 : 0
+                            border.color: Theme.focusRing
+                            Behavior on color {
+                                enabled: row.enabled && !row.down
+                                ColorAnimation { duration: Theme.controlHoverMillis; easing.type: Easing.OutCubic }
+                            }
+                        }
+                        contentItem: RowLayout {
+                            spacing: Theme.spaceSm
+                            Rectangle {
+                                Layout.preferredWidth: 32
+                                Layout.preferredHeight: 32
+                                radius: Theme.controlRadius
+                                color: row.recovery ? Theme.warningSurface : Theme.surfaceSubtle
+                                EchoIcon {
+                                    anchors.centerIn: parent
+                                    source: row.recovery ? "qrc:/EchoDesktop/icons/history.svg" : "qrc:/EchoDesktop/icons/waveform.svg"
+                                    size: 16
+                                    color: row.recovery ? Theme.warningText : Theme.textSecondary
+                                }
+                            }
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 3
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: row.modelData.title
+                                    textFormat: Text.PlainText
+                                    elide: Text.ElideRight
+                                    color: Theme.textPrimary
+                                    font.pixelSize: Theme.fontReading
+                                    font.weight: Font.Medium
+                                    renderType: Theme.controlTextRenderType
+                                }
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: row.recovery ? qsTr("Recoverable edit") + " · " + qsTr("%1 sources").arg(row.modelData.sourceCount) : row.modelData.folder
+                                    textFormat: Text.PlainText
+                                    elide: Text.ElideMiddle
+                                    color: row.recovery ? Theme.warningText : Theme.textMuted
+                                    font.pixelSize: Theme.fontSection
+                                    renderType: Theme.controlTextRenderType
+                                }
+                            }
+                            Text {
+                                text: row.dateText
+                                color: Theme.textMuted
+                                font.pixelSize: Theme.fontMeta
+                                renderType: Theme.controlTextRenderType
+                            }
+                        }
+                    }
+
+                    ColumnLayout {
+                        anchors.centerIn: parent
+                        width: Math.min(parent.width, 280)
+                        visible: recentList.count === 0
+                        spacing: 6
+                        Text {
+                            Layout.fillWidth: true
+                            text: qsTr("No recent projects yet")
+                            horizontalAlignment: Text.AlignHCenter
+                            wrapMode: Text.Wrap
+                            color: Theme.textSecondary
+                            font.pixelSize: Theme.fontReading
+                            renderType: Theme.controlTextRenderType
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            text: qsTr("Saved projects and unfinished edits will appear here.")
+                            horizontalAlignment: Text.AlignHCenter
+                            wrapMode: Text.Wrap
+                            color: Theme.textMuted
+                            font.pixelSize: Theme.fontSection
+                            renderType: Theme.controlTextRenderType
                         }
                     }
                 }
             }
         }
-        RowLayout {
-            Layout.fillWidth: true; Layout.bottomMargin: 12
-            Text { text: qsTr("Recent projects"); color: Theme.textPrimary; font.pixelSize: 14; font.weight: Font.DemiBold }
-            Item { Layout.fillWidth: true }
-            Text { visible: home.projects.length > 0; text: home.projects.length; color: Theme.textMuted; font.pixelSize: Theme.fontMeta }
+    }
+
+    component StartAction: AbstractButton {
+        id: action
+        required property string glyph
+        required property string detail
+        property bool primary: false
+        property bool compact: false
+
+        implicitHeight: compact ? 56 : 64
+        padding: compact ? Theme.spaceSm : Theme.spaceMd
+        hoverEnabled: true
+        Accessible.name: text
+
+        background: Rectangle {
+            radius: Theme.cardRadius
+            color: !action.enabled ? Theme.panelRaised : action.primary
+                ? action.down ? Theme.primaryControlPressed : action.hovered ? Theme.primaryControlHover : Theme.primaryControl
+                : action.down ? Theme.buttonGhostPressed : action.hovered ? Theme.buttonGhostHover : Theme.panelRaised
+            border.width: action.visualFocus ? 2 : action.primary ? 0 : 1
+            border.color: action.visualFocus ? Theme.focusRing : Theme.border
+            Behavior on color {
+                enabled: action.enabled && !action.down
+                ColorAnimation { duration: Theme.controlHoverMillis; easing.type: Easing.OutCubic }
+            }
         }
-        Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.border }
-        ListView {
-            id: recentList
-            objectName: "editorRecentProjects"
-            Layout.fillWidth: true; Layout.fillHeight: true
-            clip: true; boundsBehavior: Flickable.StopAtBounds
-            model: home.projects
-            ScrollBar.vertical: ScrollBar {}
-            delegate: AbstractButton {
-                id: row
-                required property var modelData
-                required property int index
-                readonly property bool recovery: modelData.kind === "recovery"
-                readonly property string dateText: Qt.formatDateTime(new Date(Number(modelData.modifiedMillis)), "yyyy/MM/dd hh:mm")
-                objectName: "editorRecentProject-" + index
-                width: recentList.width; height: 54
-                Accessible.name: modelData.title + " · " + (recovery ? qsTr("Recoverable edit") : qsTr("Saved project")) + " · " + dateText
-                Accessible.role: Accessible.Button
-                onClicked: home.controller.openRecentProject(modelData.path, recovery)
-                background: Rectangle {
-                    color: row.down ? Theme.accentSurface : row.hovered || row.activeFocus ? Theme.accentSurfaceQuiet : Theme.transparent
-                    radius: Theme.controlRadius
-                    border.width: row.activeFocus ? 1 : 0; border.color: Theme.focusRing
-                }
-                contentItem: RowLayout {
-                    anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 14; spacing: 14
-                    EchoIcon { source: row.recovery ? "qrc:/EchoDesktop/icons/history.svg" : "qrc:/EchoDesktop/icons/assembly.svg"; size: 20; color: Theme.textMuted }
-                    ColumnLayout {
-                        Layout.fillWidth: true; spacing: 5
-                        Text { Layout.fillWidth: true; text: row.modelData.title; textFormat: Text.PlainText; elide: Text.ElideMiddle; color: Theme.textPrimary; font.pixelSize: 13 }
-                        Text { Layout.fillWidth: true; text: row.recovery ? qsTr("%1 sources").arg(row.modelData.sourceCount) : row.modelData.folder; textFormat: Text.PlainText; elide: Text.ElideMiddle; color: Theme.textMuted; font.pixelSize: Theme.fontMeta }
-                    }
-                    Text { Layout.preferredWidth: 88; horizontalAlignment: Text.AlignRight; text: row.recovery ? qsTr("Recoverable edit") : qsTr("Saved project"); color: row.recovery ? Theme.accent : Theme.textMuted; font.pixelSize: Theme.fontMeta }
-                    Text { Layout.preferredWidth: 122; horizontalAlignment: Text.AlignRight; text: row.dateText; color: Theme.textMuted; font.pixelSize: Theme.fontMeta }
+        contentItem: RowLayout {
+            spacing: action.compact ? Theme.spaceSm : Theme.spaceMd
+            Rectangle {
+                Layout.preferredWidth: action.compact ? 30 : 38
+                Layout.preferredHeight: action.compact ? 30 : 38
+                radius: Theme.controlRadius
+                color: action.primary ? Qt.alpha(Theme.primaryControlText, 0.14) : Theme.surfaceSubtle
+                EchoIcon {
+                    anchors.centerIn: parent
+                    source: "qrc:/EchoDesktop/icons/" + action.glyph + ".svg"
+                    size: action.compact ? Theme.controlIconSize : 22
+                    color: !action.enabled ? Theme.textDisabled : action.primary ? Theme.primaryControlText : Theme.textPrimary
                 }
             }
             ColumnLayout {
-                anchors.centerIn: parent; spacing: 10; visible: !home.projects.length
-                Text { Layout.alignment: Qt.AlignHCenter; text: qsTr("No recent projects yet"); color: Theme.textSecondary; font.pixelSize: Theme.fontBody }
-                Text { Layout.alignment: Qt.AlignHCenter; text: qsTr("Saved projects and unfinished edits will appear here."); color: Theme.textMuted; font.pixelSize: Theme.fontMeta }
+                Layout.fillWidth: true
+                spacing: 3
+                Text {
+                    Layout.fillWidth: true
+                    text: action.text
+                    color: !action.enabled ? Theme.textDisabled : action.primary ? Theme.primaryControlText : Theme.textPrimary
+                    font.pixelSize: action.compact ? Theme.fontBody : Theme.fontTitle
+                    font.weight: Font.DemiBold
+                    elide: Text.ElideRight
+                    renderType: Theme.controlTextRenderType
+                }
+                Text {
+                    Layout.fillWidth: true
+                    text: action.detail
+                    color: !action.enabled ? Theme.textDisabled : action.primary ? Qt.alpha(Theme.primaryControlText, 0.80) : Theme.textMuted
+                    font.pixelSize: Theme.fontSection
+                    elide: Text.ElideRight
+                    renderType: Theme.controlTextRenderType
+                }
             }
         }
     }

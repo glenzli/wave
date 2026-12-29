@@ -32,7 +32,7 @@ Dialog {
     closePolicy: Popup.CloseOnEscape
 
     Overlay.modal: Rectangle {
-        color: Theme.effectiveDark ? "#99000000" : "#660f1720"
+        color: Theme.dialogScrim
     }
 
     background: Rectangle {

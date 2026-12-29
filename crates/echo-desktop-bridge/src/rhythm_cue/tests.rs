@@ -171,6 +171,57 @@ fn publish_take(folder: &Path, id: &str, amplitude: i16) -> PathBuf {
 }
 
 #[test]
+fn music_grid_requires_the_original_whole_stem_placement() {
+    let mut fixture = Fixture::new();
+    let (id, directory) = fixture.create();
+    let stem = publish_take(&directory, &id, 800);
+    let path = stem.with_file_name("rhythm-audio.json");
+    let mut manifest: Value = decode(&fs::read_to_string(&path).unwrap()).unwrap();
+    manifest["request_id"] = Value::Null;
+    manifest["request_sha256"] = Value::Null;
+    fs::write(&path, manifest.to_string()).unwrap();
+    let selection = fixture.spec(json!({"standalone_path": path, "start_ms": 0}));
+    let reviewed = fixture.call("review", selection.clone()).unwrap();
+    fixture
+        .call(
+            "apply",
+            json!({"selection":selection, "manifest_hash":reviewed["manifest_hash"]}),
+        )
+        .unwrap();
+    fixture.refresh();
+    assert_eq!(
+        fixture.call("edit_grid", fixture.spec(json!({}))).unwrap()["grid"],
+        Value::Null
+    );
+
+    let mut doc = serde_json::to_value(&fixture.saved.assembly).unwrap();
+    doc["tracks"].as_array_mut().unwrap().remove(0);
+    fixture.save(doc.clone());
+    let grid: MusicGrid = serde_json::from_value(
+        fixture.call("edit_grid", fixture.spec(json!({}))).unwrap()["grid"].clone(),
+    )
+    .unwrap();
+    assert_eq!(grid.boundary(1), Some(0));
+    assert_eq!(grid.boundary(2), Some(1000));
+    let fractional_bars = MusicGrid {
+        first_bar: 3,
+        bar_count: 8,
+        tempo_bpm: 92,
+        meter_numerator: 4,
+        meter_denominator: 4,
+    };
+    assert_eq!(fractional_bars.boundary(4), Some(2609));
+    assert_eq!(fractional_bars.boundary(5), Some(5217));
+    assert_eq!(fractional_bars.boundary(11), Some(20_870));
+    doc["tracks"][0]["clips"][0]["timelineStartMillis"] = json!(10);
+    fixture.save(doc);
+    assert_eq!(
+        fixture.call("edit_grid", fixture.spec(json!({}))).unwrap()["grid"],
+        Value::Null
+    );
+}
+
+#[test]
 fn adopts_one_cue_and_swaps_only_the_stem_on_the_next_version() {
     let mut fixture = Fixture::new();
     let original = fixture.saved.assembly.tracks()[0].clone();

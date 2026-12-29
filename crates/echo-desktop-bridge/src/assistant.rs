@@ -263,7 +263,16 @@ impl WaveAssistant {
             .and_then(|p| p.reviewed_rough_cut_targets());
         if let Some(targets) = rough_cut.filter(|_| status == "applied") {
             let unique: std::collections::BTreeSet<_> = cuts.iter().copied().collect();
-            if unique.is_empty() || unique.len() != cuts.len() || !unique.is_subset(&targets) {
+            let music_cut = exchange
+                .proposal
+                .as_ref()
+                .is_some_and(draft::Proposal::is_music_cut);
+            let valid = if music_cut {
+                unique == targets
+            } else {
+                unique.is_subset(&targets)
+            };
+            if unique.is_empty() || unique.len() != cuts.len() || !valid {
                 return Err("invalid_editor_operation".into());
             }
         } else if !cuts.is_empty() {
@@ -314,9 +323,14 @@ impl WaveAssistant {
         {
             return Err("invalid_editor_operation".into());
         }
+        let music_only = request.context.scope == "music";
         let mut draft = Draft::new(request.context)?;
         let mut history = store::read(&self.catalog)?;
-        let previous = store::recent_context(&history);
+        let previous = if music_only {
+            json!([])
+        } else {
+            store::recent_context(&history)
+        };
         let id = uuid::Uuid::now_v7().to_string();
         history.exchanges.push(Exchange {
             id: id.clone(),
@@ -337,6 +351,11 @@ impl WaveAssistant {
         });
         store::write(&self.catalog, &history)?;
         let mut live = self.live.lock().map_err(|_| "conversation_busy")?;
+        // A focused music turn gets its own provider conversation. The sidebar
+        // keeps its local history while the score projection stays self-contained.
+        if music_only {
+            *live = None;
+        }
         let result=self.runtime.block_on(async{
             let mut check=tokio::time::interval(Duration::from_millis(80));
             tokio::select! {
@@ -345,6 +364,9 @@ impl WaveAssistant {
                 result=tokio::time::timeout(Duration::from_secs(300),self.run(&request.provider,request.executable.as_deref(),&request.model,&request.effort,&history.conversation_id,&request.message,&previous,&mut draft,&mut live))=>result.map_err(|_|"provider_timeout".to_owned()).and_then(std::convert::identity),
             }
         });
+        if music_only {
+            *live = None;
+        }
         let mut history = store::read(&self.catalog)?;
         let exchange = history
             .exchanges

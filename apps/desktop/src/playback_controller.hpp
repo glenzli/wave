@@ -154,7 +154,7 @@ class PlaybackController : public QObject {
     Q_INVOKABLE void armFirstDeviceReadTiming(qint64 expectedFrame = -1);
     Q_INVOKABLE qint64 firstDeviceReadWallMillis() const;
     Q_INVOKABLE qint64 firstDeviceReadStartFrame() const;
-    Q_INVOKABLE void armAuditionContinuityCheck();
+    Q_INVOKABLE void armAuditionContinuityCheck(qint64 expectedFrame = -1);
     Q_INVOKABLE QVariantMap finishAuditionContinuityCheck();
 
     bool isPlaying() const;
@@ -201,6 +201,12 @@ class PlaybackController : public QObject {
     std::atomic<qint64> expected_device_read_frame_{-1};
     std::atomic<bool> check_audition_continuity_{false};
     std::atomic<qint64> audition_missing_frames_{0};
+    std::atomic<qint64> audition_expected_frame_{-1};
+    std::atomic<qint64> audition_first_buffer_{-1};
+    std::atomic<qint64> audition_first_read_frames_{0};
+    std::atomic<qint64> audition_waiting_frames_{0};
+    std::atomic<qint64> audition_last_callback_micros_{0};
+    std::atomic<qint64> audition_max_callback_gap_micros_{0};
     qint64 audition_max_frame_delta_ = 0;
     int audition_switches_ = 0;
     QTimer position_timer_;

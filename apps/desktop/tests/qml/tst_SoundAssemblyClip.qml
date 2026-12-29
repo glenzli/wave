@@ -143,6 +143,43 @@ TestCase {
         verify(patch.sourceEndMillis > 5000 && patch.sourceEndMillis <= 8000);
         compare(patch.timelineStartMillis, 1000);
     }
+    function test_trim_edge_tracks_small_moves_data() {
+        return [{ tag: "left", edge: "left", direction: 1 }, { tag: "right", edge: "right", direction: -1 }];
+    }
+    function test_trim_edge_tracks_small_moves(data) {
+        const left = data.edge === "left";
+        const edgeX = left ? clip.x : clip.x + clip.width;
+        const pressX = edgeX + 4 * data.direction;
+        const y = clip.y + 55;
+        const modifiers = Qt.ShiftModifier;
+        mousePress(testCase, pressX, y, Qt.LeftButton, modifiers);
+        for (const distance of [2, 4, 6, 8, 12, 18, 16, 14]) {
+            const delta = data.direction * distance;
+            mouseMove(testCase, pressX + delta, y, 8, Qt.LeftButton, modifiers);
+            fuzzyCompare(left ? clip.x : clip.x + clip.width, edgeX + delta, 0.5,
+                         "Clip edge should track " + delta + " px while held");
+        }
+        compare(patches.count, 0);
+        mouseRelease(testCase, pressX + data.direction * 14, y, Qt.LeftButton, modifiers);
+        compare(patches.count, 1);
+        compare(patches.signalArguments[0][1], data.edge);
+        const patch = patches.signalArguments[0][0];
+        compare(patch.timelineStartMillis, left ? 1140 : 1000);
+        compare(patch.sourceEndMillis, left ? 5000 : 4860);
+        verify(!clip.gestureActive);
+    }
+    function test_trim_drag_can_reverse_after_clip_becomes_very_narrow() {
+        const pressX = clip.x + clip.width - 4;
+        const y = clip.y + 55;
+        mousePress(testCase, pressX, y, Qt.LeftButton, Qt.ShiftModifier);
+        mouseMove(testCase, pressX - 490, y, 20, Qt.LeftButton, Qt.ShiftModifier);
+        verify(clip.width < 20 && clip.gestureActive);
+        mouseMove(testCase, pressX - 20, y, 20, Qt.LeftButton, Qt.ShiftModifier);
+        compare(clip.width, 480);
+        mouseRelease(testCase, pressX - 20, y, Qt.LeftButton, Qt.ShiftModifier);
+        compare(patches.count, 1);
+        compare(patches.signalArguments[0][0].sourceEndMillis, 4800);
+    }
     function test_fade_handle_publishes_without_moving_clip() {
         dragAt(7, 7, 75);
         compare(patches.count, 1);

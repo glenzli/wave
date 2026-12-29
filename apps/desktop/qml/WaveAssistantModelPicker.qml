@@ -105,10 +105,15 @@ Item {
             border.color: Theme.focusRing
             color: button.highlighted ? Theme.accentSurfaceQuiet
                 : button.down ? Theme.buttonGhostPressed : button.hovered ? Theme.buttonGhostHover : Theme.transparent
+            Behavior on color {
+                enabled: button.enabled && !button.down
+                ColorAnimation { duration: Theme.controlHoverMillis; easing.type: Easing.OutCubic }
+            }
         }
         contentItem: Text {
             text: button.text
             font: button.font
+            renderType: Theme.controlTextRenderType
             color: button.enabled ? Theme.textPrimary : Theme.textDisabled
             verticalAlignment: Text.AlignVCenter
             elide: Text.ElideRight
@@ -121,7 +126,6 @@ Item {
         objectName: "waveModelTrigger"
         anchors.right: parent.right
         width: Math.min(picker.width, implicitWidth)
-        implicitHeight: 31
         text: picker.label
         Accessible.name: [picker.providerLabel(picker.provider), text, picker.effortLabel(picker.selected.effort || "")].filter(Boolean).join(" · ")
         ToolTip.visible: hovered && triggerLabel.truncated
@@ -133,6 +137,7 @@ Item {
                 Layout.fillWidth: true
                 font.pixelSize: trigger.font.pixelSize
                 font.weight: Font.DemiBold
+                renderType: Theme.controlTextRenderType
                 text: trigger.text
                 textFormat: Text.PlainText
                 color: Theme.textPrimary
@@ -142,6 +147,7 @@ Item {
                 visible: text.length > 0
                 text: picker.effortLabel(picker.selected.effort || "")
                 font.pixelSize: Theme.fontMeta
+                renderType: Theme.controlTextRenderType
                 color: Theme.textSecondary
                 elide: Text.ElideRight
                 Layout.maximumWidth: 75
@@ -153,10 +159,16 @@ Item {
             }
         }
         background: Rectangle {
-            radius: Theme.controlRadius + 3
-            color: picker.expanded || trigger.hovered ? Theme.surfaceSubtle : Theme.transparent
+            radius: Theme.controlRadius
+            color: trigger.down ? Theme.buttonGhostPressed
+                : picker.expanded ? Theme.selectedControlSurface
+                : trigger.hovered ? Theme.buttonGhostHover : Theme.transparent
             border.width: trigger.visualFocus ? 1 : 0
             border.color: Theme.focusRing
+            Behavior on color {
+                enabled: trigger.enabled && !trigger.down
+                ColorAnimation { duration: Theme.controlHoverMillis; easing.type: Easing.OutCubic }
+            }
         }
         onClicked: menu.visible ? menu.close() : menu.open()
     }
@@ -187,12 +199,12 @@ Item {
 
         background: Rectangle {
             color: Theme.panelRaised
-            radius: 15
+            radius: Theme.dialogRadius
             border.color: Theme.border
             layer.enabled: menu.visible
             layer.effect: MultiEffect {
                 shadowEnabled: true
-                shadowColor: "#10182a"
+                shadowColor: "#171717"
                 shadowOpacity: Theme.effectiveDark ? 0.46 : 0.17
                 shadowVerticalOffset: 4
                 shadowBlur: 0.9
@@ -360,7 +372,7 @@ Item {
                         layer.enabled: visible
                         layer.effect: MultiEffect {
                             shadowEnabled: true
-                            shadowColor: "#122037"
+                            shadowColor: "#171717"
                             shadowOpacity: Theme.effectiveDark ? 0.5 : 0.26
                             shadowVerticalOffset: 1
                             shadowBlur: 0.6

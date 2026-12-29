@@ -1,4 +1,5 @@
 #pragma once
+#include <optional>
 #include <string_view>
 
 #include <string>
@@ -29,6 +30,23 @@ class OfflineWavRenderer {
         const std::string& sourcePath,
         const PlaybackAdjustment& adjustment,
         RenderByteSink& sink,
+        std::uint64_t maximumFrames,
+        const OfflineRenderCallbacks& callbacks = {}
+    );
+
+    struct PcmWindow {
+        std::uint64_t begin_byte;
+        std::uint64_t end_byte;
+    };
+
+    // Write a bounded startup window at the byte offsets of the full prepared
+    // WAV. With an adjustment, process its history before the lead-in first.
+    // Unsupported sources leave the sink untouched.
+    [[nodiscard]] static std::optional<PcmWindow> prepare_mix_window(
+        const std::string& sourcePath,
+        const PlaybackAdjustment* adjustment,
+        RenderByteSink& sink,
+        std::uint64_t firstFrame,
         std::uint64_t maximumFrames,
         const OfflineRenderCallbacks& callbacks = {}
     );

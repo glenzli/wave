@@ -48,6 +48,7 @@ struct PreparedSourceJob {
     QVariantMap identity;
     std::uint64_t required_end_millis = 0;
     std::shared_ptr<echo::audio::PreparedPcmSource> preparing_source = {};
+    std::uint64_t startup_source_frame = 0;
 };
 
 struct AssemblyJob {
@@ -86,7 +87,7 @@ void attach_preparing_sources(AssemblyJob& job, std::uint64_t first_play_millis)
     // workers available for the next few clip boundaries, which the player
     // can reach while longer sources are still being prepared.
     QSet<QString> primary_sources, initial_sources;
-    QHash<QString, std::uint64_t> source_deadlines;
+    QHash<QString, std::uint64_t> source_deadlines, startup_source_frames;
     job.for_each_plan([&](auto& plan) {
         const auto context = preparation_context_start(plan, first_play_millis);
         for (auto& track : plan.tracks) {
@@ -104,11 +105,23 @@ void attach_preparing_sources(AssemblyJob& job, std::uint64_t first_play_millis)
                 if (deadline >= first_play_millis + first_buffer_millis)
                     continue;
                 initial_sources.insert(path);
-                if (&plan == &job.plan)
+                if (&plan == &job.plan) {
                     primary_sources.insert(path);
+                    if (!job.alternate) {
+                        const auto first = (clip.source_start_millis
+                                            + std::max(context, clip.timeline_start_millis)
+                                            - clip.timeline_start_millis)
+                                           * 48;
+                        const auto previous = startup_source_frames.constFind(path);
+                        if (previous == startup_source_frames.cend() || first < *previous)
+                            startup_source_frames.insert(path, first);
+                    }
+                }
             }
         }
     });
+    for (auto& source : job.sources)
+        source.startup_source_frame = startup_source_frames.value(source.prepared_path);
     const auto first_alternate_source =
         std::stable_partition(job.sources.begin(), job.sources.end(), [&](const auto& source) {
             return primary_sources.contains(source.prepared_path);
@@ -217,7 +230,8 @@ int prepare_assembly_sources(
                             },
                     },
                     source.required_end_millis * 48,
-                    source.preparing_source.get()
+                    source.preparing_source.get(),
+                    source.startup_source_frame
                 );
                 report_source_progress(index, 1.0);
             }

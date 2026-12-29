@@ -26,11 +26,11 @@ Item {
     signal gestureStarted
     signal gestureFinished
 
-    implicitHeight: 30
+    implicitHeight: Theme.compactControlHeight
 
     RowLayout {
         anchors.fill: parent
-        spacing: 9
+        spacing: Theme.spaceSm
 
         Text {
             visible: field.label.length > 0
@@ -38,7 +38,7 @@ Item {
             Layout.minimumWidth: field.labelWidth
             text: field.label
             color: field.enabled ? Theme.textSecondary : Theme.textDisabled
-            font.pixelSize: Theme.fontSection
+            font.pixelSize: Theme.fontBody
             horizontalAlignment: Text.AlignRight
             verticalAlignment: Text.AlignVCenter
             elide: Text.ElideRight
@@ -51,7 +51,7 @@ Item {
             Layout.minimumWidth: 72
             Layout.preferredWidth: field.maximumTrackWidth
             Layout.maximumWidth: field.maximumTrackWidth
-            implicitHeight: 26
+            implicitHeight: Theme.smallControlHeight
             enabled: field.enabled
             snapMode: Slider.SnapAlways
             Accessible.name: field.accessibleName
@@ -95,23 +95,12 @@ Item {
             handle: Rectangle {
                 x: slider.leftPadding + slider.visualPosition * (slider.availableWidth - width)
                 y: Math.round((slider.height - height) / 2)
-                implicitWidth: slider.pressed ? 14 : 12
-                implicitHeight: slider.pressed ? 14 : 12
+                implicitWidth: 12
+                implicitHeight: 12
                 radius: width / 2
                 color: slider.enabled ? Theme.panelRaised : Theme.controlQuiet
-                border.width: slider.pressed ? 2 : 1
+                border.width: slider.pressed || slider.visualFocus ? 2 : 1
                 border.color: slider.enabled ? Theme.accent : Theme.textDisabled
-
-                Behavior on implicitWidth {
-                    NumberAnimation {
-                        duration: 80
-                    }
-                }
-                Behavior on implicitHeight {
-                    NumberAnimation {
-                        duration: 80
-                    }
-                }
             }
 
             onPressedChanged: {

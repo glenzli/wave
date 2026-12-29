@@ -42,6 +42,7 @@ Popup {
     property bool heardSound: false
     property string notice: ""
     readonly property var details: mixReview || waveExternalAudioEdit.details || ({})
+    readonly property var scene: mixReview?.scene || null
     readonly property bool ready: status === "review_required"
     readonly property bool canKeepDialogueReview: dialogueBatch && ready && !!proposal
     readonly property bool canLeaveDialoguePreparation: dialogueBatch && (status === "running" || status === "failed")
@@ -57,9 +58,11 @@ Popup {
     readonly property var mixImpactEdits: dialogueBatch
         ? (batchAudition ? includedClips : [clipRows[focusedClip]])
             .filter(row => !!row).map(row => ({start_ms: row.start, end_ms: row.end}))
+        : scene ? [{start_ms: scene.start_ms, end_ms: scene.end_ms}]
         : details.denoise ? [{start_ms: details.start_ms, end_ms: details.end_ms}] : []
-    readonly property bool hasTimeEffects: !!savedMix && [...savedMix.tracks, ...(savedMix.buses || [])].some(strip =>
-        (strip.inserts || []).some(insert => insert.enabled && (insert.kind === "reverb" || insert.kind === "delay")))
+    readonly property bool hasTimeEffects: [savedMix, details.proposed_mix].some(mix =>
+        !!mix && [...mix.tracks, ...(mix.buses || [])].some(strip =>
+            (strip.inserts || []).some(insert => insert.enabled && (insert.kind === "reverb" || insert.kind === "delay"))))
     readonly property bool impactReachesAuditionEdge: !!mixImpact && !mixImpact.unavailable && !mixImpact.project_wide
         && mixImpact.outside.some(span => span.start_frame === mixImpact.window_start_frame
             || span.end_frame === mixImpact.window_end_frame)
@@ -92,7 +95,9 @@ Popup {
         id: mixAudition
         renderer: waveProposalMix
         transport: materialPlayer
-        editedRanges: review.mixImpact ? [] : review.mixImpactEdits
+        // A clipped audition starts a fresh 24-bit dither sequence. Show the
+        // scene tail from the complete export pass so its last frame is stable.
+        editedRanges: review.scene || review.mixImpact ? [] : review.mixImpactEdits
         onFailed: message => review.notice = message
         onImpactMeasured: impact => {
             if (!review.mixImpact || !review.mixImpact.project_wide)
@@ -212,6 +217,19 @@ Popup {
         const targets = new Set(edits.edits.map(point => point.track_id));
         startMixReview(id, edits, workspace.tracks.filter(track => targets.has(track.id)).map(track => track.name).join(" · "));
         mixReview = {proposed_mix: candidate, start_ms: start, end_ms: end, audition_duration_ms: end - start};
+        open();
+        return true;
+    }
+
+    function presentScene(id: string, draft: var, candidate: var): bool {
+        if (visible || !workspace.hasDocument)
+            return false;
+        const plan = draft.edits[0].plan;
+        const start = Math.max(0, plan.start_ms - 600);
+        const end = Math.min(workspace.durationMillis, plan.end_ms + 2 * plan.room_decay_ms + 500);
+        startMixReview(id, draft, qsTr("Wall-to-room transition"));
+        mixReview = {proposed_mix: candidate, start_ms: start, end_ms: end,
+            audition_duration_ms: end - start, scene: plan};
         open();
         return true;
     }
@@ -386,7 +404,7 @@ Popup {
         target: workspace
         function onDocumentChanged(): void {
             if (!review.savedMix || (review.status !== "running" && !review.ready)
-                || (!review.dialogueBatch && !review.details.denoise))
+                || (!review.dialogueBatch && !review.details.denoise && !review.scene))
                 return;
             const current = workspace.document;
             const pinned = review.savedMix;
@@ -583,10 +601,14 @@ Popup {
             return;
         }
         if (mixReview) {
-            const applied = clipRows.length
+            status = "applying";
+            const applied = scene
+                ? shell.adoptAssistantScene(proposal.assistant_id, proposal.draft, mixReview.proposed_mix)
+                : clipRows.length
                 ? shell.adoptAssistantClipGains(proposal.assistant_id, proposal.draft, includedClips.map(row => row.gain.clip_id))
                 : shell.adoptAssistantVolume(proposal.assistant_id, proposal.draft);
             if (!applied) {
+                status = "review_required";
                 notice = qsTr("The project changed. Ask again before applying the edit.");
                 return;
             }
@@ -622,6 +644,8 @@ Popup {
     function mixImpactText(): string {
         if (measuringFullImpact)
             return qsTr("Measuring the full 24-bit mix… %1%").arg(Math.floor(waveProposalImpact.progress * 100));
+        if (!mixImpact && scene)
+            return qsTr("Measure the full mix to locate the reverberation tail.");
         if (!mixImpact)
             return mixAudition.firstRole ? qsTr("Measuring the mix impact…")
                 : qsTr("Audition the mix to measure differences beyond the edit.");
@@ -650,6 +674,8 @@ Popup {
         const row = clipRows[focusedClip];
         if (row && row.gain)
             return qsTr("Clip gain %1 dB").arg(row.gain.value / 100);
+        if (scene)
+            return qsTr("Doorway %1").arg(range(scene.opening_ms, scene.arrival_ms));
         if (mixReview && !dialogueBatch)
             return qsTr("Volume automation");
         if (details.replacement_asset_id) {
@@ -674,14 +700,17 @@ Popup {
             const start = review.activeAuditionStartMillis;
             if (!review.ready || review.batchAudition || materialPlayer.position <= start || materialPlayer.errorText)
                 return;
-            const heardEditRange = materialPlayer.position > review.editStartInAudition
-                && start < review.editEndInAudition;
+            const scene = review.scene;
+            const heardEditRange = scene
+                ? materialPlayer.position >= scene.arrival_ms - review.mixStartMillis
+                    && start <= scene.opening_ms - review.mixStartMillis
+                : materialPlayer.position > review.editStartInAudition && start < review.editEndInAudition;
             if (review.playingRole === "edit" && !review.heardEdit && heardEditRange) {
                 review.heardEdit = true;
                 review.updateClipRow(review.focusedClip, {heardEdit: true});
             }
             if (review.playingRole === "original" && !review.heardOriginal
-                && (!review.seamContext || heardEditRange)) {
+                && ((!review.seamContext && !scene) || heardEditRange)) {
                 review.heardOriginal = true;
                 review.updateClipRow(review.focusedClip, {heardOriginal: true});
             }

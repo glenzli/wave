@@ -12,7 +12,7 @@ Canvas {
     property color fillColor: Theme.waveformFill
     property color progressColor: Theme.waveformPlayed
     property color centerLineColor: Theme.waveformCenter
-    property color outlineColor: Theme.effectiveDark ? "#c3c9cf" : "#4f5963"
+    property color outlineColor: Theme.textSecondary
     property string renderMode: "envelope"
     property bool normalize: true
     property real normalizationFloor: 0.32

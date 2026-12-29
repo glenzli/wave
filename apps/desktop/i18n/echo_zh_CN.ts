@@ -3268,6 +3268,14 @@
     <context>
         <name>IndependentEditor</name>
         <message>
+            <source>Behind-wall voice</source>
+            <translation>隔墙对白</translation>
+        </message>
+        <message>
+            <source>Room return</source>
+            <translation>房间混响返回</translation>
+        </message>
+        <message>
             <source>Select up to 24 dialogue clips to measure.</source>
             <translation>请选择最多 24 个对白片段进行测量。</translation>
         </message>
@@ -3560,71 +3568,44 @@
     <context>
         <name>IndependentEditorHome</name>
         <message>
-            <location filename="../qml/IndependentEditorHome.qml" line="+21" />
-            <source>Sound editing</source>
-            <translation>声音编辑</translation>
-        </message>
-        <message>
-            <location line="+1" />
+            <location filename="../qml/IndependentEditorHome.qml" line="+51" />
             <source>Drop audio here, or pick up where you left off.</source>
             <translation>拖入音频开始编辑，或继续最近的工程。</translation>
         </message>
         <message>
-            <location line="+8" />
+            <location line="+12" />
             <source>Open audio…</source>
             <translation>打开音频…</translation>
         </message>
         <message>
-            <location line="+0" />
+            <location line="+1" />
             <source>Edit, repair or arrange</source>
             <translation>剪辑、修复与编排</translation>
         </message>
         <message>
-            <location line="+1" />
+            <location line="+7" />
             <source>Open project…</source>
             <translation>打开工程…</translation>
         </message>
         <message>
-            <location line="+36" />
-            <source>Recent projects</source>
-            <translation>最近工程</translation>
+            <location line="+1" />
+            <source>Continue a Wave or Echo project</source>
+            <translation>继续编辑 Wave 或 Echo 工程</translation>
         </message>
         <message>
-            <location line="+20" />
-            <location line="+16" />
-            <source>Recoverable edit</source>
-            <translation>可恢复编辑</translation>
-        </message>
-        <message>
-            <location line="-16" />
-            <location line="+16" />
-            <source>Saved project</source>
-            <translation>已保存工程</translation>
-        </message>
-        <message>
-            <location line="-2" />
-            <source>%1 sources</source>
-            <translation>%1 个声音来源</translation>
-        </message>
-        <message>
-            <location line="+8" />
-            <source>No recent projects yet</source>
-            <translation>还没有最近工程</translation>
+            <location line="+12" />
+            <source>Record audio…</source>
+            <translation>录制音频…</translation>
         </message>
         <message>
             <location line="+1" />
-            <source>Saved projects and unfinished edits will appear here.</source>
-            <translation>已保存的工程和未完成的编辑会显示在这里。</translation>
+            <source>Capture a new source</source>
+            <translation>采集新素材</translation>
         </message>
         <message>
-            <location line="-78" />
+            <location line="+10" />
             <source>Generate a sound…</source>
             <translation>生成声音…</translation>
-        </message>
-        <message>
-            <location line="-1" />
-            <source>Continue a Wave or Echo project</source>
-            <translation>继续编辑 Wave 或 Echo 工程</translation>
         </message>
         <message>
             <location line="+1" />
@@ -3632,16 +3613,43 @@
             <translation>音效、背景声或旁白</translation>
         </message>
         <message>
-            <source>Capture a new source</source>
-            <translation>采集新素材</translation>
+            <location line="+31" />
+            <source>Recent projects</source>
+            <translation>最近工程</translation>
         </message>
         <message>
-            <source>Record audio…</source>
-            <translation>录制音频…</translation>
+            <location line="+30" />
+            <location line="+41" />
+            <source>Recoverable edit</source>
+            <translation>可恢复编辑</translation>
+        </message>
+        <message>
+            <location line="-41" />
+            <source>Saved project</source>
+            <translation>已保存工程</translation>
+        </message>
+        <message>
+            <location line="+41" />
+            <source>%1 sources</source>
+            <translation>%1 个声音来源</translation>
+        </message>
+        <message>
+            <location line="+24" />
+            <source>No recent projects yet</source>
+            <translation>还没有最近工程</translation>
+        </message>
+        <message>
+            <location line="+9" />
+            <source>Saved projects and unfinished edits will appear here.</source>
+            <translation>已保存的工程和未完成的编辑会显示在这里。</translation>
         </message>
     </context>
     <context>
         <name>IndependentTitleBar</name>
+        <message>
+            <source>Export</source>
+            <translation>导出</translation>
+        </message>
         <message>
             <location filename="../qml/IndependentTitleBar.qml" line="+23" />
             <source>Wave · Audio editing</source>
@@ -6299,7 +6307,7 @@
         </message>
         <message>
             <location line="+83" />
-            <source>TRACKS</source>
+            <source>Tracks</source>
             <translation>轨道</translation>
         </message>
         <message>
@@ -9947,6 +9955,42 @@ Role: %6</source>
     <context>
         <name>WaveAssistantDock</name>
         <message>
+            <source>Wall-to-room transition · %1</source>
+            <translation>隔墙到同室 · %1</translation>
+        </message>
+        <message>
+            <source>Conversation</source>
+            <translation>会话</translation>
+        </message>
+        <message>
+            <source>Bars %1–%2</source>
+            <translation>第 %1–%2 小节</translation>
+        </message>
+        <message>
+            <source>Review re-cut</source>
+            <translation>审阅重剪</translation>
+        </message>
+        <message>
+            <source>Show selection in timeline</source>
+            <translation>在时间线显示选区</translation>
+        </message>
+        <message>
+            <source>Score metadata only</source>
+            <translation>仅使用乐曲元数据</translation>
+        </message>
+        <message>
+            <source>Music re-cut</source>
+            <translation>配乐重剪</translation>
+        </message>
+        <message>
+            <source>Import an aligned Rhythm score first.</source>
+            <translation>请先导入已对齐的 Rhythm 分轨。</translation>
+        </message>
+        <message>
+            <source>Re-cut the score to %1</source>
+            <translation>将配乐重剪至 %1</translation>
+        </message>
+        <message>
             <source>Applied rough cuts: %1</source>
             <translation>已采用的粗剪：%1 处</translation>
         </message>
@@ -10707,6 +10751,14 @@ Role: %6</source>
     <context>
         <name>WaveExternalReview</name>
         <message>
+            <source>Wall-to-room transition</source>
+            <translation>隔墙到同室</translation>
+        </message>
+        <message>
+            <source>Doorway %1</source>
+            <translation>开门过渡 %1</translation>
+        </message>
+        <message>
             <source>Generated replacement</source>
             <translation>生成的替换声音</translation>
         </message>
@@ -10869,6 +10921,10 @@ Role: %6</source>
         <message>
             <source>Listening window %1</source>
             <translation>试听范围 %1</translation>
+        </message>
+        <message>
+            <source>Measure the full mix to locate the reverberation tail.</source>
+            <translation>测量整段混音，查看混响尾音延伸到哪里。</translation>
         </message>
         <message>
             <source>Audition the mix to measure differences beyond the edit.</source>
@@ -11249,6 +11305,54 @@ Role: %6</source>
     </context>
     <context>
         <name>WaveRoughCutReview</name>
+        <message>
+            <source>Source %1 – %2</source>
+            <translation>原版 %1 – %2</translation>
+        </message>
+        <message>
+            <source>Back to conversation</source>
+            <translation>返回会话</translation>
+        </message>
+        <message>
+            <source>New opening</source>
+            <translation>新起点</translation>
+        </message>
+        <message>
+            <source>Review music re-cut</source>
+            <translation>审阅配乐重剪</translation>
+        </message>
+        <message>
+            <source>The re-cut could not preserve its target duration.</source>
+            <translation>重剪结果未能达到目标时长。</translation>
+        </message>
+        <message>
+            <source>%1 to %2. Compare both mixes. Select a cut to hear its join.</source>
+            <translation>由 %1 缩短至 %2。请对听两版混音，可点选一处删减试听接缝。</translation>
+        </message>
+        <message>
+            <source>Protected bars %1</source>
+            <translation>保留小节 %1</translation>
+        </message>
+        <message>
+            <source>Removed bars %1–%2</source>
+            <translation>删去第 %1–%2 小节</translation>
+        </message>
+        <message>
+            <source>Join at %1</source>
+            <translation>接缝位于 %1</translation>
+        </message>
+        <message>
+            <source>Re-cut mix</source>
+            <translation>重剪混音</translation>
+        </message>
+        <message>
+            <source>From start</source>
+            <translation>回到开头</translation>
+        </message>
+        <message>
+            <source>Apply re-cut</source>
+            <translation>采用重剪</translation>
+        </message>
         <message>
             <source>This cut exceeds a project limit.</source>
             <translation>这处删减超出了工程限制。</translation>

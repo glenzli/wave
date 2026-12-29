@@ -17,7 +17,11 @@ TestCase {
         fadeInMillis: 0; fadeOutMillis: 0; fadeInCurve: 0; fadeOutCurve: 0; gainCentibels: 0
         playbackPositionMillis: 3000; isPlaying: false
         onPlayPauseRequested: ++test.plays
+        onTrimRequested: (start, end) => draft.setTrimRange(start, end)
+        onEditGestureStarted: draft.beginGesture()
+        onEditGestureFinished: draft.endGesture()
     }
+    SignalSpy { id: trimEdits; target: timeline; signalName: "trimRequested" }
     SignalSpy { id: fadeEdits; target: timeline; signalName: "fadeRequested" }
     SignalSpy { id: seeks; target: timeline; signalName: "seekRequested" }
     RowLayout { id: testTransport; y: 350; width: parent.width; height: Theme.transportHeight }
@@ -85,6 +89,75 @@ TestCase {
         tryCompare(timeline,"selectionStartMillis",5000);compare(timeline.selectionEndMillis,8000);
         draft.setTrimRange(11000,15000);
         tryCompare(timeline,"hasTimeSelection",false);verify(!timeline.loopSelection);
+    }
+    function test_trim_drag_keeps_grab_offset_data() {
+        return [
+            { tag: "in", name: "sourceTrimInHandle", direction: 1 },
+            { tag: "out", name: "sourceTrimOutHandle", direction: -1 }
+        ];
+    }
+    function test_trim_drag_keeps_grab_offset(data) {
+        timeline.fitAll();
+        const surface = findChild(timeline, "sourceEditTrackSurface");
+        const handle = findChild(timeline, data.name);
+        const edgeX = () => handle.mapToItem(surface, handle.width / 2, 0).x;
+        const center = edgeX();
+        const pressX = Math.round(center + data.direction * 4);
+        const y = Math.round(surface.height * 0.75);
+        trimEdits.clear();
+        mousePress(surface, pressX, y, Qt.LeftButton);
+        for (const distance of [2, 4, 6, 8, 10, 9, 7]) {
+            const delta = data.direction * distance;
+            mouseMove(surface, pressX + delta, y, 8, Qt.LeftButton);
+            fuzzyCompare(edgeX(), center + delta, 0.5,
+                         "Trim edge should track " + delta + " px while held");
+        }
+        compare(trimEdits.count, 0);
+        verify(!draft.dirty);
+        mouseRelease(surface, pressX + data.direction * 7, y, Qt.LeftButton);
+        compare(trimEdits.count, 1);
+        verify(draft.canUndo && draft.dirty);
+        draft.undo();
+        verify(!draft.canUndo && !draft.dirty);
+        fuzzyCompare(edgeX(), center, 0.5);
+        draft.redo();
+        fuzzyCompare(edgeX(), center + data.direction * 7, 0.5);
+    }
+    function test_trim_drag_reversal_preserves_source_edits_in_final_range() {
+        timeline.fitAll();
+        const surface = findChild(timeline, "sourceEditTrackSurface");
+        const y = Math.round(surface.height * 0.75);
+        draft.setSelectionState(100000, 200000, 1);
+        const left = Math.round(timeline.timeToX(0));
+        mousePress(surface, left, y, Qt.LeftButton);
+        mouseMove(surface, left + 40, y, 20, Qt.LeftButton);
+        mouseMove(surface, left + 8, y, 20, Qt.LeftButton);
+        mouseRelease(surface, left + 8, y, Qt.LeftButton);
+        verify(draft.trimStartMillis > 0 && draft.trimStartMillis < 100000);
+        verify(draft.editSegments.some(segment => segment.state === 1
+            && segment.sourceStartMillis === 100000 && segment.sourceEndMillis === 200000));
+    }
+    function test_trim_drag_escape_discards_preview_without_changing_selection() {
+        timeline.fitAll();
+        const surface = findChild(timeline, "sourceEditTrackSurface");
+        const x = Math.round(timeline.timeToX(0));
+        const y = Math.round(surface.height * 0.75);
+        timeline.selectionStartMillis = 1000;
+        timeline.selectionEndMillis = 2000;
+        timeline.hasTimeSelection = true;
+        trimEdits.clear();
+
+        mousePress(surface, x, y, Qt.LeftButton);
+        mouseMove(surface, x + 30, y, 20, Qt.LeftButton);
+        verify(timeline.shownTrimStart > timeline.selectionEndMillis);
+        keyClick(Qt.Key_Escape);
+        compare(timeline.shownTrimStart, 0);
+        mouseRelease(surface, x + 30, y, Qt.LeftButton);
+        compare(trimEdits.count, 0);
+        verify(!draft.canUndo && !draft.dirty);
+        verify(timeline.hasTimeSelection);
+        compare(timeline.selectionStartMillis, 1000);
+        compare(timeline.selectionEndMillis, 2000);
     }
     function test_exact_range_button_on_long_source_only_changes_view_state() {
         const saved=JSON.stringify(draft.snapshot());

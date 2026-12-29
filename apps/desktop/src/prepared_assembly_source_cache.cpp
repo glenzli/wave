@@ -7,6 +7,7 @@
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QSaveFile>
+#include <QStringView>
 #include <filesystem>
 #include <stdexcept>
 #include <utility>
@@ -84,13 +85,14 @@ PreparedAssemblySourceCache::Result PreparedAssemblySourceCache::prepare(
     const echo::audio::PlaybackAdjustment& adjustment,
     const echo::audio::OfflineRenderCallbacks& callbacks,
     quint64 maximumFrames,
-    echo::audio::PreparedPcmSource* preparingSource
+    echo::audio::PreparedPcmSource* preparingSource,
+    quint64 startupSourceFrame
 ) const {
     if (!QDir().mkpath(root_))
         throw std::runtime_error("cannot create prepared source cache");
     identity.remove(QStringLiteral("clipId"));
     QCryptographicHash key(QCryptographicHash::Sha256);
-    key.addData(QByteArrayLiteral("echo-prepared-assembly-pcm24-v1"));
+    key.addData(QByteArrayLiteral("echo-prepared-assembly-pcm24-v2"));
     const auto before = sourceDigest(source, callbacks);
     key.addData(before);
     const auto impulsePath =
@@ -99,9 +101,8 @@ PreparedAssemblySourceCache::Result PreparedAssemblySourceCache::prepare(
         key.addData(sourceDigest(impulsePath, callbacks));
     key.addData(QJsonDocument::fromVariant(identity).toJson(QJsonDocument::Compact));
     const QDir cache(root_);
-    const auto fileForKey = [&] {
-        return cache.filePath(QString::fromLatin1(key.result().toHex()) + QStringLiteral(".wav"));
-    };
+    const auto stem = QString::fromLatin1(key.result().toHex());
+    const auto suffix = QStringLiteral(".wav");
     const auto reuse = [preparingSource](const QString& path) -> Result {
         if (preparingSource)
             preparingSource->finish(path.toStdString());
@@ -119,16 +120,47 @@ PreparedAssemblySourceCache::Result PreparedAssemblySourceCache::prepare(
         std::filesystem::create_hard_link(peer.toStdString(), path.toStdString(), error);
         return !error || QFileInfo(path).size() > 44;
     };
-    auto path = fileForKey();
+    auto path = cache.filePath(stem + suffix);
     // Only atomic, complete writes are admitted. The cache directory is private to this process.
     if (cached(path))
         return reuse(path);
     if (maximumFrames != 0) {
-        key.addData(QByteArrayLiteral("|frames|"));
-        key.addData(QByteArray::number(maximumFrames));
-        path = fileForKey();
+        const auto prefix = stem + QLatin1Char('-');
+        path = cache.filePath(prefix + QString::number(maximumFrames) + suffix);
         if (cached(path))
             return reuse(path);
+        // A completed render of this exact source and graph can serve a
+        // shorter prefix, even if shortening the last clip changed the request.
+        for (const auto& root : {root_, peer_root_}) {
+            if (root.isEmpty())
+                continue;
+            const auto entries = QDir(root).entryList(
+                {prefix + QLatin1Char('*') + suffix},
+                QDir::Files | QDir::NoSymLinks,
+                QDir::Unsorted
+            );
+            for (const auto& name : entries) {
+                bool valid = false;
+                const auto frames =
+                    QStringView(name)
+                        .mid(prefix.size(), name.size() - prefix.size() - suffix.size())
+                        .toULongLong(&valid);
+                auto candidate = cache.filePath(name);
+                if (valid && frames > maximumFrames && cached(candidate))
+                    return reuse(candidate);
+            }
+        }
+    }
+    // The startup window and the complete render address the same file.
+    auto render_callbacks = callbacks;
+    bool reserved_output = false;
+    if (callbacks.reserve_output) {
+        render_callbacks.reserve_output = [&](std::uint64_t bytes) {
+            if (!reserved_output) {
+                callbacks.reserve_output(bytes);
+                reserved_output = true;
+            }
+        };
     }
     const auto render = [&](echo::audio::RenderByteSink& sink) {
         echo::audio::OfflineWavRenderer::prepare_mix_source(
@@ -136,7 +168,7 @@ PreparedAssemblySourceCache::Result PreparedAssemblySourceCache::prepare(
             adjustment,
             sink,
             maximumFrames,
-            callbacks
+            render_callbacks
         );
         if (sourceDigest(source, callbacks) != before)
             throw std::runtime_error("audio source changed while preparing the mix");
@@ -148,6 +180,25 @@ PreparedAssemblySourceCache::Result PreparedAssemblySourceCache::prepare(
         QFile output(QString::fromStdString(staging_path));
         if (!output.open(QIODevice::WriteOnly | QIODevice::NewOnly | QIODevice::Unbuffered))
             throw std::runtime_error(output.errorString().toStdString());
+        // The source catalog reserves revision zero for the untouched Original.
+        // Keep ordinary short starts on the sequential path.
+        if (startupSourceFrame >= 30 * 48000) {
+            const bool original =
+                identity.value(QStringLiteral("adjustmentRevisionId"), -1).toLongLong() == 0;
+            QtRenderByteSink first(output);
+            const auto window = echo::audio::OfflineWavRenderer::prepare_mix_window(
+                source.toStdString(),
+                original ? nullptr : &adjustment,
+                first,
+                startupSourceFrame,
+                maximumFrames,
+                render_callbacks
+            );
+            if (window) {
+                preparingSource->publish_window(window->begin_byte, window->end_byte);
+                first.seek(0);
+            }
+        }
         PublishingPcmSink sink(output, *preparingSource);
         render(sink);
         output.close();

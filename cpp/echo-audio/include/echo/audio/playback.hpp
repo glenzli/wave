@@ -20,6 +20,9 @@ struct PlaybackPipelineOptions {
     bool offline_buffering = false;
     // A source render can omit detector warm-up for permanently bypassed inserts.
     bool fixed_adjustment = false;
+    // Off-device window preparation still processes this many output frames
+    // through the authored graph before passing audio to the consumer.
+    std::uint64_t offline_discard_frames = 0;
 };
 
 /// Streaming playback session over one source.
@@ -40,6 +43,11 @@ class PlaybackSession : public PlaybackStream {
         PlaybackAdjustment adjustment = PlaybackAdjustment{},
         PlaybackPipelineOptions options = PlaybackPipelineOptions{}
     );
+    // Open an untouched Original for sample-exact offline preparation near
+    // first_frame. The session can include earlier resampler context. Formats
+    // without a supported exact start return null.
+    [[nodiscard]] static std::unique_ptr<PlaybackSession>
+    open_original_window(const std::string& path, std::uint64_t first_frame);
     ~PlaybackSession() override;
 
     PlaybackSession(const PlaybackSession&) = delete;
@@ -99,6 +107,7 @@ class PlaybackSession : public PlaybackStream {
 
   private:
     class Impl;
+    explicit PlaybackSession(std::unique_ptr<Impl> impl);
     std::unique_ptr<Impl> impl_;
 };
 

@@ -300,7 +300,7 @@ Rectangle {
             y: 28
             width: 10
             height: clipItem.height - 30
-            visible: clipItem.width >= 20
+            visible: trimDrag.active || clipItem.width >= 20
             Rectangle {
                 anchors.centerIn: parent
                 width: 3
@@ -314,17 +314,27 @@ Rectangle {
                 cursorShape: Qt.SizeHorCursor
             }
             DragHandler {
+                id: trimDrag
                 target: null
+                dragThreshold: 0
                 yAxis.enabled: false
+
+                function preview(): void {
+                    // The handle moves with the clip. Measure from the original scene press.
+                    clipItem.dragTrim(parent.modelData, centroid.scenePosition.x - centroid.scenePressPosition.x, centroid.modifiers);
+                }
+
                 onActiveChanged: {
-                    if (active)
+                    if (active) {
                         clipItem.begin(parent.modelData);
-                    else
+                        preview();
+                    } else {
                         clipItem.finish();
+                    }
                 }
                 onTranslationChanged: {
                     if (active && clipItem.gesture)
-                        clipItem.dragTrim(parent.modelData, translation.x, centroid.modifiers);
+                        preview();
                 }
                 onCanceled: clipItem.cancel()
             }

@@ -25,16 +25,23 @@ TestCase {
         for (let i = 0; i < count; ++i) result.push({path: "/fixture/" + i, title: "雨声与旅行 " + i, kind: i % 2 ? "recovery" : "project", sourceCount: 2, folder: "/旅行", modifiedMillis: 1700000000000});
         return result;
     }
-    function test_actions_share_one_row_and_dispatch_the_right_flow() {
+    function test_welcome_groups_actions_and_routes_all_four_entries() {
         const a = findChild(home, "editorStart-audio"), r = findChild(home, "editorStart-record");
         const p = findChild(home, "editorStart-project"), n = findChild(home, "editorStart-generation");
+        const recent = findChild(home, "editorRecentCard");
         tryVerify(function() { return a.width > 100 && a.height === 64; });
-        compare(a.y, r.y); compare(r.y, p.y); compare(p.y, n.y);
+        compare(a.width, p.width);
+        compare(r.y, n.y);
+        compare(r.height, n.height);
+        verify(a.mapToItem(home, 0, a.height).y < p.mapToItem(home, 0, 0).y);
+        verify(p.mapToItem(home, 0, p.height).y < r.mapToItem(home, 0, 0).y);
+        verify(p.mapToItem(home, p.width, 0).x < recent.mapToItem(home, 0, 0).x);
         mouseClick(a); compare(audio.count, 1);
         mouseClick(r); compare(record.count, 1);
         mouseClick(p); compare(project.count, 1);
         home.generationAvailable = false; mouseClick(n); compare(narration.count, 0);
         home.generationAvailable = true; mouseClick(n); compare(narration.count, 1);
+        compare(narration.signalArguments[0][0], n);
     }
     function test_large_recent_list_stays_bounded_and_last_item_is_reachable() {
         controller.recentProjects = entries(1000);

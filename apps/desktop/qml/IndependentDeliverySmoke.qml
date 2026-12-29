@@ -497,6 +497,7 @@ Item {
             draggedClip.finish();
             facts.commitCallMillis = Date.now() - releaseStarted;
             facts.playingAfterCommit = player.playing;
+            facts.releaseTargetFrame = Math.round(assembly.previewStartMillis - assembly.previewRangeStart) * 48;
             facts.movedStartMillis = assembly.clipById(movedId).timelineStartMillis;
             require(facts.movedStartMillis !== positionBeforeMove, "drag was not applied");
             stage = 24;
@@ -508,6 +509,8 @@ Item {
             facts.resumedAfterCommit = true;
             facts.observedResumeMillis = Date.now() - releaseStarted;
             facts.firstDeviceReadMillis = player.firstDeviceReadWallMillis() - releaseStarted;
+            facts.releaseDeviceFrame = player.firstDeviceReadStartFrame();
+            require(facts.releaseDeviceFrame === facts.releaseTargetFrame, "playback resumed at the wrong frame after the drop");
             facts.releaseDocumentTimes = releaseDocumentTimes.slice();
             if (denseRoundTrip) {
                 facts.originalStartMillis = positionBeforeMove;

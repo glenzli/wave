@@ -7,16 +7,21 @@ import QtQuick.Layouts
 import EchoDesktop
 import "WaveAssistantEdits.js" as AssistantEdits
 import "WaveRoughCut.js" as RoughCut
+import "WaveSceneTransition.js" as SceneTransition
 
 ApplicationWindow {
     id: window
     width: 1500; height: 900
     minimumWidth: 1240; minimumHeight: 720
     visible: true
-    color: Theme.window
-    title: (independentEditor.projectPath ? independentEditor.projectPath.split("/").pop() : qsTr("Untitled project")) + (projectDirty ? " *" : "") + " — " + qsTr("Wave · Audio editing")
+    readonly property bool showingStartPage: assets.length === 0
+    color: showingStartPage ? Theme.panel : Theme.window
+    readonly property string projectFileName: independentEditor.projectPath ? independentEditor.projectPath.split("/").pop() : ""
+    title: hasProject
+        ? (projectFileName || qsTr("Untitled project")) + (projectDirty ? " *" : "") + " — " + qsTr("Wave · Audio editing")
+        : qsTr("Wave · Audio editing")
     flags: Qt.Window | Qt.ExpandedClientAreaHint | Qt.NoTitleBarBackgroundHint
-    palette.window: Theme.window
+    palette.window: window.color
     palette.windowText: Theme.textPrimary
     palette.text: Theme.textPrimary
     palette.base: Theme.control
@@ -31,8 +36,20 @@ ApplicationWindow {
     readonly property bool dialogueValidation: waveAssistantTestCase.startsWith("dialogue-")
     readonly property bool deliveryValidation: waveAssistantTestCase.startsWith("delivery-")
     readonly property bool speedValidation: waveAssistantTestCase.startsWith("clip-speed-")
-    readonly property string independentSmokeReport: collaborationValidation ? collaborationSmoke.reportJson : roughCutValidation ? roughCutSmoke.reportJson : deliveryValidation ? deliverySmoke.reportJson : dialogueValidation ? dialogueSmoke.reportJson : speedValidation ? speedSmoke.reportJson : interviewValidation ? interviewSmoke.reportJson : mixerValidation ? mixerSmoke.reportJson : waveAudioEditValidation ? audioEditSmoke.reportJson : waveAssistantValidation ? assistantSmoke.reportJson : waveVoxValidationPhase ? voxSmoke.reportJson : independentHandoffValidation ? handoffSmoke.reportJson : independentDisclosureValidation ? disclosureSmoke.reportJson : independentClickValidation ? clickSmoke.reportJson : independentAiValidation ? aiSmoke.reportJson : smoke.reportJson
-    readonly property int independentSmokeStage: collaborationValidation ? collaborationSmoke.stage : roughCutValidation ? roughCutSmoke.stage : deliveryValidation ? deliverySmoke.stage : dialogueValidation ? dialogueSmoke.stage : speedValidation ? speedSmoke.stage : interviewValidation ? interviewSmoke.stage : mixerValidation ? mixerSmoke.stage : waveAudioEditValidation ? audioEditSmoke.stage : waveAssistantValidation ? assistantSmoke.stage : waveVoxValidationPhase ? voxSmoke.stage : independentHandoffValidation ? handoffSmoke.stage : independentDisclosureValidation ? disclosureSmoke.stage : independentClickValidation ? clickSmoke.stage : independentAiValidation ? aiSmoke.stage : smoke.stage
+    readonly property bool sceneValidation: waveAssistantTestCase.startsWith("scene-")
+    readonly property string independentSmokeReport: sceneValidation ? sceneSmoke.reportJson : collaborationValidation ? collaborationSmoke.reportJson : roughCutValidation ? roughCutSmoke.reportJson : deliveryValidation ? deliverySmoke.reportJson : dialogueValidation ? dialogueSmoke.reportJson : speedValidation ? speedSmoke.reportJson : interviewValidation ? interviewSmoke.reportJson : mixerValidation ? mixerSmoke.reportJson : waveAudioEditValidation ? audioEditSmoke.reportJson : waveAssistantValidation ? assistantSmoke.reportJson : waveVoxValidationPhase ? voxSmoke.reportJson : independentHandoffValidation ? handoffSmoke.reportJson : independentDisclosureValidation ? disclosureSmoke.reportJson : independentClickValidation ? clickSmoke.reportJson : independentAiValidation ? aiSmoke.reportJson : smoke.reportJson
+    readonly property int independentSmokeStage: sceneValidation ? sceneSmoke.stage : collaborationValidation ? collaborationSmoke.stage : roughCutValidation ? roughCutSmoke.stage : deliveryValidation ? deliverySmoke.stage : dialogueValidation ? dialogueSmoke.stage : speedValidation ? speedSmoke.stage : interviewValidation ? interviewSmoke.stage : mixerValidation ? mixerSmoke.stage : waveAudioEditValidation ? audioEditSmoke.stage : waveAssistantValidation ? assistantSmoke.stage : waveVoxValidationPhase ? voxSmoke.stage : independentHandoffValidation ? handoffSmoke.stage : independentDisclosureValidation ? disclosureSmoke.stage : independentClickValidation ? clickSmoke.stage : independentAiValidation ? aiSmoke.stage : smoke.stage
+    property string independentSmokeCapturePath: ""
+    property bool independentSmokeCaptureSucceeded: false
+    IndependentSceneSmoke {
+        id: sceneSmoke
+        shell: window
+        assembly: assembly
+        review: externalReview
+        dock: assistantDock
+        fixtureRoot: window.sceneValidation ? independentSmokeRoot : ""
+        phase: waveAssistantTestCase
+    }
     IndependentClipSpeedSmoke {
         id: speedSmoke
         shell: window
@@ -73,9 +90,9 @@ ApplicationWindow {
         fixtureRoot: window.mixerValidation ? independentSmokeRoot : ""
         reopening: independentSmokeReopen
     }
-    IndependentEditorSmoke { id: smoke; shell: window; editor: editor; assembly: assembly; fixtureRoot: window.collaborationValidation || window.deliveryValidation || window.dialogueValidation || window.speedValidation || window.interviewValidation || window.mixerValidation || waveAudioEditValidation || waveAssistantValidation || waveVoxValidationPhase || independentHandoffValidation || independentDisclosureValidation || independentAiValidation || independentClickValidation ? "" : independentSmokeRoot; reopening: independentSmokeReopen }
+    IndependentEditorSmoke { id: smoke; shell: window; editor: editor; assembly: assembly; fixtureRoot: window.sceneValidation || window.collaborationValidation || window.deliveryValidation || window.dialogueValidation || window.speedValidation || window.interviewValidation || window.mixerValidation || waveAudioEditValidation || waveAssistantValidation || waveVoxValidationPhase || independentHandoffValidation || independentDisclosureValidation || independentAiValidation || independentClickValidation ? "" : independentSmokeRoot; reopening: independentSmokeReopen }
     IndependentAudioEditSmoke { id:audioEditSmoke; shell:window;editor:editor;assembly:assembly;repairDialog:audioEditDialog;fixtureRoot:waveAudioEditValidation?independentSmokeRoot:"";kind:waveAudioEditValidation;reopening:independentSmokeReopen }
-    IndependentAssistantSmoke { id: assistantSmoke; shell:window; editor:editor; assembly:assembly; generationMenu:emptyGenerationMenu; timelineReview:externalReview; testCase:waveAssistantTestCase; fixtureRoot:waveAssistantValidation && !window.dialogueValidation && !window.roughCutValidation && !window.collaborationValidation?independentSmokeRoot:""; provider:waveAssistantValidation; requestedModel:waveAssistantTestModel; requestedEffort:waveAssistantTestEffort; reopening:independentSmokeReopen }
+    IndependentAssistantSmoke { id: assistantSmoke; shell:window; editor:editor; assembly:assembly; generationMenu:emptyGenerationMenu; timelineReview:externalReview; testCase:waveAssistantTestCase; fixtureRoot:waveAssistantValidation && !window.sceneValidation && !window.dialogueValidation && !window.roughCutValidation && !window.collaborationValidation && !window.interviewValidation?independentSmokeRoot:""; provider:waveAssistantValidation; requestedModel:waveAssistantTestModel; requestedEffort:waveAssistantTestEffort; reopening:independentSmokeReopen }
     IndependentAiSmoke { id: aiSmoke; shell: window; editor: editor; fixtureRoot: !independentHandoffValidation && independentAiValidation && !independentClickValidation && !independentDisclosureValidation ? independentSmokeRoot : ""; reopening: independentSmokeReopen }
     IndependentHandoffSmoke { id: handoffSmoke; shell: window; editor: editor; fixtureRoot: independentHandoffValidation ? independentSmokeRoot : ""; reopening: independentSmokeReopen }
     IndependentVoxDubbingSmoke {id:voxSmoke;shell:window;assembly:assembly;dubbing:dubbingDialog;fixtureRoot:independentSmokeRoot;mode:waveVoxValidationMode;phase:waveVoxValidationPhase}
@@ -149,9 +166,16 @@ ApplicationWindow {
     function roughCutTranscript(assetId: string): var {
         return RoughCut.sourceSegments(backend.selectionTranscripts(assetId), backend.transcriptsForAsset(assetId));
     }
+    function rhythmMusicGrid(): var {
+        const revision = assembly.document;
+        if (assembly.dirty || !revision.revisionId || revision.tracks.some(track => track.clips.length > 1))
+            return null;
+        return rhythmCue.command("edit_grid", {project_id: revision.id, revision_id: revision.revisionId}).grid || null;
+    }
     function assistantUsesRoughCut(proposal: var): bool {
         return !!proposal && proposal.mode === "multitrack" && !!proposal.edits && proposal.edits.length > 0
-            && proposal.edits.every(edit => edit.operation === "rough_cut");
+            && (proposal.edits.every(edit => edit.operation === "rough_cut")
+                || (proposal.edits.length === 1 && proposal.edits[0].operation === "music_cut"));
     }
     function sendDialogueMessage(message: string): bool {
         if (processing || !multitrack || !flushDrafts())
@@ -201,6 +225,10 @@ ApplicationWindow {
     function assistantUsesVolumeReview(proposal: var): bool {
         return !!proposal && proposal.mode === "multitrack" && !!proposal.edits && proposal.edits.length > 0
             && proposal.edits.every(edit => edit.operation === "track_volume_point");
+    }
+    function assistantUsesSceneReview(proposal: var): bool {
+        return !!proposal && proposal.mode === "multitrack" && !proposal.action && !proposal.timeline_plan
+            && proposal.edits?.length === 1 && proposal.edits[0].operation === "scene_transition";
     }
     function assistantUsesClipReview(proposal: var): bool {
         return AssistantEdits.batchClipGains(proposal).length > 0 || assistantUsesDialogueReview(proposal);
@@ -343,6 +371,11 @@ ApplicationWindow {
             const candidate = AssistantEdits.projectAssembly(assembly, proposal.edits);
             return !!candidate && externalReview.presentVolume(id, proposal, candidate);
         }
+        if (assistantUsesSceneReview(proposal)) {
+            const candidate = SceneTransition.project(assembly, proposal.edits[0].plan,
+                () => backend.newAssemblyObjectId(), {wall: qsTr("Behind-wall voice"), room: qsTr("Room return")});
+            return !!candidate && externalReview.presentScene(id, proposal, candidate);
+        }
         if (assistantUsesTimelineReview(proposal)) {
             const context = window.externalMcpContext;
             if (!context || !context.selection)
@@ -369,6 +402,10 @@ ApplicationWindow {
         return assistantUsesVolumeReview(proposal) && assistantProposalIsCurrent(id, proposal)
             && commitAssistantEdits(id, proposal, []);
     }
+    function adoptAssistantScene(id: string, proposal: var, candidate: var): bool {
+        return !!candidate && assistantUsesSceneReview(proposal) && assistantProposalIsCurrent(id, proposal)
+            && commitAssistantEdits(id, proposal, [], candidate);
+    }
     function adoptAssistantClipGains(id: string, proposal: var, clipIds: var): bool {
         const targets = new Set(AssistantEdits.batchClipGains(proposal).map(gain => gain.clip_id));
         if (!clipIds.length || new Set(clipIds).size !== clipIds.length
@@ -376,11 +413,11 @@ ApplicationWindow {
             return false;
         return commitAssistantEdits(id, proposal, clipIds);
     }
-    function commitAssistantEdits(id: string, proposal: var, clipIds: var): bool {
+    function commitAssistantEdits(id: string, proposal: var, clipIds: var, candidate: var): bool {
         const multitrackEdit=proposal.mode==="multitrack";
         const before=multitrackEdit?assembly.authoredJson(assembly.document):JSON.stringify(editor.adjustment.snapshot());
         const edits = clipIds.length ? proposal.edits.filter(edit => clipIds.includes(edit.clip_id)) : proposal.edits;
-        const saved=multitrackEdit?AssistantEdits.applyAssembly(assembly,edits):AssistantEdits.applySource(editor,edits);
+        const saved=multitrackEdit?AssistantEdits.applyAssembly(assembly,edits,candidate):AssistantEdits.applySource(editor,edits);
         if (!saved) return false;
         if (!waveAssistant.resolve(id,"applied",clipIds)) {
             const after=multitrackEdit?assembly.authoredJson(assembly.document):JSON.stringify(editor.adjustment.snapshot());
@@ -611,7 +648,12 @@ ApplicationWindow {
     header: IndependentTitleBar {
         readonly property var activeEditor: window.multitrack ? assembly : editor
         hostWindow: window
-        projectName: independentEditor.projectPath ? independentEditor.projectPath.split("/").pop() : qsTr("Untitled project")
+        surfaceColor: window.showingStartPage ? Theme.transparent : Theme.chrome
+        welcomePage: !window.hasProject
+        projectFileName: window.projectFileName
+        projectName: welcomePage ? "Wave"
+            : window.multitrack && assembly.hasDocument ? assembly.document.name
+            : window.projectFileName ? window.projectFileName.replace(/\.(wave|echo)$/i, "") : qsTr("Untitled project")
         dirty: window.projectDirty
         processing: window.processing
         canSave: window.canSaveProject
@@ -640,7 +682,7 @@ ApplicationWindow {
             StackLayout {
                 Layout.fillWidth: true; Layout.fillHeight: true
                 enabled: !independentEditor.busy
-                currentIndex: window.assets.length === 0 ? 0 : window.multitrack ? 2 : 1
+                currentIndex: window.showingStartPage ? 0 : window.multitrack ? 2 : 1
                 IndependentEditorHome {
                     controller: independentEditor
                     onOpenAudioRequested: audioDialog.open()
@@ -685,6 +727,8 @@ ApplicationWindow {
                 }
                 SoundAssemblyWorkspace {
                     id: assembly
+                    reviewSourceRange: roughCutReview.focusedSourceRange
+                    musicReviewVisible: roughCutReview.visible && !!roughCutReview.musicEdit
                     waveActionsEnabled: !window.processing
                     inspectorSpaceAvailable: !window.assistantVisible
                     onInspectorSpaceRequested: window.assistantVisible = false
@@ -758,9 +802,14 @@ ApplicationWindow {
     WaveAudioEditDialog { id:audioEditDialog; shell:window; workspace:assembly; editor:editor }
     ClipSpeedDialog { id: clipSpeedDialog; shell: window; workspace: assembly }
     WaveExternalReview { id: externalReview; shell: window; workspace: assembly }
-    WaveRoughCutReview { id: roughCutReview; shell: window; workspace: assembly }
+    WaveRoughCutReview {
+        id: roughCutReview
+        shell: window
+        workspace: assembly
+        dockAnchor: assistantDock.reviewAnchor
+    }
     IndependentRoughCutSmoke {
-        id: roughCutSmoke; shell: window; assembly: assembly; review: roughCutReview
+        id: roughCutSmoke; shell: window; assembly: assembly; review: roughCutReview; rhythm: rhythmDialog
         phase: waveAssistantTestCase; fixtureRoot: window.roughCutValidation ? independentSmokeRoot : ""
     }
     Dialog {

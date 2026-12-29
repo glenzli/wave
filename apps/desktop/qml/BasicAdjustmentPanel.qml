@@ -9,6 +9,7 @@ import EchoDesktop
 
 Rectangle {
     id: panel
+    objectName: "waveBasicAdjustmentPanel"
 
     required property var draft
     property bool hasTimeSelection: false
@@ -39,7 +40,7 @@ Rectangle {
         anchors.right: parent.right
         anchors.top: parent.top
         anchors.margins: Theme.spaceMd
-        spacing: Theme.spaceSm
+        spacing: 6
 
         SectionHeader {
             Layout.fillWidth: true
@@ -104,13 +105,12 @@ Rectangle {
             title: qsTr("Low cut")
             iconSource: "qrc:/EchoDesktop/icons/high-pass.svg"
 
-            EchoIconButton {
-                source: panel.draft.lowCutHertz > 0 ? "qrc:/EchoDesktop/icons/filter.svg" : "qrc:/EchoDesktop/icons/filter-off.svg"
+            EchoSwitch {
+                objectName: "waveLowCutSwitch"
+                checked: panel.draft.lowCutHertz > 0
+                accessibleName: qsTr("Low cut")
                 toolTipText: panel.draft.lowCutHertz > 0 ? qsTr("Disable low cut") : qsTr("Enable low cut")
-                selected: panel.draft.lowCutHertz > 0
-                buttonSize: 25
-                iconSize: 14
-                onClicked: panel.draft.setLowCut(panel.draft.lowCutHertz === 0 ? 80 : 0)
+                onToggled: checked => panel.draft.setLowCut(checked ? 80 : 0)
             }
         }
         EchoParameterSlider {
@@ -166,15 +166,16 @@ Rectangle {
 
         EchoIcon {
             source: section.iconSource
-            size: 14
+            size: Theme.controlIconSize
             color: Theme.textSecondary
         }
 
         Text {
             text: section.title
             color: Theme.textPrimary
-            font.pixelSize: Theme.fontBody
+            font.pixelSize: Theme.fontReading
             font.weight: Font.DemiBold
+            renderType: Theme.controlTextRenderType
         }
 
         Item {
@@ -190,8 +191,8 @@ Rectangle {
     component PanelDivider: Rectangle {
         Layout.fillWidth: true
         Layout.preferredHeight: 1
-        Layout.topMargin: Theme.spaceXs
-        Layout.bottomMargin: Theme.spaceXs
+        Layout.topMargin: 2
+        Layout.bottomMargin: 2
         color: Theme.border
     }
 
@@ -204,7 +205,7 @@ Rectangle {
         Text {
             text: parent.label
             color: Theme.textMuted
-            font.pixelSize: Theme.fontMeta
+            font.pixelSize: Theme.fontSection
             font.weight: Font.Medium
         }
         Text {
@@ -273,8 +274,9 @@ Rectangle {
                 source: modelData.icon
                 toolTipText: modelData.name
                 selected: curveControl.curve === index
-                buttonSize: 25
+                buttonSize: Theme.smallControlHeight
                 iconSize: 14
+                focusPolicy: Qt.TabFocus
                 onClicked: curveControl.curveRequested(index)
             }
         }

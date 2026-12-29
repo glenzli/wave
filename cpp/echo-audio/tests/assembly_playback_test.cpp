@@ -219,10 +219,53 @@ void growing_pcm(const std::filesystem::path& root) {
     };
     publish(8192);
     compare(0);
-    playback.seek(800);
-    until([&] { return playback.position_millis() == 800; });
+    constexpr auto seek_target = 400;
+    playback.seek(seek_target);
+    until([&] { return playback.position_millis() == seek_target; });
     assert(!playback.is_ended() && playback.buffered_frames() == 0);
     assert(playback.read(buffer.data(), buffer.size() / 2) == 0);
+    constexpr auto window_begin = header_bytes + seek_target * 48 * pcm_frame_bytes;
+    auto window_end = window_begin;
+    const auto extend_window = [&](std::size_t end_frame) {
+        const auto end = header_bytes + end_frame * pcm_frame_bytes;
+        out.seekp(static_cast<std::streamoff>(window_end));
+        out.write(
+            reinterpret_cast<const char*>(pcm.bytes_.data() + window_end),
+            static_cast<std::streamsize>(end - window_end)
+        );
+        out.flush();
+        assert(out.good());
+        source->publish_window(window_begin, end);
+        window_end = end;
+        out.seekp(static_cast<std::streamoff>(written));
+    };
+    // Let the producer get several blocks into the late window, then stall
+    // its source. The louder second half proves that earlier blocks arrived.
+    extend_window(620 * 48);
+    until([&] { return playback.meter_snapshot().output_peak_dbfs > -9; });
+    assert(playback.buffered_frames() == 0 && playback.read(buffer.data(), buffer.size() / 2) == 0);
+    assert(playback.position_frames() == seek_target * 48);
+
+    // Once resumed, there is enough contiguous PCM to cover a 320 ms stall
+    // without consuming beyond the published window.
+    constexpr auto capacity = AssemblyPlaybackSession::capacity_frames;
+    extend_window(seek_target * 48 + capacity);
+    until([&] { return playback.buffered_frames() == capacity; });
+    reference.seek(seek_target);
+    std::array<float, AssemblyMixer::block_frames * 2> block{};
+    for (std::size_t remaining = 320 * 48; remaining > 0;) {
+        const auto frames = std::min(remaining, AssemblyMixer::block_frames);
+        assert(playback.read(block.data(), frames) == frames);
+        const auto actual = std::span(block).first(frames * 2);
+        const auto expected = reference.next();
+        assert(std::equal(actual.begin(), actual.end(), expected.begin()));
+        remaining -= frames;
+    }
+    assert(playback.position_frames() == (seek_target + 320) * 48);
+    // A backward seek still cannot cross the hole before the late window.
+    playback.seek(380);
+    until([&] { return playback.position_millis() == 380; });
+    assert(playback.buffered_frames() == 0 && playback.read(buffer.data(), buffer.size() / 2) == 0);
     playback.pause();
     playback.seek(960);
     playback.seek(125);
@@ -230,6 +273,7 @@ void growing_pcm(const std::filesystem::path& root) {
     assert(playback.handoff_start_millis() == 20);
     until([&] { return playback.handoff_frame() == 20 * 48; });
     assert(playback.read(buffer.data(), buffer.size() / 2) == 0);
+    publish(20 * 48 + capacity);
     playback.resume();
     compare(20);
     playback.seek(960);

@@ -34,6 +34,10 @@ int main(int argc,char** argv) {
         double previous=0;
         for(unsigned value=0;value<256;value+=4) {
             const auto c=SpectrogramPalette::color(static_cast<std::uint8_t>(value));
+            require(
+                c[0] >= c[1] && c[1] >= c[2],
+                "spectral energy palette leaves the warm grayscale ramp"
+            );
             const auto linear=[](double component){component/=255;return component<=0.04045?component/12.92:std::pow((component+0.055)/1.055,2.4);};
             const double luminance=0.2126*linear(c[0])+0.7152*linear(c[1])+0.0722*linear(c[2]);
             require(luminance>previous,"spectral energy palette reverses brightness");previous=luminance;

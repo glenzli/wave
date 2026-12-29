@@ -1,8 +1,14 @@
 //! Bounded editable context. Providers can propose operations, never write audio.
-use crate::timeline_plan::{self, Plan, Replacement};
+use crate::{
+    rhythm_cue::MusicGrid,
+    timeline_plan::{self, Plan, Replacement},
+};
 use echo_domain::{MAX_VOLUME_AUTOMATION_CENTIBELS, MIN_VOLUME_AUTOMATION_CENTIBELS};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+
+mod scene;
+pub use scene::SceneTransition;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
@@ -102,6 +108,15 @@ pub enum Edit {
         end_ms: u64,
         reason: String,
     },
+    MusicCut {
+        target_ms: u64,
+        cuts: Vec<MusicRemoval>,
+        keep_bars: Vec<u32>,
+        reason: String,
+    },
+    SceneTransition {
+        plan: SceneTransition,
+    },
     ClipPan {
         clip_id: String,
         value: i32,
@@ -119,6 +134,30 @@ pub enum Edit {
         clip_id: String,
         start_ms: u64,
     },
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct MusicBars {
+    first_bar: u32,
+    last_bar: u32,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct MusicRemoval {
+    bars: MusicBars,
+    start_ms: u64,
+    end_ms: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MusicCutInput {
+    target_ms: u64,
+    cuts: Vec<MusicBars>,
+    keep_bars: Vec<u32>,
+    reason: String,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -154,6 +193,10 @@ pub struct Proposal {
 }
 
 impl Proposal {
+    pub fn is_music_cut(&self) -> bool {
+        matches!(self.edits.as_slice(), [Edit::MusicCut { .. }])
+    }
+
     pub fn reviewed_rough_cut_targets(&self) -> Option<std::collections::BTreeSet<Range>> {
         if self.mode != "multitrack"
             || self.action.is_some()
@@ -161,6 +204,16 @@ impl Proposal {
             || self.edits.is_empty()
         {
             return None;
+        }
+        if let [Edit::MusicCut { cuts, .. }] = self.edits.as_slice() {
+            return Some(
+                cuts.iter()
+                    .map(|cut| Range {
+                        start_ms: cut.start_ms,
+                        end_ms: cut.end_ms,
+                    })
+                    .collect(),
+            );
         }
         self.edits
             .iter()
@@ -227,6 +280,7 @@ impl Proposal {
 
 const DIALOGUE_TOOL: &str = "wave_stage_dialogue_repair";
 const ROUGH_CUT_TOOL: &str = "wave_stage_rough_cut";
+const MUSIC_CUT_TOOL: &str = "wave_stage_music_cut";
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -316,6 +370,25 @@ pub fn tools() -> Vec<Value> {
         json!({"first_id":{"type":"string"},"last_id":{"type":"string"},"reason":{"type":"string","maxLength":300}}),
         &["first_id", "last_id", "reason"],
     ));
+    tools.push(spec(
+        MUSIC_CUT_TOOL,
+        "Stage an exact-duration re-cut of an aligned Rhythm score in Music re-cut scope. Read state.musicCutGrid and state.roughCutSections first. Use absolute, one-based Rhythm bar numbers. Each first_bar and last_bar is inclusive. Choose whole bars to remove from all stems. Combine neighboring removals and keep the final bar. Put every bar containing a required downbeat or ending in keep_bars. The edits must produce exactly target_ms. Use the musical sections to choose joins and explain why they work. Stage one version per turn.",
+        json!({
+            "target_ms":{"type":"integer","minimum":1},
+            "cuts":{"type":"array","minItems":1,"maxItems":24,"items":{
+                "type":"object","properties":{"first_bar":{"type":"integer","minimum":1},"last_bar":{"type":"integer","minimum":1}},
+                "required":["first_bar","last_bar"],"additionalProperties":false}},
+            "keep_bars":{"type":"array","items":{"type":"integer","minimum":1},"uniqueItems":true},
+            "reason":{"type":"string","minLength":1,"maxLength":300}
+        }),
+        &["target_ms", "cuts", "keep_bars", "reason"],
+    ));
+    tools.push(spec(
+        scene::TOOL,
+        scene::DESCRIPTION,
+        scene::properties(),
+        scene::REQUIRED,
+    ));
     tools
 }
 
@@ -328,6 +401,8 @@ pub fn known_tool(name: &str) -> bool {
             | timeline_plan::TOOL
             | DIALOGUE_TOOL
             | ROUGH_CUT_TOOL
+            | MUSIC_CUT_TOOL
+            | scene::TOOL
     )
 }
 fn invalid() -> String {
@@ -347,7 +422,13 @@ fn between(value: i32, min: i32, max: i32) -> Result<(), String> {
 impl Draft {
     pub fn new(context: Context) -> Result<Self, String> {
         if !matches!(context.mode.as_str(), "waveform" | "multitrack" | "empty")
-            || !matches!(context.scope.as_str(), "selection" | "project")
+            || !matches!(context.scope.as_str(), "selection" | "project" | "music")
+            || (context.scope == "music"
+                && (context.mode != "multitrack"
+                    || context.selection.is_some()
+                    || !context.selected_tracks.is_empty()
+                    || !context.selected_clips.is_empty()
+                    || !context.transcript.is_empty()))
             || (context.mode != "empty" && context.duration_ms == 0)
             || (context.mode == "empty"
                 && (context.duration_ms != 0
@@ -498,11 +579,114 @@ impl Draft {
         )
     }
 
+    fn stage_music_cut(&mut self, mut input: MusicCutInput) -> Result<Value, String> {
+        let reason = input.reason.trim();
+        if self.context.mode != "multitrack"
+            || self.context.scope != "music"
+            || self.action.is_some()
+            || self.timeline_plan.is_some()
+            || !self.edits.is_empty()
+            || input.cuts.is_empty()
+            || input.cuts.len() > 24
+            || reason.is_empty()
+            || reason.chars().count() > 300
+            || input.target_ms == 0
+            || input.target_ms >= self.context.duration_ms
+        {
+            return Err(invalid());
+        }
+        let grid: MusicGrid = serde_json::from_value(self.context.state["musicCutGrid"].clone())
+            .map_err(|_| "music_cut_needs_aligned_rhythm_stems")?;
+        let end_bar = grid.end_bar().ok_or_else(invalid)?;
+        if grid.boundary(end_bar) != Some(self.context.duration_ms) {
+            return Err("music_cut_needs_aligned_rhythm_stems".into());
+        }
+        input.keep_bars.sort_unstable();
+        if input.keep_bars.windows(2).any(|bars| bars[0] == bars[1])
+            || input
+                .keep_bars
+                .iter()
+                .any(|bar| *bar < grid.first_bar || *bar >= end_bar)
+        {
+            return Err("music_cut_unknown_protected_bar".into());
+        }
+        input.cuts.sort_unstable_by_key(|cut| cut.first_bar);
+        let mut cuts = Vec::new();
+        let mut removed = 0;
+        for bars in input.cuts {
+            if bars.first_bar > bars.last_bar || bars.last_bar >= end_bar - 1 {
+                return Err("music_cut_must_preserve_the_final_bar".into());
+            }
+            let start_ms = grid
+                .boundary(bars.first_bar)
+                .ok_or("music_cut_unknown_bar")?;
+            let end_ms = grid
+                .boundary(bars.last_bar + 1)
+                .ok_or("music_cut_unknown_bar")?;
+            if cuts
+                .last()
+                .is_some_and(|cut: &MusicRemoval| cut.end_ms >= start_ms)
+            {
+                return Err("music_cut_merge_overlapping_or_adjacent_bars".into());
+            }
+            if input
+                .keep_bars
+                .iter()
+                .any(|bar| (bars.first_bar..=bars.last_bar).contains(bar))
+            {
+                return Err("music_cut_removes_a_protected_bar".into());
+            }
+            removed += end_ms - start_ms;
+            cuts.push(MusicRemoval {
+                bars,
+                start_ms,
+                end_ms,
+            });
+        }
+        let duration = self.context.duration_ms - removed;
+        if duration != input.target_ms {
+            return Ok(
+                json!({"staged": false, "reason": "music_cut_duration_mismatch",
+                "result_ms": duration, "requested_ms": input.target_ms}),
+            );
+        }
+        self.edits.push(Edit::MusicCut {
+            target_ms: input.target_ms,
+            cuts,
+            keep_bars: input.keep_bars,
+            reason: reason.to_owned(),
+        });
+        Ok(
+            json!({"staged": true, "duration_ms": duration, "edit": self.edits[0], "requires_wave_review": true}),
+        )
+    }
+
+    fn stage_scene(&mut self, plan: SceneTransition) -> Result<Value, String> {
+        if !self.edits.is_empty() || self.action.is_some() || self.timeline_plan.is_some() {
+            return Err(invalid());
+        }
+        plan.validate(&self.context)?;
+        self.edits.push(Edit::SceneTransition { plan });
+        Ok(json!({"staged":true,"edit":self.edits[0],"requires_wave_review":true}))
+    }
+
     pub fn execute(&mut self, tool: &str, args: Value) -> Result<Value, String> {
+        if self.context.scope == "music"
+            && !matches!(
+                tool,
+                "wave_inspect_draft" | MUSIC_CUT_TOOL | "wave_stage_edit"
+            )
+        {
+            return Err(invalid());
+        }
         match tool {
             "wave_inspect_draft" if args.as_object().is_some_and(serde_json::Map::is_empty) => {
                 Ok(self.inspect())
             }
+            MUSIC_CUT_TOOL => {
+                self.stage_music_cut(serde_json::from_value(args).map_err(|_| invalid())?)
+            }
+            scene::TOOL => self.stage_scene(serde_json::from_value(args).map_err(|_| invalid())?),
             ROUGH_CUT_TOOL => {
                 #[derive(Deserialize)]
                 #[serde(deny_unknown_fields)]
@@ -527,6 +711,26 @@ impl Draft {
                 } else {
                     serde_json::from_value(args).map_err(|_| invalid())?
                 };
+                if let Edit::SceneTransition { plan } = edit {
+                    return self.stage_scene(plan);
+                }
+                if let Edit::MusicCut {
+                    target_ms,
+                    cuts,
+                    keep_bars,
+                    reason,
+                } = edit
+                {
+                    return self.stage_music_cut(MusicCutInput {
+                        target_ms,
+                        cuts: cuts.into_iter().map(|cut| cut.bars).collect(),
+                        keep_bars,
+                        reason,
+                    });
+                }
+                if self.context.scope == "music" {
+                    return Err(invalid());
+                }
                 if let Edit::RoughCut {
                     first_id,
                     last_id,
@@ -549,7 +753,10 @@ impl Draft {
                 let volume_point = matches!(edit, Edit::TrackVolumePoint { .. });
                 let dialogue = matches!(edit, Edit::DialogueRepair { .. });
                 if self.edits.iter().any(|other| {
-                    matches!(other, Edit::RoughCut { .. })
+                    matches!(
+                        other,
+                        Edit::RoughCut { .. } | Edit::MusicCut { .. } | Edit::SceneTransition { .. }
+                    )
                         || matches!(other, Edit::TrackVolumePoint { .. }) != volume_point
                         || matches!(other, Edit::DialogueRepair { .. }) != dialogue
                         || matches!(

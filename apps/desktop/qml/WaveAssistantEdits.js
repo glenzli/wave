@@ -68,6 +68,19 @@ function dialogueReviewInputs(document, edits) {
 function context(shell, editor, assembly, scope, includeTranscript, fingerprint, expectedBase) {
     if (shell.multitrack && assembly.hasDocument) {
         const document = assembly.document;
+        if (scope === "music") {
+            const grid = shell.rhythmMusicGrid();
+            if (!grid) return null;
+            const duration = Math.round(assembly.durationMillis);
+            return {
+                mode:"multitrack", scope:scope, durationMs:duration, selection:null,
+                state:{title:document.name, musicCutGrid:grid,
+                    tracks:document.tracks.filter(track => track.clips.length).map(track => ({name:track.name})),
+                    roughCutSections:RoughCut.sections(document.markers, duration).map(section =>
+                        ({label:section.label, startMs:section.startMs, endMs:section.endMs}))},
+                base:assemblyBase(assembly, document, scope, [], fingerprint, expectedBase)
+            };
+        }
         const selectedTracks = assembly.selectedTrackIndex >= 0 && assembly.selectedTrackIndex < document.tracks.length
             ? [document.tracks[assembly.selectedTrackIndex].id] : [];
         for (const track of document.tracks)
@@ -81,7 +94,8 @@ function context(shell, editor, assembly, scope, includeTranscript, fingerprint,
             clips:track.clips.map(c => {
                 const summary = {id:c.id,assetId:c.assetId,sourceStartMillis:c.sourceStartMillis,
                     sourceEndMillis:c.sourceEndMillis,timelineStartMillis:c.timelineStartMillis,gainCentibels:c.gainCentibels,
-                    panPercent:c.panPercent,fadeInMillis:c.fadeInMillis,fadeOutMillis:c.fadeOutMillis,muted:c.muted};
+                    panPercent:c.panPercent,fadeInMillis:c.fadeInMillis,fadeOutMillis:c.fadeOutMillis,muted:c.muted,
+                    sceneEnvelopeAvailable:!c.gainEnvelope?.points?.length};
                 if (assembly.selectedClipIds.includes(c.id) && c.gainEnvelope && c.gainEnvelope.enabled)
                     summary.gainEnvelopePoints = c.gainEnvelope.points.slice(0,32);
                 return summary;
@@ -115,6 +129,7 @@ function context(shell, editor, assembly, scope, includeTranscript, fingerprint,
             base:assemblyBase(assembly, document, scope, selectedTracks, fingerprint, expectedBase)
         };
     }
+    if (scope === "music") return null;
     if (!editor.hasAsset) {
         if(scope !== "project") return null;
         return {mode:"empty",scope:"project",durationMs:0,selection:null,
@@ -331,11 +346,15 @@ function projectAssembly(assembly, edits) {
     return next;
 }
 
-function applyAssembly(assembly, edits) {
+function applyAssembly(assembly, edits, candidate) {
     if (!edits.length) return true;
-    const next = projectAssembly(assembly, edits);
-    if (!next) return false;
+    const next = candidate || projectAssembly(assembly, edits);
+    if (!next || next.id !== assembly.document.id || next.revisionId !== assembly.document.revisionId) return false;
     // All approved operations publish as one native undo entry.
-    assembly.mutate(value=>value.tracks=next.tracks);
+    assembly.mutate(value => {
+        value.tracks = next.tracks;
+        if (candidate)
+            value.clipSources = candidate.clipSources;
+    });
     return true;
 }

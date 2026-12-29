@@ -24,6 +24,7 @@ constexpr std::uint32_t kSampleRate = 48000;
 constexpr std::uint16_t kChannels = 2;
 constexpr std::size_t kChunkFrames = 4096;
 constexpr std::uint64_t kWavHeaderBytes = 44;
+constexpr std::uint64_t kPcm24FrameBytes = 6;
 
 template <typename Integer>
 void put_little_endian(std::span<std::byte> destination, std::size_t offset, Integer value) {
@@ -64,11 +65,41 @@ class Dither {
         return (uniform() - uniform()) / quantization_scale;
     }
 
+    void skip_frames(std::uint64_t frames) {
+        // Two draws per sample and two samples per frame. Square the
+        // existing dither transition to advance to an absolute frame.
+        auto draws = frames * 4;
+        std::array<std::uint32_t, 32> transition{};
+        for (unsigned bit = 0; bit < transition.size(); ++bit)
+            transition[bit] = step(1U << bit);
+        const auto apply = [](const auto& mapping, std::uint32_t state) {
+            std::uint32_t advanced = 0;
+            while (state) {
+                const auto bit = std::countr_zero(state);
+                advanced ^= mapping[static_cast<std::size_t>(bit)];
+                state &= state - 1;
+            }
+            return advanced;
+        };
+        while (draws != 0) {
+            if ((draws & 1U) != 0)
+                state_ = apply(transition, state_);
+            draws >>= 1U;
+            auto squared = transition;
+            for (auto& value : squared)
+                value = apply(transition, value);
+            transition = squared;
+        }
+    }
+
   private:
+    static std::uint32_t step(std::uint32_t value) {
+        value ^= value << 13U;
+        value ^= value >> 17U;
+        return value ^ (value << 5U);
+    }
     float uniform() {
-        state_ ^= state_ << 13U;
-        state_ ^= state_ >> 17U;
-        state_ ^= state_ << 5U;
+        state_ = step(state_);
         return static_cast<float>(state_ & 0x00ff'ffffU) / 16777216.0F;
     }
 
@@ -116,6 +147,22 @@ void append_pcm(
 
 bool cancelled(const OfflineRenderCallbacks& callbacks) {
     return callbacks.cancelled && callbacks.cancelled();
+}
+
+bool supports_adaptive_startup_window(const PlaybackAdjustment& adjustment) {
+    const PlaybackAdjustment defaults;
+    // These inserts process sample history continuously regardless of how the
+    // offline producer chunks output. Leave other graph configurations on full preparation.
+    return adjustment.restoration.enabled && adjustment.restoration.noise_reduction.enabled
+           && adjustment.effect_chain_count == defaults.effect_chain_count
+           && std::equal(
+               adjustment.effect_chain.begin(),
+               adjustment.effect_chain.begin() + defaults.effect_chain_count,
+               defaults.effect_chain.begin()
+           )
+           && !adjustment.reverb.enabled && adjustment.space.mode == SpaceMode::Algorithmic
+           && !adjustment.limiter.enabled && adjustment.spectral_repair.empty()
+           && !adjustment.profiled_noise_reduction;
 }
 
 void report_progress(const OfflineRenderCallbacks& callbacks, double value) {
@@ -287,6 +334,90 @@ void OfflineWavRenderer::prepare_mix_source(
         maximumFrames,
         false
     );
+}
+
+std::optional<OfflineWavRenderer::PcmWindow> OfflineWavRenderer::prepare_mix_window(
+    const std::string& sourcePath,
+    const PlaybackAdjustment* adjustment,
+    RenderByteSink& sink,
+    std::uint64_t firstFrame,
+    std::uint64_t maximumFrames,
+    const OfflineRenderCallbacks& callbacks
+) {
+    constexpr auto frames_per_millis = kSampleRate / 1000;
+    constexpr std::uint64_t window_frames = 24 * kSampleRate;
+    constexpr std::uint64_t rewind_frames = 3 * kSampleRate;
+    if (maximumFrames != 0 && firstFrame >= maximumFrames)
+        return std::nullopt;
+    if (adjustment && !supports_adaptive_startup_window(*adjustment))
+        return std::nullopt;
+    if (cancelled(callbacks))
+        throw OfflineRenderCancelled();
+    // Cover a small backward audition before the required mixing context.
+    const auto window_begin = firstFrame - std::min(firstFrame, rewind_frames);
+    auto session = adjustment ? std::make_unique<PlaybackSession>(
+                                    sourcePath,
+                                    *adjustment,
+                                    PlaybackPipelineOptions{
+                                        .apply_output_guard = false,
+                                        .collect_metering = false,
+                                        .offline_buffering = true,
+                                        .fixed_adjustment = true,
+                                        .offline_discard_frames = window_begin
+                                    }
+                                )
+                              : PlaybackSession::open_original_window(sourcePath, window_begin);
+    if (!session)
+        return std::nullopt;
+    const auto output_frames = session->output_frame_count();
+    const auto total = adjustment ? output_frames : session->duration_millis() * frames_per_millis;
+    const auto limit = maximumFrames == 0 ? total : std::min(maximumFrames, total);
+    if (firstFrame >= limit || limit > (UINT32_MAX - 36) / kPcm24FrameBytes)
+        return std::nullopt;
+    auto cursor = adjustment ? window_begin : total - output_frames;
+    const auto bounded_end = std::min(limit, firstFrame + window_frames);
+    // A seek across the preview boundary needs a complete mixer block. Include
+    // a short remaining tail so a near-end seek can start before the full spool.
+    const auto end = limit - bounded_end <= window_frames / 4 ? limit : bounded_end;
+    if (cancelled(callbacks))
+        throw OfflineRenderCancelled();
+    if (callbacks.reserve_output)
+        callbacks.reserve_output(kWavHeaderBytes + limit * kPcm24FrameBytes);
+    sink.write(wav_header(static_cast<std::uint32_t>(limit * kPcm24FrameBytes), 24));
+    const auto begin_byte = kWavHeaderBytes + window_begin * kPcm24FrameBytes;
+    sink.seek(begin_byte);
+    Dither dither;
+    dither.skip_frames(window_begin);
+    std::vector<float> decoded(kChunkFrames * kChannels);
+    std::vector<std::byte> encoded;
+    while (cursor < end) {
+        if (cancelled(callbacks))
+            throw OfflineRenderCancelled();
+        const auto count =
+            static_cast<std::size_t>(std::min<std::uint64_t>(kChunkFrames, end - cursor));
+        const auto frames = session->read_for_render(decoded.data(), count);
+        if (frames == 0) {
+            if (session->is_stopped() || (session->is_ended() && session->buffered_frames() == 0))
+                throw std::runtime_error("PCM stopped before the startup window ended");
+            continue;
+        }
+        const auto skip =
+            cursor < window_begin
+                ? static_cast<std::size_t>(std::min<std::uint64_t>(window_begin - cursor, frames))
+                : 0;
+        if (skip < frames) {
+            append_pcm(
+                std::span(decoded).subspan(skip * kChannels, (frames - skip) * kChannels),
+                encoded,
+                {},
+                dither,
+                WavPcmDepth::Pcm24
+            );
+            sink.write(encoded);
+        }
+        cursor += frames;
+    }
+    return PcmWindow{begin_byte, kWavHeaderBytes + end * kPcm24FrameBytes};
 }
 
 } // namespace echo::audio

@@ -12,9 +12,16 @@
 #include <QQuickWindow>
 #include <QTimer>
 
+#include <algorithm>
 #include <array>
 
 namespace {
+
+constexpr std::array<NSWindowButton, 3> button_types{
+    NSWindowCloseButton,
+    NSWindowMiniaturizeButton,
+    NSWindowZoomButton,
+};
 
 class MacTitleBarAlignment final : public QObject {
   public:
@@ -26,6 +33,10 @@ class MacTitleBarAlignment final : public QObject {
         connect(toolbar_, &QQuickItem::heightChanged, this, [this] { scheduleAlignment(); });
         connect(toolbar_, &QQuickItem::yChanged, this, [this] { scheduleAlignment(); });
         scheduleAlignment();
+    }
+
+    ~MacTitleBarAlignment() override {
+        removeFrameObservers();
     }
 
   protected:
@@ -52,12 +63,46 @@ class MacTitleBarAlignment final : public QObject {
         }
         alignment_pending_ = true;
         QTimer::singleShot(0, this, [this] {
-            alignment_pending_ = false;
             alignNativeButtons();
+            alignment_pending_ = false;
         });
     }
 
-    void alignNativeButtons() const {
+    using NativeFrames = std::array<NSView*, button_types.size() * 2>;
+
+    void removeFrameObservers() {
+        NSNotificationCenter* const center = NSNotificationCenter.defaultCenter;
+        for (id& observer : frame_observers_) {
+            if (observer != nil) {
+                [center removeObserver:observer];
+                observer = nil;
+            }
+        }
+    }
+
+    void observeNativeFrames(const NativeFrames& frames) {
+        if (frames == observed_frames_) {
+            return;
+        }
+        removeFrameObservers();
+        observed_frames_ = frames;
+        NSNotificationCenter* const center = NSNotificationCenter.defaultCenter;
+        for (size_t index = 0; index < frames.size(); ++index) {
+            NSView* const view = frames[index];
+            const auto first = frames.begin() + index;
+            if (view == nil || std::find(frames.begin(), first, view) != first) {
+                continue;
+            }
+            view.postsFrameChangedNotifications = YES;
+            frame_observers_[index] =
+                [center addObserverForName:NSViewFrameDidChangeNotification
+                                    object:view
+                                     queue:nil
+                                usingBlock:^(NSNotification*) { scheduleAlignment(); }];
+        }
+    }
+
+    void alignNativeButtons() {
         if (!window_ || !window_->isVisible() || !window_->handle()
             || window_->visibility() == QWindow::FullScreen || !toolbar_
             || toolbar_->height() <= 0) {
@@ -68,7 +113,17 @@ class MacTitleBarAlignment final : public QObject {
         if (native_window == nil) {
             return;
         }
-        native_window.titleVisibility = NSWindowTitleHidden;
+        if (native_window.titleVisibility != NSWindowTitleHidden) {
+            native_window.titleVisibility = NSWindowTitleHidden;
+        }
+        NativeFrames frames{};
+        for (size_t index = 0; index < button_types.size(); ++index) {
+            NSButton* const button = [native_window standardWindowButton:button_types[index]];
+            frames[index] = button;
+            frames[index + button_types.size()] = button.superview;
+        }
+        // AppKit can lay out the frame again after the Qt window has settled.
+        observeNativeFrames(frames);
         // The expanded client view and the titled frame can have different origins.
         const QPointF center =
             toolbar_->mapToScene(QPointF(toolbar_->width() / 2, toolbar_->height() / 2));
@@ -78,14 +133,9 @@ class MacTitleBarAlignment final : public QObject {
             qt_view.isFlipped ? NSMinY(bounds) + center.y() : NSMaxY(bounds) - center.y()
         );
 
-        constexpr std::array<NSWindowButton, 3> button_types = {
-            NSWindowCloseButton,
-            NSWindowMiniaturizeButton,
-            NSWindowZoomButton,
-        };
-        for (const NSWindowButton button_type : button_types) {
-            NSButton* const button = [native_window standardWindowButton:button_type];
-            NSView* const container = button.superview;
+        for (size_t index = 0; index < button_types.size(); ++index) {
+            NSView* const button = frames[index];
+            NSView* const container = frames[index + button_types.size()];
             if (container == nil) {
                 continue;
             }
@@ -100,6 +150,8 @@ class MacTitleBarAlignment final : public QObject {
 
     QPointer<QQuickWindow> window_;
     QPointer<QQuickItem> toolbar_;
+    NativeFrames observed_frames_{};
+    std::array<id, button_types.size() * 2> frame_observers_{};
     bool alignment_pending_ = false;
 };
 

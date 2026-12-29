@@ -20,8 +20,11 @@
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <numeric>
+#include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -88,12 +91,47 @@ struct SwrDeleter {
     }
 };
 
+std::uint64_t pcm_window_grid_millis(const AVFormatContext* format, const AVStream* stream) {
+    if (!format->iformat || std::string_view(format->iformat->name) != "wav"
+        || (stream->start_time != 0 && stream->start_time != AV_NOPTS_VALUE))
+        return 0;
+    const auto* codec = stream->codecpar;
+    const auto rate = codec->sample_rate;
+    if ((rate != 16'000 && rate != 24'000 && rate != 44'100 && rate != 48'000)
+        || av_cmp_q(stream->time_base, AVRational{1, rate}) != 0
+        || (codec->ch_layout.nb_channels != 1 && codec->ch_layout.nb_channels != 2))
+        return 0;
+    switch (codec->codec_id) {
+    case AV_CODEC_ID_PCM_S16LE:
+    case AV_CODEC_ID_PCM_S24LE:
+    case AV_CODEC_ID_PCM_S32LE:
+    case AV_CODEC_ID_PCM_F32LE:
+        // On this grid both input and 48 kHz output are on whole frames.
+        // A fresh resampler then has the same phase as the sequential one.
+        return static_cast<std::uint64_t>(1000 / std::gcd(rate, 1000));
+    default:
+        return 0;
+    }
+}
+
+std::uint64_t window_preroll_millis(std::uint64_t target, std::uint64_t grid) {
+    constexpr std::uint64_t preroll_millis = 128;
+    const auto context = target - std::min(target, preroll_millis);
+    return (context / grid) * grid;
+}
+
 } // namespace
 
 class PlaybackSession::Impl {
   public:
-    Impl(const std::string& path, PlaybackAdjustment adjustment, PlaybackPipelineOptions options) :
-        path_(path), options_(options) {
+    Impl(
+        const std::string& path,
+        PlaybackAdjustment adjustment,
+        PlaybackPipelineOptions options,
+        std::optional<std::uint64_t> original_window_frame = std::nullopt
+    ) : path_(path), options_(options) {
+        if (options_.offline_discard_frames != 0 && !options_.offline_buffering)
+            throw std::invalid_argument("discarding processed frames requires offline buffering");
         AVFormatContext** format_slot = format_.slot();
         int result = open_audio_input(format_slot, path);
         if (result < 0) {
@@ -109,8 +147,26 @@ class PlaybackSession::Impl {
         }
         stream_index_ = stream->index;
         const AVCodecParameters* codecpar = stream->codecpar;
+        const auto window_grid =
+            original_window_frame ? pcm_window_grid_millis(format_.get(), stream) : 0;
+        if (original_window_frame && window_grid == 0 && codecpar->codec_id != AV_CODEC_ID_AAC)
+            return;
         duration_millis_ =
             static_cast<std::uint64_t>(audio_duration(format_.get(), stream, AVRational{1, 1000}));
+        if (original_window_frame) {
+            const auto target_millis = *original_window_frame / (kCanonicalSampleRate / 1000);
+            if (target_millis >= duration_millis_)
+                return;
+            if (window_grid != 0) {
+                adjustment.trim_start_millis = window_preroll_millis(target_millis, window_grid);
+            } else {
+                // AAC can depend on decoder history, including priming and
+                // perceptual noise substitution. Decode from the beginning
+                // but omit earlier frames from the offline output.
+                original_window_decode_from_start_ = true;
+                adjustment.trim_start_millis = target_millis;
+            }
+        }
         source_duration_frames_ = static_cast<std::uint64_t>(
             audio_duration(format_.get(), stream, AVRational{1, kCanonicalSampleRate})
         );
@@ -560,6 +616,9 @@ class PlaybackSession::Impl {
     void start() {
         thread_ = std::thread(&Impl::producer_loop, this);
     }
+    [[nodiscard]] bool ready_for_output() const {
+        return ring_ != nullptr;
+    }
 
   private:
     void validate_freeze_source_anchor(FreezeVfxAdjustment adjustment) const {
@@ -597,7 +656,8 @@ class PlaybackSession::Impl {
 
     bool perform_seek(std::uint64_t millis, bool initial = false) {
         const std::uint64_t target_source_frame = millis * kCanonicalSampleRate / 1000U;
-        std::uint64_t decode_start_frame = target_source_frame;
+        std::uint64_t decode_start_frame =
+            initial && original_window_decode_from_start_ ? 0 : target_source_frame;
         if (freeze_node_active_ && initial_freeze_enabled_
             && target_source_frame > source_edit_plan_->start_frame()) {
             // Freeze itself needs only its fixed 4096-frame window, but its
@@ -621,7 +681,7 @@ class PlaybackSession::Impl {
         // through the existing source-frame gate; interactive seeks stay indexed.
         const bool coarse_clock = static_cast<int64_t>(stream->time_base.num) * codec_->sample_rate
                                   > stream->time_base.den;
-        if (!initial || (millis != 0 && !coarse_clock)) {
+        if (!initial || (decode_start_frame != 0 && !coarse_clock)) {
             const auto preroll =
                 (codec_->frame_size > 0 || av_get_bits_per_sample(codec_->codec_id) == 0)
                     ? av_rescale_q(
@@ -647,6 +707,9 @@ class PlaybackSession::Impl {
         }
         decoded_frame_cursor_ = decode_start_frame;
         decode_cursor_initialized_ = false;
+        check_original_prefix_clock_ = initial && original_window_decode_from_start_;
+        original_prefix_samples_ = 0;
+        offline_frames_to_discard_ = initial ? options_.offline_discard_frames : 0;
         minimum_decode_frame_ = decoded_frame_cursor_;
         minimum_publish_source_frame_ = target_source_frame;
         pre_roll_discarding_ = decode_start_frame < target_source_frame;
@@ -821,6 +884,19 @@ class PlaybackSession::Impl {
             if (options_.collect_metering) {
                 loudness_meter_->reset();
             }
+        }
+        if (offline_frames_to_discard_ != 0) {
+            // The effect chain and limiter have already consumed the prefix.
+            // Only its transfer to the offline renderer is suppressed.
+            const auto skipped = static_cast<std::size_t>(
+                std::min<std::uint64_t>(offline_frames_to_discard_, frame_count)
+            );
+            offline_frames_to_discard_ -= skipped;
+            frame_count -= skipped;
+            if (frame_count == 0)
+                return;
+            samples += skipped * channel_count_;
+            source_frames += skipped;
         }
         if (options_.collect_metering) {
             loudness_meter_->process_interleaved(samples, frame_count, channel_count_);
@@ -1078,13 +1154,55 @@ class PlaybackSession::Impl {
         }
     }
 
+    void prepare_aac_window_prefix() {
+        check_original_prefix_clock_ = false;
+        const auto* stream = format_.get()->streams[stream_index_];
+        const auto rate = codec_->sample_rate;
+        if (codec_->profile != AV_PROFILE_AAC_LOW || rate <= 0 || frame_->sample_rate != rate
+            || frame_->format != AV_SAMPLE_FMT_FLTP || codec_->sample_fmt != AV_SAMPLE_FMT_FLTP
+            || (frame_->ch_layout.nb_channels != 1 && frame_->ch_layout.nb_channels != 2)
+            || frame_->ch_layout.nb_channels != codec_->ch_layout.nb_channels
+            || frame_->best_effort_timestamp == AV_NOPTS_VALUE
+            || frame_->best_effort_timestamp != audio_start_time(format_.get(), stream))
+            return;
+        // The decoder has still processed every packet, starting at its
+        // priming packets. We only skip its unneeded resampler input. Count
+        // actual decoded samples and re-enter at a phase-aligned preroll.
+        const auto grid = static_cast<std::uint64_t>(1000 / std::gcd(rate, 1000));
+        const auto anchor = window_preroll_millis(adjustment_->trim_start_millis(), grid);
+        original_prefix_samples_ = anchor * static_cast<std::uint64_t>(rate) / 1000;
+        if (original_prefix_samples_ != 0) {
+            decoded_frame_cursor_ = anchor * (kCanonicalSampleRate / 1000);
+            decode_cursor_initialized_ = true;
+        }
+    }
+
     bool decode_and_feed(float* scratch, std::uint64_t* source_frames, std::size_t scratch_frames) {
         while (avcodec_receive_frame(codec_.get(), frame_.get()) == 0) {
+            if (check_original_prefix_clock_)
+                prepare_aac_window_prefix();
+            int input_samples = frame_->nb_samples;
+            auto* input = const_cast<const uint8_t**>(frame_->extended_data);
+            std::array<const uint8_t*, 2> cropped;
+            if (original_prefix_samples_ != 0) {
+                if (original_prefix_samples_ >= static_cast<std::uint64_t>(input_samples)) {
+                    original_prefix_samples_ -= static_cast<std::uint64_t>(input_samples);
+                    av_frame_unref(frame_.get());
+                    continue;
+                }
+                const auto offset =
+                    static_cast<std::size_t>(original_prefix_samples_) * sizeof(float);
+                input_samples -= static_cast<int>(original_prefix_samples_);
+                original_prefix_samples_ = 0;
+                cropped[0] = input[0] + offset;
+                cropped[1] = codec_->ch_layout.nb_channels == 2 ? input[1] + offset : nullptr;
+                input = cropped.data();
+            }
             // Upsampling (e.g. 24 kHz TTS -> 48 kHz) needs MORE output
             // samples than input frames; sizing by the input count overflows
             // the buffer and corrupts the heap. swr_get_out_samples returns
             // the exact output count including internal resampler delay.
-            const int output_samples = swr_get_out_samples(swr_.get(), frame_->nb_samples);
+            const int output_samples = swr_get_out_samples(swr_.get(), input_samples);
             uint8_t* output_data[2] = {nullptr};
             int output_linesize = 0;
             const int allocation_result = av_samples_alloc(
@@ -1098,13 +1216,8 @@ class PlaybackSession::Impl {
             if (allocation_result < 0) {
                 fail("cannot allocate resampler output: " + av_error_text(allocation_result));
             }
-            const int sample_count = swr_convert(
-                swr_.get(),
-                output_data,
-                output_samples,
-                const_cast<const uint8_t**>(frame_->extended_data),
-                frame_->nb_samples
-            );
+            const int sample_count =
+                swr_convert(swr_.get(), output_data, output_samples, input, input_samples);
             if (sample_count > 0) {
                 const float* const* planes = reinterpret_cast<const float* const*>(output_data);
                 if (!decode_cursor_initialized_
@@ -1282,6 +1395,10 @@ class PlaybackSession::Impl {
     bool freeze_node_active_ = false;
     bool initial_freeze_enabled_ = false;
     bool pre_roll_discarding_ = false;
+    bool original_window_decode_from_start_ = false;
+    bool check_original_prefix_clock_ = false;
+    std::uint64_t original_prefix_samples_ = 0;
+    std::uint64_t offline_frames_to_discard_ = 0;
     std::mutex effect_mutex_;
     ParametricEqualizerAdjustment pending_equalizer_;
     bool equalizer_update_pending_ = false;
@@ -1328,8 +1445,28 @@ PlaybackSession::PlaybackSession(
     const std::string& path,
     PlaybackAdjustment adjustment,
     PlaybackPipelineOptions options
-) : impl_(std::make_unique<Impl>(path, adjustment, options)) {
+) : PlaybackSession(std::make_unique<Impl>(path, adjustment, options)) {}
+
+PlaybackSession::PlaybackSession(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {
     impl_->start();
+}
+
+std::unique_ptr<PlaybackSession>
+PlaybackSession::open_original_window(const std::string& path, std::uint64_t first_frame) {
+    auto impl = std::make_unique<Impl>(
+        path,
+        PlaybackAdjustment{},
+        PlaybackPipelineOptions{
+            .apply_output_guard = false,
+            .collect_metering = false,
+            .offline_buffering = true,
+            .fixed_adjustment = true
+        },
+        first_frame
+    );
+    if (!impl->ready_for_output())
+        return nullptr;
+    return std::unique_ptr<PlaybackSession>(new PlaybackSession(std::move(impl)));
 }
 
 PlaybackSession::~PlaybackSession() = default;

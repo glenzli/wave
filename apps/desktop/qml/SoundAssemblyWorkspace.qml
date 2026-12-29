@@ -8,6 +8,7 @@ import QtQuick.Layouts
 import EchoDesktop
 import "SoundAssemblyEditing.js" as Editing
 import "SoundAssemblySelection.js" as Selection
+import "WaveRoughCut.js" as RoughCut
 
 Rectangle {
     id: workspace
@@ -32,6 +33,8 @@ Rectangle {
     onDocumentChanged: { groupMoveId = ""; groupMoveDelta = 0; }
     readonly property var selectionBounds: Selection.bounds(tracks, selectedClipIds)
     property var timeSelection: null
+    property var reviewSourceRange: null
+    property bool musicReviewVisible: false
     readonly property var selectedTimeRange: selectedTimeRangeFor(document, durationMillis)
     readonly property var editingRange: selectedTimeRange || selectionBounds
     readonly property var timelineEditSelection: {
@@ -390,9 +393,9 @@ Rectangle {
         reconcileSelection();
     }
 
-    function publishDocument(next: var): void {
-        const bounds = previewBoundsFor(next);
-        const live = previewCurrent && bounds.start === previewRangeStart && bounds.end === previewRangeEnd
+    function publishDocument(next: var, placementChanged = false): void {
+        const bounds = placementChanged ? null : previewBoundsFor(next);
+        const live = !!bounds && previewCurrent && bounds.start === previewRangeStart && bounds.end === previewRangeEnd
                      && soundAssemblyController.updatePreviewMix(next, playbackOwned && player.active);
         if (!live) stopPlayback();
         publishingLiveMix = live;
@@ -859,10 +862,19 @@ Rectangle {
     }
 
     function moveClip(trackIndex: int, clipId: string, timelineStartMillis: real): void {
-        const clip = clipById(clipId);
-        if (!clip) return;
+        const location = clipLocation(clipId);
+        if (!location || soundAssemblyController.running) return;
+        const clip = tracks[location.trackIndex].clips[location.clipIndex];
         if (!selectedClipIds.includes(clipId)) selectClip(trackIndex, clipId);
-        applySelectionResult({tracks: Selection.move(tracks, selectedClipIds, timelineStartMillis - clip.timelineStartMillis), ids: selectedClipIds.slice()});
+        const moved = Selection.move(tracks, selectedClipIds, timelineStartMillis - clip.timelineStartMillis);
+        if (moved[location.trackIndex].clips[location.clipIndex].timelineStartMillis === clip.timelineStartMillis)
+            return;
+        // Placement is part of the prepared mix topology. A move cannot use
+        // the live fader update, so there is no reason to project the graph twice.
+        pushUndo();
+        publishDocument(Object.assign({}, document, {tracks: moved}), true);
+        dirty = authoredJson(document) !== savedDocumentJson;
+        reconcileSelection();
     }
 
     function sourceSpansForClip(clip: var, originalDuration: real): var {
@@ -1105,20 +1117,22 @@ Rectangle {
         if (applySelectionResult(result)) seekTo(result.position);
     }
 
-    function roughCutDraft(base: var, edits: var): var {
+    function roughCutDraft(base: var, edits: var, music: bool): var {
         const ranges = edits.map(edit => ({start: edit.start_ms, end: edit.end_ms}));
         const candidate = Selection.rippleProject(base, ranges, () => backend.newAssemblyObjectId(), clipLimit, volumeAutomationPointLimit);
         if (candidate.error) return null;
+        const tracks = music ? RoughCut.smoothMusicJoins(candidate.tracks, edits) : candidate.tracks;
+        if (!tracks) return null;
         const pinned = new Map((base.clipSources || []).map(source => [source.clipId, source]));
         const clipSources = [];
-        for (const track of candidate.tracks) {
+        for (const track of tracks) {
             for (const clip of track.clips) {
                 const source = pinned.get(candidate.clipOrigins.get(clip.id) || clip.id);
                 if (!source) return null;
                 clipSources.push(source.clipId === clip.id ? source : Object.assign({}, source, {clipId: clip.id}));
             }
         }
-        return Object.assign(copyAssembly(base), {tracks: candidate.tracks, buses: candidate.buses,
+        return Object.assign(copyAssembly(base), {tracks: tracks, buses: candidate.buses,
             markers: candidate.markers, clipSources: clipSources});
     }
 
@@ -1186,6 +1200,10 @@ Rectangle {
         if (playbackOwned && previewCurrent && player.active)
             player.seek(Math.round(Editing.clamp(playheadMillis - previewRangeStart, 0, previewRangeEnd - previewRangeStart)));
     }
+    function revealTime(position: real): void {
+        timelineFlick.contentX = Editing.clamp(laneXAtTime(position) - laneViewportWidth / 2,
+            0, Math.max(0, timelineWidth - laneViewportWidth));
+    }
     function revealPlaybackPosition(): void {
         if (!visible || !followPlayback || !playbackOwned || !previewCurrent || !player.playing)
             return;
@@ -1200,7 +1218,7 @@ Rectangle {
         contextKey: workspace.hasDocument ? workspace.document.id : ""
         onRequested: (start,end) => {
             workspace.seekTo(start);
-            timelineFlick.contentX = Editing.clamp(workspace.laneXAtTime(start) - workspace.laneViewportWidth / 2, 0, Math.max(0, workspace.timelineWidth - workspace.laneViewportWidth));
+            workspace.revealTime(start);
             workspace.forceActiveFocus();
         }
     }
@@ -1675,10 +1693,10 @@ Rectangle {
                     width: workspace.trackHeaderWidth - 20
                     spacing: 4
                     Text {
-                        text: qsTr("TRACKS")
-                        font.pixelSize: 9
-                        font.letterSpacing: 1
-                        color: Theme.textMuted
+                        text: qsTr("Tracks")
+                        font.pixelSize: Theme.fontReading
+                        font.weight: Font.DemiBold
+                        color: Theme.textPrimary
                         Layout.fillWidth: true
                     }
                     EchoIconButton {
@@ -1743,6 +1761,7 @@ Rectangle {
                                 anySolo: workspace.tracks.some(track => track.solo)
                                 track: workspace.tracks.find(item => item.id === trackId) || workspace.emptyTimelineTrack
                                 trackIndex: index
+                                trackSelected: index === workspace.selectedTrackIndex
                                 pixelsPerSecond: workspace.pixelsPerSecond
                                 playheadMillis: workspace.playheadMillis
                                 selectedClipId: workspace.selectedClipId
@@ -1803,6 +1822,16 @@ Rectangle {
                         color: Qt.alpha(Theme.accent, 0.14)
                         border.color: Qt.alpha(Theme.accent, 0.5)
                     }
+                    Rectangle {
+                        objectName: "assemblyReviewSourceRange"
+                        readonly property var range: workspace.reviewSourceRange
+                        visible: !!range
+                        x: range ? workspace.laneXAtTime(range.start) - workspace.scrollPosition : 0
+                        width: range ? workspace.laneXAtTime(range.end) - workspace.laneXAtTime(range.start) : 0
+                        height: Math.max(0, Math.min(parent.height, trackColumn.height - timelineFlick.contentY))
+                        color: Qt.alpha(Theme.accent, 0.1)
+                        border.color: Theme.accentBorder
+                    }
                     Repeater {
                         model: Math.ceil(parent.width / workspace.tickStepPixels) + 2
                         delegate: Rectangle {
@@ -1843,6 +1872,7 @@ Rectangle {
                     anchors.leftMargin: 12
                     anchors.rightMargin: 12
                     spacing: 6
+                    enabled: !workspace.musicReviewVisible
                     EchoIconButton {
                         objectName: "assemblyPreviewButton"
                         text: workspace.transportBusy ? qsTr("Cancel") : workspace.playbackOwned && player.playing ? qsTr("Pause") : qsTr("Preview")
@@ -1852,19 +1882,39 @@ Rectangle {
                         toolTipText: text
                         enabled: workspace.hasDocument && (!soundAssemblyController.exporting
                             || (workspace.playbackOwned && workspace.previewCurrent && player.active))
-                        buttonSize: 32
+                        buttonSize: Theme.transportPlaySize
                         iconSize: 18
                         focusPolicy: Qt.TabFocus
-                        selected: true
-                        selectedSurfaceColor: Theme.accentSurface
+                        primary: true
                         onClicked: workspace.togglePlayback()
+                    }
+                    EchoIconButton {
+                        objectName: "stopAssemblyTransport"
+                        source: "qrc:/EchoDesktop/icons/stop.svg"
+                        toolTipText: qsTr("Stop and return to start")
+                        onClicked: {
+                            workspace.stopTransport();
+                            workspace.seekTo(0);
+                        }
+                    }
+                    EchoIconButton {
+                        source: "qrc:/EchoDesktop/icons/loop.svg"
+                        toolTipText: qsTr("Loop preview")
+                        selected: workspace.loopPreview
+                        onClicked: workspace.loopPreview = !workspace.loopPreview
                     }
                     Text {
                         text: workspace.formatTime(workspace.playheadMillis) + "." + String(Math.floor(workspace.playheadMillis % 1000)).padStart(3, "0")
-                        color: Theme.textPrimary
+                        color: workspace.musicReviewVisible ? Theme.textMuted : Theme.textPrimary
                         font.family: "Menlo"
                         font.pixelSize: 12
-                        Layout.preferredWidth: 104
+                        font.weight: Font.Medium
+                        Layout.preferredWidth: 97
+                    }
+                    Rectangle {
+                        Layout.preferredWidth: 1
+                        Layout.preferredHeight: 18
+                        color: Theme.border
                     }
                     EchoIconButton {
                         objectName: "goToProjectTimeButton"
@@ -1893,15 +1943,6 @@ Rectangle {
                         onClicked: workspace.clearTimeSelection()
                     }
                     EchoIconButton {
-                        objectName: "stopAssemblyTransport"
-                        source: "qrc:/EchoDesktop/icons/stop.svg"
-                        toolTipText: qsTr("Stop and return to start")
-                        onClicked: {
-                            workspace.stopTransport();
-                            workspace.seekTo(0);
-                        }
-                    }
-                    EchoIconButton {
                         source: "qrc:/EchoDesktop/icons/snap.svg"
                         accessibleName: qsTr("Snap")
                         toolTipText: qsTr("Snap to clips, playhead and grid · Hold Shift to bypass")
@@ -1915,12 +1956,6 @@ Rectangle {
                         toolTipText: qsTr("Follow playback")
                         selected: workspace.followPlayback
                         onClicked: workspace.followPlayback = !workspace.followPlayback
-                    }
-                    EchoIconButton {
-                        source: "qrc:/EchoDesktop/icons/loop.svg"
-                        toolTipText: qsTr("Loop preview")
-                        selected: workspace.loopPreview
-                        onClicked: workspace.loopPreview = !workspace.loopPreview
                     }
                     Item {
                         Layout.fillWidth: true

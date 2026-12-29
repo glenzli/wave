@@ -78,11 +78,11 @@ pub(super) struct Stem {
 pub(super) struct Score {
     score_file: String,
     score_sha256: String,
-    first_bar: u32,
-    bar_count: u32,
-    tempo_bpm: f64,
-    meter_numerator: u16,
-    meter_denominator: u16,
+    pub first_bar: u32,
+    pub bar_count: u32,
+    pub tempo_bpm: f64,
+    pub meter_numerator: u16,
+    pub meter_denominator: u16,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

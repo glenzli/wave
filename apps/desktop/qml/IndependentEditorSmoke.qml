@@ -510,7 +510,59 @@ Item {
         }
     }
 
+    function waveformDensityStep(): void {
+        if (!shell.ready || independentEditor.busy || !editor.hasAsset || !editor.waveformLevels.length) return;
+        const panel = itemNamed(editor, "waveBasicAdjustmentPanel");
+        const filter = itemNamed(editor, "waveLowCutSwitch");
+        const tabs = itemNamed(editor, "waveInspectorTabs");
+        switch (stage) {
+        case 0: {
+            Theme.mode = Theme.AppearanceMode.Light;
+            require(panel?.visible && tabs?.visible && filter?.visible, "the waveform inspector controls did not open");
+            require(filter.width === 32 && filter.height === 24, "the low-cut switch target changed size");
+            const draft = editor.adjustment;
+            const original = draft.copySnapshot(draft.snapshot());
+            require(!filter.checked && draft.lowCutHertz === 0, "the fixture started with low cut enabled");
+            filter.requestToggle();
+            require(filter.checked && draft.lowCutHertz === 80 && editor.canUndo, "the low-cut switch did not enable the filter");
+            editor.undo();
+            require(!filter.checked && draft.sameSnapshot(original, draft.snapshot()), "one undo did not restore the waveform effects");
+            facts.light = {panelHeight: panel.implicitHeight, canvasWidth: editor.timeline.width,
+                switchWidth: filter.width, switchHeight: filter.height, onceUndo: true};
+            shell.independentSmokeCapturePath = fixtureRoot + "/waveform-light.png";
+            stage = 300;
+            return;
+        }
+        case 300:
+            if (shell.independentSmokeCapturePath) return;
+            require(shell.independentSmokeCaptureSucceeded, "the light waveform could not be captured");
+            Theme.mode = Theme.AppearanceMode.Dark;
+            shell.width = shell.minimumWidth;
+            shell.height = shell.minimumHeight;
+            filter.requestToggle();
+            stage = 301;
+            return;
+        case 301: {
+            const right = panel.mapToItem(shell.contentItem, panel.width, 0).x;
+            if (Math.abs(right - shell.width) > 2) return;
+            require(filter.checked && editor.adjustment.lowCutHertz === 80 && editor.timeline.width >= 650,
+                "the compact dark layout lost the switch state or editing space");
+            facts.dark = {panelHeight: panel.implicitHeight, canvasWidth: editor.timeline.width,
+                windowWidth: shell.width, windowHeight: shell.height, lowCutHertz: editor.adjustment.lowCutHertz};
+            shell.independentSmokeCapturePath = fixtureRoot + "/waveform-dark.png";
+            stage = 302;
+            return;
+        }
+        case 302:
+            if (shell.independentSmokeCapturePath) return;
+            require(shell.independentSmokeCaptureSucceeded, "the dark waveform could not be captured");
+            reportJson = JSON.stringify({ok: true, facts: facts});
+            return;
+        }
+    }
+
     function step() {
+        if (waveAssistantTestCase === "waveform-density") { waveformDensityStep(); return; }
         if (spectralValidation) { spectralStep(); return; }
         switch(stage) {
         case 0:

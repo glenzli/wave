@@ -31,7 +31,11 @@ Item {
     property var playbackMetrics: []
     property int liveSeekIndex: 0
     property var liveSeekMetrics: []
-    readonly property var liveSeekTargets: coldJump ? [2684000, 0] : [1356000, 2684000]
+    property bool liveSeekContinuityArmed: false
+    readonly property bool denoiseCache: phase === "interview-source-denoise-cache"
+    readonly property bool checkSeekContinuity: codecSeek || denoiseCache
+    readonly property var liveSeekTargets: checkSeekContinuity ? [2695998, 2670813, 2684013]
+        : coldJump ? [2684000, 0] : [1356000, 2684000]
     readonly property bool coldJump: phase === "interview-transport-cold-jump"
     readonly property bool coldTailAtomic: phase === "interview-transport-tail-atomic"
     readonly property bool captureBuffering: phase === "interview-transport-tail-screenshot"
@@ -39,8 +43,14 @@ Item {
     readonly property bool rapidSeekZoomed: phase === "interview-transport-rapid-seek-zoomed"
     readonly property bool rapidSeek: phase === "interview-transport-rapid-seek" || rapidSeekZoomed
     readonly property bool proveEditedSound: phase === "interview-transport-edit-proof"
-    readonly property bool cancelAndEdit: phase === "interview-transport-cancel-edit" || proveEditedSound
-    readonly property bool transportOnly: phase === "interview-transport" || coldJump || coldTail || rapidSeek
+    readonly property bool codecSeek: phase === "interview-transport-codec-seek"
+    readonly property bool seekBursts: phase === "interview-transport-seek-bursts"
+    readonly property bool cancelAndEdit: phase === "interview-transport-cancel-edit" || proveEditedSound || codecSeek || seekBursts
+    readonly property var intermediateCues: [2689225, 1356000, 2697750, 2683000]
+    readonly property var burstDestinations: [2695998, 2670813, 2684013]
+    property int burstIndex: 0
+    property var burstCommands: []
+    readonly property bool transportOnly: phase === "interview-transport" || coldJump || coldTail || rapidSeek || checkSeekContinuity
     readonly property bool saveWhilePlaying: phase === "interview-save-playing"
     readonly property bool reopenPlayingSave: phase === "interview-save-playing-reopen"
     readonly property int projectDuration: 2700000
@@ -53,6 +63,11 @@ Item {
     property real editedDeviceObservedAt: 0
     property var editedPreparationStages: []
     property var beforeEditedTransport: null
+    readonly property var denoisePassNames: ["Original", "Reused", "Changed reduction", "Replacement"]
+    property int denoisePass: 0
+    property string denoiseClipId: ""
+    property int originalDenoiseRevision: 0
+    property var denoiseProbe: null
 
     Connections {
         target: smoke.assembly
@@ -238,10 +253,10 @@ Item {
         assembly.undo();
     }
 
-    function statusItem(item) {
-        if (item.objectName === "independentEditorStatus") return item;
+    function findControl(item, name) {
+        if (item.objectName === name) return item;
         for (const child of item.children || []) {
-            const match = statusItem(child);
+            const match = findControl(child, name);
             if (match) return match;
         }
         return null;
@@ -265,6 +280,7 @@ Item {
     function beginLiveSeek() {
         require(assembly.previewCurrent && player.playing, "live seek requires active playback");
         started = Date.now();
+        liveSeekContinuityArmed = false;
         const target = liveSeekTargets[liveSeekIndex];
         if (transportOnly)
             player.armFirstDeviceReadTiming(target * 48);
@@ -297,6 +313,23 @@ Item {
         stage = 106;
     }
 
+    function beginDenoisePass() {
+        const clip = assembly.clipById(denoiseClipId);
+        require(clip, "the guest clip was lost");
+        denoiseProbe = {name: denoisePassNames[denoisePass], assetId: clip.assetId,
+            pin: clip.adjustmentRevisionId};
+        facts.denoiseInFlight = denoiseProbe;
+        liveSeekIndex = 0;
+        liveSeekMetrics = [];
+        assembly.clearTimeSelection();
+        assembly.seekTo(2684000);
+        player.armFirstDeviceReadTiming();
+        started = Date.now();
+        // Submit a new preparation even when the stopped session can replay its old mix plan.
+        assembly.preview();
+        stage = 160;
+    }
+
     function step() {
         const render = soundAssemblyController;
         if (stage !== 141)
@@ -318,6 +351,33 @@ Item {
             facts.tracks = assembly.tracks.length;
             facts.clips = assembly.totalClipCount();
             facts.durationMillis = assembly.durationMillis;
+            if (denoiseCache) {
+                require(facts.clips === 344, "the denoise probe needs the 344-clip interview");
+                const guest = assembly.tracks.findIndex(track => track.name === "02 Guest");
+                const clip = assembly.tracks[guest]?.clips.find(item => item.timelineStartMillis === 2670000);
+                require(clip && clip.adjustmentRevisionId > 0, "the guest is missing a pinned restoration");
+                denoiseClipId = clip.id;
+                originalDenoiseRevision = clip.adjustmentRevisionId;
+                facts.denoisePasses = [];
+                assembly.selectClip(guest, denoiseClipId);
+                assembly.setClipValue("gainCentibels", -375);
+                beginDenoisePass();
+                return;
+            }
+            if (phase === "interview-studio-layout") {
+                require(facts.clips === 344, "the 344-clip interview is required");
+                Theme.mode = Theme.AppearanceMode.Dark;
+                shell.width = shell.minimumWidth;
+                shell.height = shell.minimumHeight;
+                shell.assistantVisible = true;
+                const track = assembly.tracks[1];
+                const clip = track.clips.find(clip => clip.timelineStartMillis <= 2682000 && Editing.end(clip) >= 2684000);
+                require(clip, "the Guest clip covering the layout fixture is missing");
+                assembly.selectClip(1, clip.id);
+                assembly.selectTimeRange(2682000, 2684000);
+                stage = 150;
+                return;
+            }
             if (saveWhilePlaying) {
                 assembly.seekTo(1356000);
                 assembly.addMarker(false);
@@ -439,11 +499,121 @@ Item {
             }
             beginPlaybackSample();
             break;
+        case 150: {
+            const dock = findControl(shell.contentItem, "waveAssistantSidebar");
+            const scope = dock && findControl(dock, "segmentedChoice-1");
+            require(scope?.visible, "selection scope is hidden at the minimum window size");
+            const dockRight = dock.mapToItem(shell.contentItem, dock.width, 0).x;
+            if (Math.abs(dockRight - shell.width) > 2
+                || assembly.laneViewportWidth > shell.width - dock.width - assembly.trackHeaderWidth + 2) return;
+            scope.clicked();
+            const locate = findControl(dock, "revealAssistantSelection");
+            require(locate?.visible && locate.enabled, "the conversation cannot locate the long-project range");
+            locate.clicked();
+            stage = 151;
+            return;
+        }
+        case 151: {
+            const start = assembly.laneXAtTime(assembly.selectedTimeRange.start) - assembly.scrollPosition;
+            const end = assembly.laneXAtTime(assembly.selectedTimeRange.end) - assembly.scrollPosition;
+            require(start >= 0 && end <= assembly.laneViewportWidth && assembly.laneViewportWidth >= 640,
+                "the linked range or editing canvas is outside the visible timeline");
+            const exportButton = findControl(shell.header, "exportAudioButton");
+            const play = findControl(assembly, "assemblyPreviewButton");
+            require(exportButton?.visible && exportButton.showLabel && play?.visible && play.primary,
+                "the primary play or delivery action is missing");
+            facts.studioLayout = {windowWidth: shell.width, windowHeight: shell.height,
+                timelineWidth: assembly.laneViewportWidth, visibleSelection: [start, end],
+                dark: Theme.effectiveDark};
+            shell.independentSmokeCapturePath = fixtureRoot + "/studio-interview.png";
+            stage = 152;
+            return;
+        }
+        case 152:
+            if (shell.independentSmokeCapturePath) return;
+            require(shell.independentSmokeCaptureSucceeded, "the studio screenshot could not be captured");
+            finish();
+            return;
+        case 160:
+            require(Date.now() - started < 120000 && !player.errorText,
+                "the denoised preview did not reach the device");
+            if (!player.firstDeviceReadWallMillis()) return;
+            denoiseProbe.firstDeviceReadMillis = player.firstDeviceReadWallMillis() - started;
+            denoiseProbe.firstDeviceFrame = player.firstDeviceReadStartFrame();
+            require(denoiseProbe.firstDeviceFrame === 2684000 * 48, "the restored source played at the wrong frame");
+            if (player.position < 2684150) return;
+            beginLiveSeek();
+            return;
+        case 161: {
+            require(Date.now() - started < 120000, "denoise preparation did not finish");
+            if (render.running) return;
+            denoiseProbe.reusedSources = render.reusedSourceCount;
+            denoiseProbe.sourceCount = new Set(assembly.document.clipSources.map(source =>
+                JSON.stringify([source.path, source.adjustmentRevisionId]))).size;
+            denoiseProbe.seeks = liveSeekMetrics;
+            if (denoisePass === 1)
+                require(denoiseProbe.reusedSources > facts.denoisePasses[0].reusedSources,
+                    "the replay did not reuse prepared sources");
+            facts.denoisePasses.push(denoiseProbe);
+            delete facts.denoiseInFlight;
+            assembly.stopTransport();
+            render.exportOptions = {format: "wav_pcm24", sampleRate: 48000, channels: 2};
+            render.exportAssembly(assembly.document, url(denoiseProbe.name + ".wav"), 2669000, 2690000);
+            stage = 162;
+            return;
+        }
+        case 162:
+            if (render.running) return;
+            require(render.hasResult, "the denoised mix could not be exported");
+            if (denoisePass !== 1)
+                shell.saveProjectTo(url(denoiseProbe.name + ".wave"));
+            stage = 163;
+            return;
+        case 163:
+            if (independentEditor.busy) return;
+            if (++denoisePass === 1) {
+                beginDenoisePass();
+            } else if (denoisePass === 2) {
+                assembly.selectClip(assembly.tracks.findIndex(track => track.name === "02 Guest"), denoiseClipId);
+                assembly.openClipEditor();
+                stage = 164;
+            } else if (denoisePass === 3) {
+                const replacement = shell.assets.find(asset => asset.path.endsWith("/Replacement Guest.wav"));
+                require(replacement?.noiseReductionEnabled, "the replacement source is missing its restoration");
+                assembly.mutate(next => {
+                    const clip = next.tracks.find(track => track.name === "02 Guest").clips.find(item => item.id === denoiseClipId);
+                    clip.assetId = replacement.id;
+                    clip.adjustmentRevisionId = replacement.adjustmentRevision;
+                });
+                beginDenoisePass();
+            } else {
+                finish();
+            }
+            return;
+        case 164: {
+            const editor = shell.header.activeEditor;
+            require(shell.clipId === denoiseClipId && editor.adjustment?.noiseReductionEnabled,
+                "the waveform editor did not load the pinned noise reduction");
+            editor.adjustment.setRestorationParameter("noiseReduction", 1700);
+            editor.adjustment.setRestorationParameter("noiseSensitivity", 83);
+            editor.adjustment.setRestorationParameter("noiseSmoothing", 120);
+            editor.save();
+            stage = 165;
+            return;
+        }
+        case 165: {
+            const source = assembly.document.clipSources.find(item => item.clipId === denoiseClipId);
+            require(source?.adjustmentRevisionId > originalDenoiseRevision && source.noiseReductionCentibels === 1700,
+                "the new noise reduction revision did not reach the timeline");
+            shell.showMultitrack();
+            beginDenoisePass();
+            return;
+        }
         case 140:
             return; // The driver terminates this window after the recovery checkpoint reaches disk.
         case 141: {
             if (independentEditor.busy) return;
-            const status = statusItem(shell.contentItem);
+            const status = findControl(shell.contentItem, "independentEditorStatus");
             require(independentEditor.errorText.length > 0 && status?.visible && status.text === independentEditor.errorText,
                 "save failure was not visible in the editor");
             require(shell.projectDirty && !shell.closeAfterSave && independentEditor.projectPath === originalProjectPath,
@@ -534,16 +704,24 @@ Item {
             }
             finish();
             break;
-        case 134:
-            require(Date.now() - started < 12000, "the cold preview did not enter buffering");
-            if (!player.active || !player.buffering) return;
-            require(!player.firstDeviceReadWallMillis(), "the cold frame played before cancellation");
+        case 134: {
+            require(Date.now() - started < 12000 && !player.errorText, "the cold preview did not start");
+            const firstRead = player.firstDeviceReadWallMillis();
+            if (!player.active || (!player.buffering && !firstRead)) return;
+            // A fast source can be audible before the next GUI probe tick.
+            // Check its position before stopping it and measuring the edit.
+            facts.preEditCancelledWhileBuffering = !firstRead;
+            facts.preEditStillPreparingSources = soundAssemblyController.preparingPlayback;
+            if (firstRead)
+                require(player.firstDeviceReadStartFrame() === 2684000 * 48, "the pre-edit preview read the wrong frame");
             started = Date.now();
             assembly.stopTransport();
+            player.armFirstDeviceReadTiming();
             facts.cancelMillis = Date.now() - started;
             require(!player.active && !player.buffering, "cancellation left the cold preview active");
             stage = 135;
             return;
+        }
         case 135: {
             require(Date.now() - started < 12000, "cancelling did not release the preview worker");
             if (render.running || Date.now() - started < 200) return;
@@ -591,6 +769,18 @@ Item {
             facts.editedUiMaxGapMillis = editedUiMaxGap;
             facts.editedPreparationStages = editedPreparationStages;
             watchingEditedPlayback = false;
+            if (codecSeek) {
+                // Start just before the ordinary startup window ends, then seek to
+                // the earlier prefix and return to the edited dialogue.
+                facts.seekStartedWhilePreparing = render.preparingPlayback;
+                beginLiveSeek();
+                return;
+            }
+            if (seekBursts) {
+                facts.seekBursts = [];
+                stage = 166;
+                return;
+            }
             assembly.stopTransport();
             if (proveEditedSound) {
                 render.exportOptions = {format: "wav_pcm24", sampleRate: 48000, channels: 2};
@@ -600,6 +790,42 @@ Item {
                 finish();
             }
             return;
+        case 166: {
+            require(player.playing && assembly.previewCurrent && !player.errorText, "playback stopped during a seek burst");
+            if (burstCommands.length < intermediateCues.length) {
+                burstCommands.push(rapidSeekTo(intermediateCues[burstCommands.length]));
+                return;
+            }
+            const target = burstDestinations[burstIndex];
+            player.armFirstDeviceReadTiming(target * 48);
+            player.armAuditionContinuityCheck(target * 48);
+            started = Date.now();
+            burstCommands.push(rapidSeekTo(target));
+            stage = 167;
+            return;
+        }
+        case 167: {
+            require(player.playing && assembly.previewCurrent && !player.errorText, "playback stopped at the final cue");
+            require(Date.now() - started < 15000, "the last cue did not reach Core Audio");
+            const first = player.firstDeviceReadWallMillis();
+            if (!first || Date.now() - first < 700) return;
+            const target = burstDestinations[burstIndex];
+            require(player.firstDeviceReadStartFrame() === target * 48 && player.position > target,
+                "Core Audio did not continue from the final cue");
+            require(burstCommands.every(seek => seek.displayed === seek.target), "the displayed playhead lost the latest cue");
+            facts.seekBursts.push({targetMillis: target, commands: burstCommands,
+                firstDeviceFrame: player.firstDeviceReadStartFrame(), firstDeviceReadMillis: first - started,
+                observedMillis: Date.now() - first, engineAdvancedMillis: player.position - target,
+                sourcesStillPreparing: render.preparingPlayback, device: player.finishAuditionContinuityCheck()});
+            if (++burstIndex < burstDestinations.length) {
+                burstCommands = [];
+                stage = 166;
+            } else {
+                assembly.stopTransport();
+                finish();
+            }
+            return;
+        }
         case 138:
             if (render.running) return;
             require(render.hasResult, render.errorText || "the original tail proof could not render");
@@ -784,16 +1010,34 @@ Item {
             const advanced = player.position - target;
             const peak = dialoguePeakAt(target);
             const deviceTime = transportOnly ? player.firstDeviceReadWallMillis() : 0;
-            if (advanced < 64 || advanced > 1500 || peak <= -70 || (transportOnly && !deviceTime)) {
-                require(Date.now() - started < 10000, "new audio did not arrive after live seek");
+            // The window boundary in the codec fixture is in a quiet pause.
+            const needsSignal = !checkSeekContinuity || liveSeekIndex !== 0;
+            if (checkSeekContinuity && deviceTime && !liveSeekContinuityArmed) {
+                player.armAuditionContinuityCheck();
+                liveSeekContinuityArmed = true;
+            }
+            const minimumAdvance = checkSeekContinuity ? 150 : 64;
+            if (advanced < minimumAdvance || advanced > 1500 || (needsSignal && peak <= -70) || (transportOnly && !deviceTime)) {
+                require(Date.now() - started < (denoiseCache ? 60000 : 10000), "new audio did not arrive after live seek");
                 return;
             }
+            if (transportOnly)
+                require(player.firstDeviceReadStartFrame() === target * 48, "the live seek reached the wrong device frame");
+            const device = checkSeekContinuity ? player.finishAuditionContinuityCheck() : undefined;
+            if (codecSeek)
+                require(device.missing_frames === 0, "Core Audio ran out of frames after the seek");
             liveSeekMetrics.push({targetMillis: target, wallMillis: Date.now() - started,
                 firstDeviceReadMillis: transportOnly ? deviceTime - started : undefined,
                 firstDeviceFrame: transportOnly ? player.firstDeviceReadStartFrame() : undefined,
-                engineAdvancedMillis: advanced, dialoguePeakDbfs: peak});
+                engineAdvancedMillis: advanced, dialoguePeakDbfs: peak, device});
+            if (denoiseCache)
+                denoiseProbe.seeks = liveSeekMetrics;
             if (++liveSeekIndex < liveSeekTargets.length) {
                 beginLiveSeek();
+                return;
+            }
+            if (denoiseCache) {
+                stage = 161;
                 return;
             }
             facts.liveSeeks = liveSeekMetrics;
@@ -843,7 +1087,7 @@ Item {
     }
 
     Timer {
-        interval: 50
+        interval: smoke.stage === 166 ? 16 : 50
         running: !!smoke.fixtureRoot && !smoke.reportJson
         repeat: true
         onTriggered: {

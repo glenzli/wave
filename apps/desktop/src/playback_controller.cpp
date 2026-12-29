@@ -13,6 +13,7 @@
 #include <QSpan>
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <utility>
 
@@ -732,12 +733,16 @@ void PlaybackController::fillBuffer(QSpan<float> buffer) {
     const auto read = callback_sessions_.read();
     echo::audio::PlaybackStream* const session = read.session();
     const std::size_t count = static_cast<std::size_t>(buffer.size());
+    const bool check_continuity = check_audition_continuity_.load(std::memory_order_acquire);
+    const auto probe_target =
+        check_continuity ? audition_expected_frame_.load(std::memory_order_relaxed) : -1;
+    const bool awaiting_target =
+        probe_target >= 0 && audition_first_buffer_.load(std::memory_order_relaxed) < 0;
     if (session == nullptr) {
-        if (check_audition_continuity_.load(std::memory_order_relaxed))
-            audition_missing_frames_.fetch_add(
-                static_cast<qint64>(count / 2),
-                std::memory_order_relaxed
-            );
+        if (check_continuity) {
+            auto& missing = awaiting_target ? audition_waiting_frames_ : audition_missing_frames_;
+            missing.fetch_add(static_cast<qint64>(count / 2), std::memory_order_relaxed);
+        }
         std::fill(buffer.begin(), buffer.end(), 0.0F);
         return;
     }
@@ -748,21 +753,49 @@ void PlaybackController::fillBuffer(QSpan<float> buffer) {
     auto timing = first_device_read_wall_millis_.load(std::memory_order_acquire);
     const auto expected_frame =
         timing < 0 ? expected_device_read_frame_.load(std::memory_order_relaxed) : -1;
+    const auto queued_frames = awaiting_target ? session->buffered_frames() : 0;
     const std::size_t frames = session->read(buffer.data(), count / channels);
-    if (check_audition_continuity_.load(std::memory_order_relaxed) && frames < count / channels
-        && !session->is_ended())
-        audition_missing_frames_.fetch_add(
-            static_cast<qint64>(count / channels - frames),
-            std::memory_order_relaxed
-        );
-    if (timing < 0 && frames != 0) {
-        qint64 first_frame = -1;
+    qint64 first_frame = -1;
+    if ((timing < 0 || awaiting_target) && frames != 0) {
         if (const auto* assembly =
                 dynamic_cast<const echo::audio::AssemblyPlaybackSession*>(session)) {
             const auto end = assembly->position_frames();
             if (end >= frames)
                 first_frame = static_cast<qint64>(end - frames);
         }
+    }
+    if (check_continuity) {
+        const bool first_target_read = awaiting_target && first_frame == probe_target;
+        if (first_target_read) {
+            audition_first_buffer_.store(queued_frames, std::memory_order_relaxed);
+            audition_first_read_frames_.store(frames, std::memory_order_relaxed);
+        }
+        if (probe_target >= 0 && (!awaiting_target || first_target_read)) {
+            const auto now = std::chrono::duration_cast<std::chrono::microseconds>(
+                                 std::chrono::steady_clock::now().time_since_epoch()
+            )
+                                 .count();
+            const auto last =
+                audition_last_callback_micros_.exchange(now, std::memory_order_relaxed);
+            if (last > 0)
+                audition_max_callback_gap_micros_.store(
+                    std::max<qint64>(
+                        now - last,
+                        audition_max_callback_gap_micros_.load(std::memory_order_relaxed)
+                    ),
+                    std::memory_order_relaxed
+                );
+        }
+        if (frames < count / channels && !session->is_ended()) {
+            auto& missing = awaiting_target && !first_target_read ? audition_waiting_frames_
+                                                                  : audition_missing_frames_;
+            missing.fetch_add(
+                static_cast<qint64>(count / channels - frames),
+                std::memory_order_relaxed
+            );
+        }
+    }
+    if (timing < 0 && frames != 0) {
         if (expected_frame < 0 || first_frame == expected_frame) {
             first_device_read_start_frame_.store(first_frame, std::memory_order_relaxed);
             first_device_read_wall_millis_.compare_exchange_strong(
@@ -847,11 +880,17 @@ qint64 PlaybackController::firstDeviceReadStartFrame() const {
     return first_device_read_start_frame_.load(std::memory_order_relaxed);
 }
 
-void PlaybackController::armAuditionContinuityCheck() {
+void PlaybackController::armAuditionContinuityCheck(qint64 expectedFrame) {
     audition_missing_frames_.store(0, std::memory_order_relaxed);
+    audition_expected_frame_.store(expectedFrame, std::memory_order_relaxed);
+    audition_first_buffer_.store(-1, std::memory_order_relaxed);
+    audition_first_read_frames_.store(0, std::memory_order_relaxed);
+    audition_waiting_frames_.store(0, std::memory_order_relaxed);
+    audition_last_callback_micros_.store(0, std::memory_order_relaxed);
+    audition_max_callback_gap_micros_.store(0, std::memory_order_relaxed);
     audition_max_frame_delta_ = 0;
     audition_switches_ = 0;
-    check_audition_continuity_.store(true, std::memory_order_relaxed);
+    check_audition_continuity_.store(true, std::memory_order_release);
 }
 
 QVariantMap PlaybackController::finishAuditionContinuityCheck() {
@@ -859,6 +898,14 @@ QVariantMap PlaybackController::finishAuditionContinuityCheck() {
     return {
         {QStringLiteral("missing_frames"),
          audition_missing_frames_.load(std::memory_order_relaxed)},
+        {QStringLiteral("waiting_frames"),
+         audition_waiting_frames_.load(std::memory_order_relaxed)},
+        {QStringLiteral("first_buffered_frames"),
+         audition_first_buffer_.load(std::memory_order_relaxed)},
+        {QStringLiteral("first_read_frames"),
+         audition_first_read_frames_.load(std::memory_order_relaxed)},
+        {QStringLiteral("max_callback_gap_micros"),
+         audition_max_callback_gap_micros_.load(std::memory_order_relaxed)},
         {QStringLiteral("max_frame_delta"), audition_max_frame_delta_},
         {QStringLiteral("switches"), audition_switches_},
     };

@@ -50,6 +50,13 @@ class AssemblyPlaybackSession::Impl {
         }
         if (gate & kClosed)
             return 0;
+        if (const auto preroll = seek_preroll_frames_.load(); preroll > 0) {
+            if (ring_.available() < preroll) {
+                gate_.fetch_sub(1);
+                return 0;
+            }
+            seek_preroll_frames_.store(0);
+        }
         if (first_frame) {
             const auto next = position_.load();
             if (*first_frame < next || *first_frame >= frames_) {
@@ -140,6 +147,12 @@ class AssemblyPlaybackSession::Impl {
         std::lock_guard lock(control_);
         if (requested_.load() == generation) {
             position_.store(target * 48);
+            // A live seek empties the ring. Rebuild its headroom before the
+            // first callback can drain the destination, even if a first block
+            // arrives early. Near the end, wait only for frames that exist.
+            seek_preroll_frames_.store(
+                std::min<std::uint64_t>(capacity_frames, frames_ - target * 48)
+            );
             ended_.store(false);
             momentary_.store(-70);
             peak_.store(-70);
@@ -226,6 +239,7 @@ class AssemblyPlaybackSession::Impl {
     bool use_guard_;
     std::atomic<bool> stopped_{false}, paused_{false}, ended_{false}, failed_{false};
     std::atomic<std::uint64_t> gate_{0}, position_{0}, requested_{0};
+    std::atomic<std::size_t> seek_preroll_frames_{0};
     std::atomic<float> momentary_{-70}, peak_{-70}, reduction_{0};
     mutable std::mutex control_;
     std::condition_variable wake_;
@@ -320,7 +334,10 @@ std::uint32_t AssemblyPlaybackSession::channel_count() const {
     return 2;
 }
 std::size_t AssemblyPlaybackSession::buffered_frames() const {
-    return (impl_->gate_.load() & kClosed) ? 0 : impl_->ring_.available();
+    if (impl_->gate_.load() & kClosed)
+        return 0;
+    const auto buffered = impl_->ring_.available();
+    return buffered >= impl_->seek_preroll_frames_.load() ? buffered : 0;
 }
 PlaybackMeterSnapshot AssemblyPlaybackSession::meter_snapshot() const {
     return {

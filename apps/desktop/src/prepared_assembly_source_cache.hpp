@@ -24,7 +24,8 @@ class PreparedAssemblySourceCache {
         const echo::audio::PlaybackAdjustment& adjustment,
         const echo::audio::OfflineRenderCallbacks& callbacks,
         quint64 maximumFrames = 0,
-        echo::audio::PreparedPcmSource* preparingSource = nullptr
+        echo::audio::PreparedPcmSource* preparingSource = nullptr,
+        quint64 startupSourceFrame = 0
     ) const;
     // Pinned sources may still be read by a streaming preview, including later clips.
     void trim(

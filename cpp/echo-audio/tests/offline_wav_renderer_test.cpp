@@ -1,3 +1,4 @@
+#include "echo/audio/audio_export.hpp"
 #include "echo/audio/decode.hpp"
 #include "echo/audio/export_metadata.hpp"
 #include "echo/audio/offline_flac_renderer.hpp"
@@ -47,9 +48,11 @@ void append(std::string& target, const void* bytes, std::size_t size) {
     target.append(static_cast<const char*>(bytes), size);
 }
 
-std::string sine_wav(std::uint32_t frames = 24000) {
-    constexpr std::uint32_t sample_rate = 24000;
-    constexpr std::uint16_t channels = 1;
+std::string sine_wav(
+    std::uint32_t frames = 24000,
+    std::uint32_t sample_rate = 24000,
+    std::uint16_t channels = 1
+) {
     constexpr std::uint16_t bits = 16;
     const std::uint32_t data_bytes = frames * channels * bits / 8;
     std::string wav;
@@ -84,6 +87,10 @@ std::string sine_wav(std::uint32_t frames = 24000) {
             std::clamp(std::sin(phase) * 3'000.0 + plosive, -32'767.0, 32'767.0)
         );
         append(wav, &sample, 2);
+        if (channels == 2) {
+            const auto other = static_cast<std::int16_t>(-sample / 2);
+            append(wav, &other, 2);
+        }
     }
     return wav;
 }
@@ -151,6 +158,116 @@ std::vector<float> render_playback(
     return rendered;
 }
 
+constexpr std::size_t kStartupFirstFrame = 5 * 48'000 + 321;
+constexpr std::size_t kStartupWindowBegin = kStartupFirstFrame - 3 * 48'000;
+constexpr std::size_t kShortSourceLimit = 8 * 48'000 + 121;
+
+void compare_startup_window(
+    const std::filesystem::path& source,
+    std::size_t limit = kShortSourceLimit,
+    std::size_t window_end = kShortSourceLimit,
+    const echo::audio::PlaybackAdjustment* adjustment = nullptr
+) {
+    using echo::audio::OfflineWavRenderer;
+    constexpr std::size_t wav_header = 44;
+    constexpr std::size_t frame_bytes = 6;
+    MemorySink window, full;
+    const auto bytes = OfflineWavRenderer::prepare_mix_window(
+        source.string(),
+        adjustment,
+        window,
+        kStartupFirstFrame,
+        limit
+    );
+    OfflineWavRenderer::prepare_mix_source(
+        source.string(),
+        adjustment ? *adjustment : echo::audio::PlaybackAdjustment{},
+        full,
+        limit
+    );
+    assert(bytes && bytes->begin_byte == wav_header + kStartupWindowBegin * frame_bytes);
+    assert(bytes->end_byte == wav_header + window_end * frame_bytes);
+    assert(window.bytes().size() == bytes->end_byte);
+    assert(full.bytes().size() == wav_header + limit * frame_bytes);
+    assert(
+        std::equal(
+            window.bytes().begin(),
+            window.bytes().begin() + wav_header,
+            full.bytes().begin()
+        )
+    );
+    assert(
+        std::equal(
+            window.bytes().begin() + static_cast<std::ptrdiff_t>(bytes->begin_byte),
+            window.bytes().end(),
+            full.bytes().begin() + static_cast<std::ptrdiff_t>(bytes->begin_byte)
+        )
+    );
+}
+
+void verify_startup_window(const std::filesystem::path& source) {
+    for (const auto rate : {16'000U, 24'000U, 48'000U, 44'100U}) {
+        for (const std::uint16_t channels : {std::uint16_t{1}, std::uint16_t{2}}) {
+            const auto wav = sine_wav(rate * 9, rate, channels);
+            std::ofstream(source, std::ios::binary)
+                .write(wav.data(), static_cast<std::streamsize>(wav.size()));
+            compare_startup_window(source);
+        }
+    }
+    // Delivery adds ordinary container chunks and (for AAC) codec priming.
+    // Compare the prepared source against decoding those same file bytes from zero.
+    for (const auto* format : {"wav_pcm24", "wav_float32", "aac_m4a"}) {
+        const echo::audio::AudioExportProfile profile{
+            .format = format,
+            .sample_rate = 44100,
+            .channels = 2
+        };
+        if (!profile.encoder_available())
+            continue;
+        MemorySink encoded;
+        const auto result =
+            echo::audio::AudioExporter::render(source.string(), {}, encoded, profile);
+        assert(result.frame_count == 9 * 44'100);
+        const auto file = source.string() + "." + profile.extension();
+        std::ofstream(file, std::ios::binary)
+            .write(
+                reinterpret_cast<const char*>(encoded.bytes().data()),
+                static_cast<std::streamsize>(encoded.bytes().size())
+            );
+        compare_startup_window(file);
+        std::filesystem::remove(file);
+    }
+    const auto long_wav = sine_wav(37 * 16'000, 16'000, 1);
+    std::ofstream(source, std::ios::binary)
+        .write(long_wav.data(), static_cast<std::streamsize>(long_wav.size()));
+    constexpr auto normal_end = kStartupFirstFrame + 24 * 48'000;
+    constexpr auto short_tail_end = normal_end + 4 * 48'000;
+    compare_startup_window(source, short_tail_end, short_tail_end);
+    compare_startup_window(source, normal_end + 7 * 48'000, normal_end);
+    // The window is in rendered-output time. Source trims and fades still
+    // use the original timeline, including the restoration's prefix history.
+    echo::audio::PlaybackAdjustment denoise{
+        .trim_start_millis = 2003,
+        .fade_in_millis = 2700,
+        .restoration = {.noise_reduction = {.enabled = true, .sensitivity_percent = 65}}
+    };
+    compare_startup_window(source, short_tail_end, short_tail_end, &denoise);
+    denoise.restoration.noise_reduction.reduction_centibels = 1750;
+    denoise.restoration.noise_reduction.smoothing_millis = 120;
+    compare_startup_window(source, kShortSourceLimit, kShortSourceLimit, &denoise);
+    denoise.limiter.enabled = true;
+    MemorySink unsupported;
+    assert(!echo::audio::OfflineWavRenderer::prepare_mix_window(
+        source.string(),
+        &denoise,
+        unsupported,
+        kStartupFirstFrame,
+        kShortSourceLimit
+    ));
+    assert(unsupported.bytes().empty());
+    std::filesystem::remove(source);
+}
+
 } // namespace
 
 int main() {
@@ -165,6 +282,7 @@ int main() {
     }
 
     const echo::audio::PlaybackAdjustment source_adjustment{.trim_end_millis = 1000};
+    verify_startup_window(source.string() + ".startup.wav");
     const auto baseline = render_playback(source, source_adjustment);
     // Frozen working copies use an identity adjustment with an unspecified end.
     MemorySink whole_source, explicit_source, whole_flac;

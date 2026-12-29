@@ -6,11 +6,13 @@ import QtQuick.Layouts
 EchoWindowChrome {
     id: titleBar
     required property string projectName
+    property string projectFileName: ""
     required property bool dirty
     required property bool processing
     required property bool hasSource
     required property bool hasProject
     required property bool multitrack
+    property bool welcomePage: false
     property bool canUndo: false
     property bool canRedo: false
     property bool canSave: !processing
@@ -34,26 +36,34 @@ EchoWindowChrome {
             objectName: "projectIdentity"
             anchors.left: parent.left
             anchors.verticalCenter: parent.verticalCenter
-            width: Math.max(0, Math.min(310, modes.x - 16))
+            visible: !titleBar.welcomePage
+            width: Math.max(0, modes.x - Theme.spaceLg)
             spacing: 8
-            Text {
-                text: "WAVE"
-                color: Theme.textPrimary
-                font.pixelSize: 13
-                font.weight: Font.Bold
-                font.letterSpacing: 1.6
-                Layout.alignment: Qt.AlignVCenter
+            readonly property real titleRoom: Math.max(0, width - projectIcon.implicitWidth - spacing
+                - (dirtyMarker.visible ? dirtyMarker.implicitWidth + spacing : 0))
+            Rectangle {
+                id: projectIcon
+                implicitWidth: 24
+                implicitHeight: 24
+                radius: Theme.controlRadius
+                color: Theme.surfaceSubtle
+                EchoIcon {
+                    anchors.centerIn: parent
+                    size: 16
+                    source: "qrc:/EchoDesktop/icons/waveform.svg"
+                    color: Theme.textPrimary
+                }
             }
-            Rectangle { Layout.preferredWidth: 1; Layout.preferredHeight: 14; color: Theme.border }
             Text {
+                id: projectTitleLabel
                 objectName: "projectTitle"
-                Layout.fillWidth: true
-                Layout.maximumWidth: implicitWidth
+                Layout.preferredWidth: Math.min(implicitWidth, identity.titleRoom)
                 text: titleBar.projectName
                 textFormat: Text.PlainText
                 color: Theme.textPrimary
-                font.pixelSize: Theme.fontBody
-                font.weight: Font.Medium
+                font.pixelSize: Theme.fontTitle
+                font.weight: Theme.documentTitleWeight
+                renderType: Theme.controlTextRenderType
                 elide: Text.ElideMiddle
                 maximumLineCount: 1
                 HoverHandler { id: titleHover }
@@ -63,11 +73,24 @@ EchoWindowChrome {
                 }
             }
             Rectangle {
+                id: dirtyMarker
                 objectName: "projectDirtyMarker"
                 visible: titleBar.dirty
-                Layout.preferredWidth: 6; Layout.preferredHeight: 6
+                implicitWidth: 6; implicitHeight: 6
                 radius: 3; color: Theme.warningText
                 Accessible.name: qsTr("Unsaved changes")
+            }
+            Text {
+                objectName: "projectFileLabel"
+                visible: !!titleBar.projectFileName && titleBar.projectFileName !== titleBar.projectName
+                    && projectTitleLabel.implicitWidth + implicitWidth + identity.spacing <= identity.titleRoom
+                text: titleBar.projectFileName
+                textFormat: Text.PlainText
+                font.pixelSize: Theme.fontBody
+                renderType: Theme.controlTextRenderType
+                color: Theme.textMuted
+                elide: Text.ElideMiddle
+                maximumLineCount: 1
             }
             Item { Layout.fillWidth: true }
         }
@@ -78,10 +101,11 @@ EchoWindowChrome {
             anchors.horizontalCenterOffset: titleBar.windowCenterOffset
             anchors.verticalCenter: parent.verticalCenter
             width: modeButtons.implicitWidth + 6
-            height: Theme.compactControlHeight + 4
-            radius: Theme.controlRadius
+            height: Theme.controlHeight + 6
+            radius: Theme.panelRadius
             color: Theme.panelInset
             border.color: Theme.border
+            visible: !titleBar.welcomePage
             enabled: titleBar.hasSource && !titleBar.processing
             Row {
                 id: modeButtons
@@ -111,11 +135,12 @@ EchoWindowChrome {
             objectName: "projectActions"
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
-            spacing: 4
+            spacing: 5
             EchoIconButton {
                 objectName: "undoProjectButton"
                 source: "qrc:/EchoDesktop/icons/undo.svg"
                 toolTipText: qsTr("Undo")
+                visible: !titleBar.welcomePage
                 enabled: titleBar.canUndo && !titleBar.processing
                 onClicked: titleBar.undoRequested()
             }
@@ -123,10 +148,11 @@ EchoWindowChrome {
                 objectName: "redoProjectButton"
                 source: "qrc:/EchoDesktop/icons/redo.svg"
                 toolTipText: qsTr("Redo")
+                visible: !titleBar.welcomePage
                 enabled: titleBar.canRedo && !titleBar.processing
                 onClicked: titleBar.redoRequested()
             }
-            Rectangle { Layout.preferredWidth: 1; Layout.preferredHeight: 14; color: Theme.border }
+            Rectangle { visible: !titleBar.welcomePage; Layout.preferredWidth: 1; Layout.preferredHeight: 14; color: Theme.border }
             EchoIconButton {
                 objectName: "openProjectButton"
                 source: "qrc:/EchoDesktop/icons/folder.svg"
@@ -138,6 +164,7 @@ EchoWindowChrome {
                 objectName: "saveProjectButton"
                 source: "qrc:/EchoDesktop/icons/save.svg"
                 toolTipText: qsTr("Save project")
+                visible: !titleBar.welcomePage
                 enabled: titleBar.canSave
                 onClicked: titleBar.saveRequested()
             }
@@ -147,27 +174,54 @@ EchoWindowChrome {
                 toolTipText: qsTr("Close project")
                 icon.color: enabled ? Theme.destructiveText : Theme.textDisabled
                 hoverSurfaceColor: Qt.alpha(Theme.destructiveText, 0.10)
-                visible: titleBar.hasProject
+                visible: titleBar.hasProject && !titleBar.welcomePage
                 enabled: !titleBar.processing
                 onClicked: titleBar.closeProjectRequested()
             }
             EchoIconButton {
+                id: exportButton
                 objectName: "exportAudioButton"
                 source: "qrc:/EchoDesktop/icons/export.svg"
+                text: qsTr("Export")
+                showLabel: true
                 toolTipText: qsTr("Export mix…")
-                visible: titleBar.multitrack
+                visible: !titleBar.welcomePage && titleBar.multitrack
                 enabled: titleBar.hasSource && !titleBar.processing
                 onClicked: titleBar.exportRequested()
+                contentItem: Item {
+                    implicitWidth: exportLabel.implicitWidth
+                    implicitHeight: exportLabel.implicitHeight
+                    Row {
+                        id: exportLabel
+                        anchors.centerIn: parent
+                        spacing: 5
+                        EchoIcon {
+                            size: Theme.controlIconSize
+                            source: exportButton.source
+                            color: exportButton.icon.color
+                            anchors.verticalCenter: parent.verticalCenter
+                        }
+                        Text {
+                            text: exportButton.text
+                            font: exportButton.font
+                            renderType: Theme.controlTextRenderType
+                            color: exportButton.enabled ? Theme.textPrimary : Theme.textDisabled
+                            anchors.verticalCenter: parent.verticalCenter
+                        }
+                    }
+                }
             }
-            Rectangle { Layout.preferredWidth: 1; Layout.preferredHeight: 14; color: Theme.border }
+            Rectangle { visible: !titleBar.welcomePage; Layout.preferredWidth: 1; Layout.preferredHeight: 14; color: Theme.border }
             EchoIconButton {
                 objectName: "waveAssistantButton"
-                source: "qrc:/EchoDesktop/icons/sparkles.svg"
+                source: "qrc:/EchoDesktop/icons/conversation.svg"
                 toolTipText: qsTr("AI editing")
+                visible: !titleBar.welcomePage || titleBar.assistantVisible
                 selected: titleBar.assistantVisible
                 onClicked: titleBar.assistantRequested()
             }
             EchoIconButton {
+                objectName: "waveSettingsButton"
                 source: "qrc:/EchoDesktop/icons/tune.svg"
                 toolTipText: qsTr("Settings")
                 onClicked: titleBar.settingsRequested()

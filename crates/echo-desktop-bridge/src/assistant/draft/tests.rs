@@ -64,6 +64,62 @@ fn music_rough_cut_uses_section_boundaries_without_transcript() {
 }
 
 #[test]
+fn rhythm_music_cut_resolves_bars_and_requires_the_exact_duration_and_anchors() {
+    let context: Context = serde_json::from_value(json!({
+        "mode":"multitrack", "scope":"music", "base":"rhythm-score", "durationMs":50000,
+        "state":{"musicCutGrid":{"first_bar":1,"bar_count":20,"tempo_bpm":96,
+            "meter_numerator":4,"meter_denominator":4}}
+    }))
+    .unwrap();
+    let mut draft = Draft::new(context.clone()).unwrap();
+    assert!(
+        draft
+            .execute("wave_prepare_action", json!({"action":"export"}))
+            .is_err()
+    );
+    let mut input = json!({
+        "target_ms":15000,
+        "cuts":[{"first_bar":9,"last_bar":18},{"first_bar":1,"last_bar":4}],
+        "keep_bars":[20,5,19],
+        "reason":"Keep the opening theme statement and closing cadence."
+    });
+    let mut wrong = input.clone();
+    wrong["target_ms"] = json!(14000);
+    let refused = draft.execute(MUSIC_CUT_TOOL, wrong).unwrap();
+    assert_eq!(refused["staged"], false);
+    assert_eq!(refused["result_ms"], 15000);
+    assert!(draft.proposal().is_none());
+    input["cuts"][1]["last_bar"] = json!(5);
+    assert_eq!(
+        draft.execute(MUSIC_CUT_TOOL, input.clone()).unwrap_err(),
+        "music_cut_removes_a_protected_bar"
+    );
+    input["cuts"][1]["last_bar"] = json!(4);
+    let staged = draft.execute(MUSIC_CUT_TOOL, input.clone()).unwrap();
+    assert_eq!(staged["edit"]["cuts"][0]["start_ms"], 0);
+    assert_eq!(staged["edit"]["cuts"][0]["end_ms"], 10000);
+    assert_eq!(staged["edit"]["cuts"][1]["start_ms"], 20000);
+    assert_eq!(staged["edit"]["cuts"][1]["end_ms"], 45000);
+    let proposal = draft.proposal().unwrap();
+    assert!(proposal.is_music_cut());
+    assert_eq!(proposal.reviewed_rough_cut_targets().unwrap().len(), 2);
+    let mut replay = Draft::new(context.clone()).unwrap();
+    replay
+        .execute("wave_stage_edit", staged["edit"].clone())
+        .unwrap();
+    assert_eq!(replay.proposal(), Some(proposal));
+    let mut stale = context;
+    stale.state["musicCutGrid"] = Value::Null;
+    assert_eq!(
+        Draft::new(stale)
+            .unwrap()
+            .execute(MUSIC_CUT_TOOL, input)
+            .unwrap_err(),
+        "music_cut_needs_aligned_rhythm_stems"
+    );
+}
+
+#[test]
 fn dialogue_batch_only_stages_pinned_ranges_on_selected_clips() {
     let context: Context = serde_json::from_value(json!({
         "mode": "multitrack", "base": "dialogue", "scope": "selection", "durationMs": 80000,

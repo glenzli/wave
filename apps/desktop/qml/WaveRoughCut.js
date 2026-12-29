@@ -73,3 +73,47 @@ function sections(markers, duration) {
         .map((marker, index) => ({id: "section-" + (index + 1), label: String(marker.name).slice(0, 120),
             startMs: marker.startMillis, endMs: marker.endMillis}));
 }
+
+function musicJoins(cuts) {
+    let removed = 0;
+    return cuts.map(cut => {
+        const join = cut.start_ms - removed;
+        removed += cut.end_ms - cut.start_ms;
+        return join;
+    });
+}
+
+function smoothMusicJoins(tracks, cuts) {
+    const joins = musicJoins(cuts);
+    const result = [];
+    for (const track of tracks) {
+        const clips = track.clips.map(clip => Object.assign({}, clip));
+        for (const join of joins) {
+            if (!clips.length) continue;
+            const right = clips.find(clip => clip.timelineStartMillis === join);
+            if (!right) return null;
+            if (join === 0) {
+                // A ripple trim can open on a sustained signal. De-click the
+                // new start without moving the first downbeat or using pre-roll.
+                right.fadeInMillis = Math.min(3, right.sourceEndMillis - right.sourceStartMillis);
+                right.fadeInCurve = "linear";
+                continue;
+            }
+            const left = clips.find(clip => Editing.end(clip) === join);
+            if (!left || left.assetId !== right.assetId) return null;
+            const fade = Math.min(8, right.sourceStartMillis,
+                left.sourceEndMillis - left.sourceStartMillis - left.fadeInMillis);
+            if (fade <= 0) continue;
+            // Use a pre-roll handle from the next clip. Its downbeat stays
+            // at the splice, after the crossfade has reached full gain.
+            left.fadeOutMillis = fade;
+            left.fadeOutCurve = "linear";
+            right.sourceStartMillis -= fade;
+            right.timelineStartMillis -= fade;
+            right.fadeInMillis = fade;
+            right.fadeInCurve = "linear";
+        }
+        result.push(Object.assign({}, track, {clips}));
+    }
+    return result;
+}

@@ -68,10 +68,40 @@ TestCase {
         const marker = findChild(independent, "projectDirtyMarker");
         const previousName = independent.projectName;
         independent.projectName = "Field recording";
-        verify(waitForPolish(independent.Window.window));
-        const titleEnd = projectTitle.mapToItem(independent, projectTitle.width, 0).x;
-        verify(Math.abs(marker.mapToItem(independent, 0, 0).x - titleEnd - 8) < 0.6);
+        tryVerify(() => {
+            const titleEnd = projectTitle.mapToItem(independent, projectTitle.width, 0).x;
+            return Math.abs(marker.mapToItem(independent, 0, 0).x - titleEnd - 8) < 0.6;
+        });
         independent.projectName = previousName;
+    }
+    function test_filename_yields_space_to_the_project_title() {
+        const originalWidth = testCase.width;
+        const originalName = independent.projectName;
+        const originalFile = independent.projectFileName;
+        testCase.width = 1240;
+        independent.projectName = "Rain on the Stairwell";
+        const title = findChild(independent, "projectTitle");
+        const filename = findChild(independent, "projectFileLabel");
+        independent.projectFileName = "Take.wave";
+        tryCompare(filename, "visible", true);
+        tryVerify(() => title.width >= Math.floor(title.implicitWidth));
+        independent.projectFileName = "A very long recording and delivery revision name for the portable Wave project.wave";
+        tryCompare(filename, "visible", false);
+        tryVerify(() => title.width >= Math.floor(title.implicitWidth));
+        testCase.width = originalWidth;
+        independent.projectName = originalName;
+        independent.projectFileName = originalFile;
+    }
+    function test_welcome_keeps_open_and_settings_in_the_titlebar() {
+        independent.welcomePage = true;
+        verify(findChild(independent, "openProjectButton").visible);
+        verify(findChild(independent, "waveSettingsButton").visible);
+        for (const name of ["projectIdentity", "editorModes", "undoProjectButton", "redoProjectButton",
+                             "saveProjectButton", "exportAudioButton", "waveAssistantButton"])
+            verify(!findChild(independent, name).visible);
+        independent.welcomePage = false;
+        verify(findChild(independent, "editorModes").visible);
+        verify(findChild(independent, "waveAssistantButton").visible);
     }
     function test_buttons_route_actions_without_starting_window_drag() {
         openAction.clear();modeAction.clear();host.moves=0;

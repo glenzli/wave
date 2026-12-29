@@ -949,8 +949,9 @@ Rectangle {
                             text: SoundSemantics.sourceTitle(workspace.asset)
                             textFormat: Text.PlainText
                             color: Theme.textPrimary
-                            font.pixelSize: 13
+                            font.pixelSize: Theme.fontReading
                             font.weight: Font.DemiBold
+                            renderType: Theme.controlTextRenderType
                             elide: Text.ElideMiddle
                         }
                         Text {
@@ -959,7 +960,8 @@ Rectangle {
                                 ? (workspace.listeningToSourceBand ? qsTr("Listening to original frequency band") : qsTr("Listening to removed noise"))
                                 : workspace.technicalDetails()
                             color: Theme.textMuted
-                            font.pixelSize: Theme.fontMeta
+                            font.pixelSize: Theme.fontSection
+                            renderType: Theme.controlTextRenderType
                             elide: Text.ElideRight
                         }
                     }
@@ -1372,10 +1374,9 @@ Rectangle {
                         source: workspace.ownsActivePlayback() && player.playing ? "qrc:/EchoDesktop/icons/pause.svg" : "qrc:/EchoDesktop/icons/play.svg"
                         toolTipText: workspace.ownsActivePlayback() && player.playing ? qsTr("Pause") : qsTr("Play")
                         enabled: workspace.hasAsset && workspace.asset.pathStatus !== "missing"
-                        buttonSize: 32
+                        buttonSize: Theme.transportPlaySize
                         iconSize: 18
-                        selected: true
-                        selectedSurfaceColor: Theme.accentSurface
+                        primary: true
                         onClicked: workspace.togglePlayback()
                     }
                     EchoIconButton {

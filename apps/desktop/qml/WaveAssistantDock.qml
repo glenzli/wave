@@ -1,7 +1,6 @@
 //! Project conversation and review cards for Wave's editing sidebar.
 import QtQuick
 import QtQuick.Controls
-import QtQuick.Effects
 import QtQuick.Layouts
 import EchoDesktop
 import "Timecode.js" as Timecode
@@ -14,12 +13,18 @@ Rectangle {
     required property var editor
     required property var assembly
     property bool wholeProject: shell.multitrack ? !assembly.editingRange : !editor.timeline.hasTimeSelection
+    property bool musicOnly: false
+    readonly property bool musicScope: shell.multitrack && musicOnly
     property bool includeTranscript: false
     property bool measureDialogue: false
     property string notice: ""
     property string sendingText: ""
+    readonly property Item reviewAnchor: reviewSurface
     readonly property var editSurface: shell.multitrack ? assembly : editor
-    readonly property bool choosingRangeTarget: shell.multitrack && !wholeProject && !!assembly.selectedTimeRange
+    readonly property var contextRange: musicScope || wholeProject ? null
+        : shell.multitrack ? assembly.selectedTimeRange
+        : editor.timeline.hasTimeSelection ? {start: editor.timeline.selectionStartMillis, end: editor.timeline.selectionEndMillis} : null
+    readonly property bool choosingRangeTarget: shell.multitrack && !musicScope && !wholeProject && !!assembly.selectedTimeRange
     readonly property var rangeTargets: {
         if (!choosingRangeTarget)
             return [];
@@ -39,7 +44,7 @@ Rectangle {
     }
     signal closeRequested
     color: Theme.panelRaised
-    implicitWidth: Theme.editorInspectorWidth
+    implicitWidth: Math.max(Theme.editorInspectorWidth, Math.min(376, Math.round(shell.width * 0.27)))
     Accessible.role: Accessible.Pane
     Accessible.name: qsTr("AI conversation")
     onVisibleChanged: if (visible && !waveAssistantValidation)
@@ -56,14 +61,15 @@ Rectangle {
             return;
         if (!shell.flushDrafts())
             return;
-        const context = editContext(wholeProject ? "project" : "selection", includeTranscript);
+        const context = editContext(musicScope ? "music" : wholeProject ? "project" : "selection",
+            !musicScope && includeTranscript);
         if (!context) {
-            notice = qsTr("Select audio or open a project first.");
+            notice = musicScope ? qsTr("Import an aligned Rhythm score first.") : qsTr("Select audio or open a project first.");
             return;
         }
         notice = "";
         sendingText = text;
-        if (shell.multitrack && !wholeProject && measureDialogue) {
+        if (shell.multitrack && !musicScope && !wholeProject && measureDialogue) {
             if (shell.sendDialogueMessage(text))
                 composer.clear();
             return;
@@ -94,6 +100,11 @@ Rectangle {
         switch (op.operation) {
         case "rough_cut":
             return qsTr("Remove %1 across all tracks").arg(span(op.start_ms, op.end_ms)) + " · " + op.reason;
+        case "music_cut":
+            return qsTr("Re-cut the score to %1").arg(Timecode.format(op.target_ms)) + "\n"
+                + op.cuts.map(cut => qsTr("Bars %1–%2").arg(cut.bars.first_bar).arg(cut.bars.last_bar)).join(" · ");
+        case "scene_transition":
+            return qsTr("Wall-to-room transition · %1").arg(span(op.plan.start_ms, op.plan.end_ms)) + " · " + op.plan.reason;
         case "dialogue_repair":
             return op.plan.operations.map(operation => operationLabel(operation)).join(" + ")
                 + " · " + span(op.plan.start_ms, op.plan.end_ms);
@@ -227,18 +238,32 @@ Rectangle {
             Layout.rightMargin: Theme.spaceSm
             Layout.preferredHeight: Theme.workbenchBarHeight - 1
             spacing: 6
-            EchoIcon {
-                source: "qrc:/EchoDesktop/icons/sparkles.svg"
-                size: 16
-                color: Theme.textPrimary
+            Rectangle {
+                Layout.preferredWidth: dockHeading.implicitWidth + 16
+                Layout.preferredHeight: Theme.compactControlHeight
+                color: Theme.surfaceSubtle
+                radius: Theme.controlRadius
+                Row {
+                    id: dockHeading
+                    anchors.centerIn: parent
+                    spacing: 6
+                    EchoIcon {
+                        anchors.verticalCenter: parent.verticalCenter
+                        source: "qrc:/EchoDesktop/icons/conversation.svg"
+                        size: Theme.controlIconSize
+                        color: Theme.textPrimary
+                    }
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: qsTr("Conversation")
+                        color: Theme.textPrimary
+                        font.pixelSize: Theme.fontTitle
+                        font.weight: Theme.documentTitleWeight
+                        renderType: Theme.controlTextRenderType
+                    }
+                }
             }
-            Text {
-                text: dock.Accessible.name
-                color: Theme.textPrimary
-                font.pixelSize: Theme.fontBody
-                font.weight: Font.DemiBold
-                Layout.fillWidth: true
-            }
+            Item { Layout.fillWidth: true }
             EchoIconButton {
                 source: "qrc:/EchoDesktop/icons/plus.svg"
                 toolTipText: qsTr("New conversation")
@@ -268,8 +293,8 @@ Rectangle {
             topMargin: Theme.spaceMd
             bottomMargin: Theme.spaceMd
             model: waveAssistant.exchanges
-            leftMargin: Theme.spaceMd
-            rightMargin: Theme.spaceMd
+            leftMargin: Theme.spaceLg
+            rightMargin: Theme.spaceLg
             boundsBehavior: Flickable.StopAtBounds
             ScrollBar.vertical: ScrollBar {}
             delegate: ColumnLayout {
@@ -291,7 +316,9 @@ Rectangle {
                         textFormat: Text.PlainText
                         wrapMode: Text.Wrap
                         color: Theme.textPrimary
-                        font.pixelSize: Theme.fontBody
+                        font.pixelSize: Theme.fontReading
+                        lineHeight: 1.3
+                        renderType: Theme.controlTextRenderType
                     }
                 }
                 Text {
@@ -301,8 +328,9 @@ Rectangle {
                     textFormat: Text.PlainText
                     wrapMode: Text.Wrap
                     color: Theme.textPrimary
-                    font.pixelSize: Theme.fontBody
-                    lineHeight: 1.23
+                    font.pixelSize: Theme.fontReading
+                    lineHeight: 1.35
+                    renderType: Theme.controlTextRenderType
                 }
                 Text {
                     Layout.fillWidth: true
@@ -316,7 +344,8 @@ Rectangle {
                     visible: !!entry.modelData.proposal
                     Layout.fillWidth: true
                     radius: Theme.dialogRadius
-                    color: Theme.panel
+                    color: Theme.accentSurfaceQuiet
+                    border.color: Theme.border
                     implicitHeight: reviewColumn.implicitHeight + 16
                     ColumnLayout {
                         id: reviewColumn
@@ -327,7 +356,7 @@ Rectangle {
                         spacing: 5
                         Text {
                             text: qsTr("Proposed edits")
-                            font.pixelSize: Theme.fontMeta
+                            font.pixelSize: Theme.fontSection
                             font.weight: Font.DemiBold
                             color: Theme.textPrimary
                         }
@@ -384,9 +413,12 @@ Rectangle {
                             }
                             EchoButton {
                                 objectName: "applyAssistantTurn"
-                                text: shell.assistantUsesTimelineReview(entry.modelData.proposal)
+                                text: entry.modelData.proposal?.scope === "music" ? qsTr("Review re-cut")
+                                    : shell.assistantUsesTimelineReview(entry.modelData.proposal)
                                     || shell.assistantUsesVolumeReview(entry.modelData.proposal)
-                                    || shell.assistantUsesClipReview(entry.modelData.proposal) ? qsTr("Prepare audition")
+                                    || shell.assistantUsesSceneReview(entry.modelData.proposal)
+                                    || shell.assistantUsesClipReview(entry.modelData.proposal)
+                                    || shell.assistantUsesRoughCut(entry.modelData.proposal) ? qsTr("Prepare audition")
                                     : entry.modelData.proposal && entry.modelData.proposal.action ? qsTr("Start workflow") : qsTr("Apply")
                                 compact: true
                                 enabled: !shell.processing && !waveAssistant.busy
@@ -501,18 +533,9 @@ Rectangle {
 
                 Rectangle {
                     anchors.fill: parent
-                    radius: 19
+                    radius: Theme.cardRadius
                     color: Theme.panelRaised
-                    border.color: composer.activeFocus || picker.expanded ? Theme.accentBorder : Theme.border
-                    layer.enabled: visible
-                    layer.effect: MultiEffect {
-                        shadowEnabled: true
-                        shadowColor: "#111c2c"
-                        shadowOpacity: Theme.effectiveDark ? 0.26 : 0.09
-                        shadowVerticalOffset: 3
-                        shadowBlur: 0.55
-                        blurMax: 14
-                    }
+                    border.color: composer.activeFocus || picker.expanded ? Theme.focusRing : Theme.border
                 }
 
                 ColumnLayout {
@@ -527,23 +550,47 @@ Rectangle {
                         Layout.rightMargin: Theme.spaceXs
                         spacing: Theme.spaceSm
                         EchoSegmentedControl {
-                            model: [qsTr("Project"), qsTr("Selection")]
-                            currentIndex: dock.wholeProject ? 0 : 1
-                            onActivated: index => dock.wholeProject = index === 0
+                            model: shell.multitrack ? [qsTr("Project"), qsTr("Selection"), qsTr("Music re-cut")]
+                                : [qsTr("Project"), qsTr("Selection")]
+                            currentIndex: dock.musicScope ? 2 : dock.wholeProject ? 0 : 1
+                            onActivated: index => {
+                                dock.musicOnly = index === 2;
+                                dock.wholeProject = index !== 1;
+                            }
                         }
+                        Item { Layout.fillWidth: true }
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Layout.leftMargin: Theme.spaceXs
+                        Layout.rightMargin: Theme.spaceXs
+                        visible: dock.editor.hasAsset || shell.multitrack
+                        spacing: Theme.spaceXs
                         Text {
                             Layout.fillWidth: true
-                            visible: dock.editor.hasAsset || shell.multitrack
-                            text: shell.multitrack
-                                ? (assembly.selectedTimeRange
-                                    ? Timecode.format(assembly.selectedTimeRange.start) + " – " + Timecode.format(assembly.selectedTimeRange.end)
-                                    : qsTr("%1 tracks · %2 selected clips").arg(assembly.tracks.length).arg(assembly.selectionCount))
-                                : (editor.hasAsset ? SoundSemantics.sourceTitle(editor.asset) : "")
-                                    + (editor.timeline.hasTimeSelection ? " · " + (editor.timeline.selectionStartMillis / 1000).toFixed(2) + "–" + (editor.timeline.selectionEndMillis / 1000).toFixed(2) + " s" : "")
+                            text: dock.musicScope ? qsTr("Score metadata only")
+                                : dock.contextRange ? Timecode.format(dock.contextRange.start) + " – " + Timecode.format(dock.contextRange.end)
+                                : shell.multitrack ? qsTr("%1 tracks · %2 selected clips").arg(assembly.tracks.length).arg(assembly.selectionCount)
+                                : editor.hasAsset ? SoundSemantics.sourceTitle(editor.asset) : ""
                             elide: Text.ElideMiddle
                             color: Theme.textMuted
-                            font.pixelSize: Theme.fontMeta
+                            font.pixelSize: Theme.fontSection
+                            renderType: Theme.controlTextRenderType
                             textFormat: Text.PlainText
+                        }
+                        EchoIconButton {
+                            objectName: "revealAssistantSelection"
+                            visible: !!dock.contextRange
+                            enabled: !shell.processing
+                            buttonSize: Theme.smallControlHeight
+                            iconSize: 14
+                            source: "qrc:/EchoDesktop/icons/fit-selection.svg"
+                            toolTipText: qsTr("Show selection in timeline")
+                            focusPolicy: Qt.TabFocus
+                            onClicked: {
+                                if (shell.multitrack) assembly.fitSelection();
+                                else editor.timeline.fitSelection();
+                            }
                         }
                     }
 
@@ -554,12 +601,14 @@ Rectangle {
                         Text {
                             text: qsTr("Edit target")
                             color: Theme.textMuted
-                            font.pixelSize: Theme.fontMeta
+                            font.pixelSize: Theme.fontSection
+                            renderType: Theme.controlTextRenderType
                         }
                         EchoComboBox {
                             objectName: "assistantRangeTarget"
                             Layout.fillWidth: true
                             Layout.minimumWidth: 0
+                            implicitHeight: Theme.compactControlHeight
                             model: dock.rangeTargets
                             textRole: "label"
                             selectionIndex: assembly.timelineEditSelection
@@ -580,6 +629,31 @@ Rectangle {
                         }
                     }
 
+                    RowLayout {
+                        Layout.fillWidth: true
+                        visible: !dock.musicScope
+                        spacing: Theme.spaceSm
+                        EchoCheckBox {
+                            text: qsTr("Include text")
+                            checked: dock.includeTranscript
+                            onToggled: dock.includeTranscript = checked
+                            font.pixelSize: Theme.fontSection
+                            ToolTip.visible: hovered
+                            ToolTip.text: qsTr("Include existing transcription text in the selected provider conversation.")
+                        }
+                        EchoCheckBox {
+                            visible: shell.multitrack && !dock.wholeProject && assembly.selectedClipIds.length > 0
+                            text: qsTr("Measure dialogue")
+                            checked: dock.measureDialogue
+                            enabled: !shell.processing
+                            onToggled: dock.measureDialogue = checked
+                            font.pixelSize: Theme.fontSection
+                            ToolTip.visible: hovered
+                            ToolTip.text: qsTr("Measure selected clips locally and include level summaries in the conversation.")
+                        }
+                        Item { Layout.fillWidth: true }
+                    }
+
                     ScrollView {
                         Layout.fillWidth: true
                         Layout.preferredHeight: Math.max(50, Math.min(112, composer.contentHeight + composer.topPadding + composer.bottomPadding))
@@ -592,7 +666,8 @@ Rectangle {
                             objectName: "waveConversationComposer"
                             placeholderText: qsTr("Describe the edit you want…")
                             wrapMode: TextEdit.Wrap
-                            font.pixelSize: Theme.fontBody + 1
+                            font.pixelSize: Theme.fontReading
+                            renderType: Theme.controlTextRenderType
                             color: Theme.textPrimary
                             placeholderTextColor: Theme.textMuted
                             leftPadding: Theme.spaceXs + 2
@@ -612,30 +687,6 @@ Rectangle {
                     RowLayout {
                         Layout.fillWidth: true
                         spacing: Theme.spaceXs
-                        EchoCheckBox {
-                            text: qsTr("Include text")
-                            checked: dock.includeTranscript
-                            onToggled: dock.includeTranscript = checked
-                            font.pixelSize: Theme.fontMeta
-                            ToolTip.visible: hovered
-                            ToolTip.text: qsTr("Include existing transcription text in the selected provider conversation.")
-                        }
-                        EchoCheckBox {
-                            visible: shell.multitrack && !dock.wholeProject && assembly.selectedClipIds.length > 0
-                            text: qsTr("Measure dialogue")
-                            checked: dock.measureDialogue
-                            enabled: !shell.processing
-                            onToggled: dock.measureDialogue = checked
-                            font.pixelSize: Theme.fontMeta
-                            ToolTip.visible: hovered
-                            ToolTip.text: qsTr("Measure selected clips locally and include level summaries in the conversation.")
-                        }
-                        BusyIndicator {
-                            visible: !!waveAssistant.loadingModelProvider || dialogueAnalysis.running
-                            running: visible
-                            implicitWidth: 17
-                            implicitHeight: 17
-                        }
                         WaveAssistantModelPicker {
                             id: picker
                             assistant: waveAssistant
@@ -643,30 +694,32 @@ Rectangle {
                             Layout.minimumWidth: 0
                             popupWidth: composerContents.width - Theme.spaceXs
                         }
+                        BusyIndicator {
+                            visible: !!waveAssistant.loadingModelProvider || dialogueAnalysis.running
+                            running: visible
+                            implicitWidth: 17
+                            implicitHeight: 17
+                        }
                         EchoIconButton {
-                            id: sendButton
                             objectName: "sendWaveConversation"
                             source: waveAssistant.busy ? "qrc:/EchoDesktop/icons/stop.svg" : "qrc:/EchoDesktop/icons/send.svg"
                             toolTipText: waveAssistant.busy ? qsTr("Stop") : qsTr("Send")
                             enabled: waveAssistant.busy || picker.usable && composer.text.trim().length > 0 && !shell.processing
                             focusPolicy: Qt.TabFocus
-                            buttonSize: 33
-                            iconSize: waveAssistant.busy ? 14 : 19
+                            buttonSize: Theme.controlHeight
+                            iconSize: waveAssistant.busy ? 14 : Theme.controlIconSize
                             cornerRadius: buttonSize / 2
-                            icon.color: enabled ? Theme.accentText : Theme.textMuted
-                            background: Rectangle {
-                                radius: width / 2
-                                color: sendButton.enabled
-                                    ? sendButton.hovered ? Qt.lighter(Theme.accent, 1.08) : Theme.accent
-                                    : Theme.accentSurface
-                                border.width: sendButton.visualFocus ? 2 : 0
-                                border.color: Theme.focusRing
-                            }
+                            primary: true
                             onClicked: waveAssistant.busy ? waveAssistant.cancel() : dock.send()
                         }
                     }
                 }
             }
         }
+    }
+    Item {
+        id: reviewSurface
+        anchors.fill: parent
+        anchors.topMargin: Theme.workbenchBarHeight
     }
 }

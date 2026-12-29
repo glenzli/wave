@@ -255,6 +255,8 @@ qt_add_qml_module(
         qml/WaveSourceRail.qml
         qml/WaveAssistantModelPicker.qml
         qml/WaveAssistantEdits.js
+        qml/WaveSceneTransition.js
+        qml/IndependentSceneSmoke.qml
         qml/WaveRecordingDialog.qml
         qml/WaveAudioEditDialog.qml
         qml/ClipSpeedDialog.qml
@@ -391,6 +393,7 @@ qt_add_qml_module(
         icons/pause.svg
         icons/stop.svg
         icons/send.svg
+        icons/conversation.svg
         icons/refresh.svg
         icons/tune.svg
         icons/waveform.svg
@@ -495,6 +498,18 @@ qt_add_translations(
 )
 
 if(BUILD_TESTING)
+    if(APPLE)
+        add_executable(
+            echo-mac-titlebar-alignment-test
+            src/mac_titlebar.mm
+            tests/mac_titlebar_alignment_test.mm
+        )
+        target_include_directories(echo-mac-titlebar-alignment-test PRIVATE src)
+        target_link_libraries(echo-mac-titlebar-alignment-test PRIVATE Qt6::Quick "-framework AppKit")
+        add_test(NAME echo-mac-titlebar-alignment-test COMMAND echo-mac-titlebar-alignment-test)
+        set_tests_properties(echo-mac-titlebar-alignment-test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=cocoa")
+    endif()
+
     find_package(Qt6 6.5 QUIET COMPONENTS QuickTest)
     if(TARGET Qt6::QuickTest)
         qt_add_executable(wave-qml-contract-runner

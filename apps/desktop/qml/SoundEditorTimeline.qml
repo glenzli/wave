@@ -35,7 +35,15 @@ Rectangle {
     property int selectionEndMillis: 0
     property string activeGesture: ""
     property string gestureReadout: ""
+    property bool previewTrimIn: false
+    property int trimPreviewMillis: 0
 
+    readonly property string sourceContext: draft.asset ? String(draft.asset.id) + ":" + String(draft.asset.path) : ""
+    readonly property int shownTrimStart: activeGesture === "trim" && previewTrimIn ? trimPreviewMillis : trimStartMillis
+    readonly property int shownTrimEnd: activeGesture === "trim" && !previewTrimIn ? trimPreviewMillis : trimEndMillis
+    readonly property int shownTrimDuration: Math.max(0, shownTrimEnd - shownTrimStart)
+    readonly property int shownFadeIn: Math.min(fadeInMillis, shownTrimDuration)
+    readonly property int shownFadeOut: Math.min(fadeOutMillis, shownTrimDuration - shownFadeIn)
     readonly property real maximumZoomFactor: Math.max(1, Math.min(4096, sourceDurationMillis / 1000))
     readonly property real viewDurationMillis: sourceDurationMillis > 0 ? sourceDurationMillis / Math.max(1, zoomFactor) : 1
     readonly property real viewEndMillis: Math.min(sourceDurationMillis, viewStartMillis + viewDurationMillis)
@@ -50,7 +58,7 @@ Rectangle {
         : Math.min(alignedTimeAxisRightInset, trackSurface.width - timeAxisStart)
     readonly property real timeAxisWidth: trackSurface.width - timeAxisStart - timeAxisRightInset
     readonly property real timeAxisEnd: timeAxisStart + timeAxisWidth
-    readonly property bool hasAuthoredEnvelope: gainCentibels !== 0 || fadeInMillis > 0 || fadeOutMillis > 0
+    readonly property bool hasAuthoredEnvelope: gainCentibels !== 0 || shownFadeIn > 0 || shownFadeOut > 0
     readonly property color envelopeInk: hasAuthoredEnvelope || activeGesture === "gain" || activeGesture === "fade"
         ? Theme.accent : Theme.borderStrong
     readonly property int tickIntervalMillis: chooseTickInterval()
@@ -106,19 +114,19 @@ Rectangle {
     }
 
     function appendEnvelopePath(context: var, beginWithMove: bool): void {
-        const startX = timeToX(trimStartMillis);
-        const endX = timeToX(trimEndMillis);
-        const fadeInX = timeToX(trimStartMillis + fadeInMillis);
-        const fadeOutX = timeToX(trimEndMillis - fadeOutMillis);
+        const startX = timeToX(shownTrimStart);
+        const endX = timeToX(shownTrimEnd);
+        const fadeInX = timeToX(shownTrimStart + shownFadeIn);
+        const fadeOutX = timeToX(shownTrimEnd - shownFadeOut);
         const gainY = gainToY(gainCentibels);
         const silenceY = trackSurface.height - 18;
-        const startY = fadeInMillis > 0 ? silenceY : gainY;
+        const startY = shownFadeIn > 0 ? silenceY : gainY;
         if (beginWithMove)
             context.moveTo(startX, startY);
         else
             context.lineTo(startX, startY);
 
-        if (fadeInMillis > 0) {
+        if (shownFadeIn > 0) {
             for (let index = 1; index <= 32; ++index) {
                 const progress = index / 32;
                 const amplitude = curveValue(progress, fadeInCurve);
@@ -126,7 +134,7 @@ Rectangle {
             }
         }
         context.lineTo(fadeOutX, gainY);
-        if (fadeOutMillis > 0) {
+        if (shownFadeOut > 0) {
             for (let index = 1; index <= 32; ++index) {
                 const progress = index / 32;
                 const amplitude = curveValue(1 - progress, fadeOutCurve);
@@ -238,11 +246,23 @@ Rectangle {
         editGestureFinished();
     }
 
+    function finishTrim(apply: bool): void {
+        if (activeGesture !== "trim")
+            return;
+        const start = shownTrimStart;
+        const end = shownTrimEnd;
+        activeGesture = "";
+        gestureReadout = "";
+        // Rebasing segments and masks only once also preserves them if the drag reverses.
+        if (apply && (start !== trimStartMillis || end !== trimEndMillis))
+            trimRequested(start, end);
+    }
+
     readonly property alias exactTimeDialog: timeRange
     TimeRangeDialog {
         id: timeRange
         minimumMillis: timeline.trimStartMillis; maximumMillis: timeline.trimEndMillis
-        contextKey: draft.asset ? String(draft.asset.id) + ":" + String(draft.asset.path) : ""
+        contextKey: timeline.sourceContext
         onRequested: (start,end) => timeline.selectExactRange(start,end)
     }
     function presentExactRange(): void {
@@ -305,10 +325,13 @@ Rectangle {
     }
 
     onSourceDurationMillisChanged: fitAll()
-    onTrimStartMillisChanged: { envelopeCanvas.requestPaint(); Qt.callLater(constrainSelection); }
-    onTrimEndMillisChanged: { envelopeCanvas.requestPaint(); Qt.callLater(constrainSelection); }
-    onFadeInMillisChanged: envelopeCanvas.requestPaint()
-    onFadeOutMillisChanged: envelopeCanvas.requestPaint()
+    onSourceContextChanged: finishTrim(false)
+    onTrimStartMillisChanged: { finishTrim(false); Qt.callLater(constrainSelection); }
+    onTrimEndMillisChanged: { finishTrim(false); Qt.callLater(constrainSelection); }
+    onShownTrimStartChanged: envelopeCanvas.requestPaint()
+    onShownTrimEndChanged: envelopeCanvas.requestPaint()
+    onShownFadeInChanged: envelopeCanvas.requestPaint()
+    onShownFadeOutChanged: envelopeCanvas.requestPaint()
     onFadeInCurveChanged: envelopeCanvas.requestPaint()
     onFadeOutCurveChanged: envelopeCanvas.requestPaint()
     onGainCentibelsChanged: envelopeCanvas.requestPaint()
@@ -318,7 +341,7 @@ Rectangle {
     onTimeAxisWidthChanged: envelopeCanvas.requestPaint()
     onEnvelopeInkChanged: envelopeCanvas.requestPaint()
     onPlaybackPositionMillisChanged: {
-        if (!isPlaying || !followPlayhead || zoomFactor <= 1) {
+        if (!isPlaying || !followPlayhead || zoomFactor <= 1 || activeGesture === "trim") {
             return;
         }
         if (playbackPositionMillis >= viewEndMillis) {
@@ -340,7 +363,10 @@ Rectangle {
             timeline.setSelectionBoundary(timeline.playbackPositionMillis, false);
             event.accepted = true;
         } else if (event.key === Qt.Key_Escape) {
-            timeline.clearTimeSelection();
+            if (timeline.activeGesture === "trim")
+                timeline.finishTrim(false);
+            else
+                timeline.clearTimeSelection();
             event.accepted = true;
         } else if (event.key === Qt.Key_Z && (event.modifiers & (Qt.MetaModifier | Qt.ControlModifier))) {
             if (event.modifiers & Qt.ShiftModifier)
@@ -356,6 +382,82 @@ Rectangle {
             event.accepted = timeline.runSourceEditCommand("mute");
         } else if (event.key === Qt.Key_R && noModifiers) {
             event.accepted = timeline.runSourceEditCommand("restore");
+        }
+    }
+
+    component TrimHandle: Item {
+        id: handle
+        required property bool isStart
+        property real pinnedX: 0
+        readonly property bool captured: timeline.activeGesture === "trim" && timeline.previewTrimIn === isStart
+        readonly property real shownX: timeline.timeToX(isStart ? timeline.shownTrimStart : timeline.shownTrimEnd) - width / 2
+
+        z: 7
+        x: captured ? pinnedX : shownX
+        width: 12
+        height: trackSurface.height
+        visible: captured || (x + width >= 0 && x <= trackSurface.width)
+
+        Rectangle {
+            objectName: handle.isStart ? "sourceTrimInHandle" : "sourceTrimOutHandle"
+            x: handle.shownX - handle.x
+            width: handle.width
+            height: handle.height
+            readonly property bool highlighted: pointer.containsMouse || handle.captured
+            color: highlighted ? Theme.accentSurface : Theme.transparent
+            border.color: highlighted ? Theme.accent : Theme.transparent
+
+            Rectangle {
+                anchors.centerIn: parent
+                width: 4
+                height: 34
+                radius: 2
+                color: parent.highlighted ? Theme.accent : Theme.textMuted
+            }
+        }
+
+        MouseArea {
+            id: pointer
+            anchors.fill: parent
+            enabled: timeline.enabled && timeline.trimEndMillis > timeline.trimStartMillis
+            hoverEnabled: true
+            cursorShape: Qt.SizeHorCursor
+            property real grabOffset: 0
+
+            function preview(mouseX: real): void {
+                if (timeline.timeAxisWidth <= 0)
+                    return;
+                const edgeX = handle.pinnedX + mouseX - grabOffset;
+                const millis = timeline.viewStartMillis
+                    + (edgeX - timeline.timeAxisStart) / timeline.timeAxisWidth * timeline.viewDurationMillis;
+                const minimum = Math.min(timeline.minimumSelectionMillis, timeline.trimEndMillis - timeline.trimStartMillis);
+                const lower = handle.isStart ? 0 : timeline.trimStartMillis + minimum;
+                const upper = handle.isStart ? timeline.trimEndMillis - minimum : timeline.sourceDurationMillis;
+                timeline.trimPreviewMillis = Math.round(timeline.clamp(millis, lower, upper));
+                timeline.gestureReadout = timeline.formatTime(timeline.trimPreviewMillis, true);
+            }
+
+            onPressed: function (mouse) {
+                // Keep input geometry fixed and move only the grip and the trim overlay.
+                handle.pinnedX = handle.x;
+                grabOffset = mouse.x - handle.width / 2;
+                timeline.previewTrimIn = handle.isStart;
+                timeline.trimPreviewMillis = handle.isStart ? timeline.trimStartMillis : timeline.trimEndMillis;
+                timeline.gestureReadout = timeline.formatTime(timeline.trimPreviewMillis, true);
+                timeline.activeGesture = "trim";
+                timeline.forceActiveFocus();
+            }
+            onPositionChanged: function (mouse) {
+                if (pressed && handle.captured)
+                    preview(mouse.x);
+            }
+            onReleased: function (mouse) {
+                if (handle.captured) {
+                    preview(mouse.x);
+                    timeline.finishTrim(true);
+                }
+            }
+            onCanceled: if (handle.captured) timeline.finishTrim(false)
         }
     }
 
@@ -659,7 +761,7 @@ Rectangle {
                 z: 2
                 x: timeline.timeAxisStart
                 y: 0
-                width: Math.max(0, Math.min(timeline.timeAxisEnd, timeline.timeToX(timeline.trimStartMillis)) - x)
+                width: Math.max(0, Math.min(timeline.timeAxisEnd, timeline.timeToX(timeline.shownTrimStart)) - x)
                 height: parent.height
                 color: Theme.window
                 opacity: 0.74
@@ -679,7 +781,7 @@ Rectangle {
 
             Rectangle {
                 z: 2
-                x: Math.max(timeline.timeAxisStart, timeline.timeToX(timeline.trimEndMillis))
+                x: Math.max(timeline.timeAxisStart, timeline.timeToX(timeline.shownTrimEnd))
                 y: 0
                 width: Math.max(0, timeline.timeAxisEnd - x)
                 height: parent.height
@@ -705,8 +807,8 @@ Rectangle {
                         return;
                     }
 
-                    const startX = timeline.timeToX(timeline.trimStartMillis);
-                    const endX = timeline.timeToX(timeline.trimEndMillis);
+                    const startX = timeline.timeToX(timeline.shownTrimStart);
+                    const endX = timeline.timeToX(timeline.shownTrimEnd);
                     const silenceY = height - 18;
 
                     context.save();
@@ -737,9 +839,9 @@ Rectangle {
                 id: gainGesture
 
                 z: 5
-                x: Math.max(timeline.timeAxisStart, timeline.timeToX(timeline.trimStartMillis + timeline.fadeInMillis))
+                x: Math.max(timeline.timeAxisStart, timeline.timeToX(timeline.shownTrimStart + timeline.shownFadeIn))
                 y: timeline.gainToY(timeline.gainCentibels) - 10
-                width: Math.max(0, Math.min(timeline.timeAxisEnd, timeline.timeToX(timeline.trimEndMillis - timeline.fadeOutMillis)) - x)
+                width: Math.max(0, Math.min(timeline.timeAxisEnd, timeline.timeToX(timeline.shownTrimEnd - timeline.shownFadeOut)) - x)
                 height: 20
                 enabled: timeline.enabled && width > 20
                 hoverEnabled: true
@@ -759,93 +861,19 @@ Rectangle {
                 onCanceled: timeline.endGesture()
             }
 
-            Rectangle {
-                id: trimInHandle
-                readonly property bool highlighted: trimInMouse.containsMouse || trimInMouse.pressed
-
-                z: 7
-                x: timeline.timeToX(timeline.trimStartMillis) - width / 2
-                width: 12
-                height: trackSurface.height
-                color: highlighted ? Theme.accentSurface : Theme.transparent
-                border.color: highlighted ? Theme.accent : Theme.transparent
-                visible: x + width >= 0 && x <= trackSurface.width
-
-                Rectangle {
-                    anchors.verticalCenter: parent.verticalCenter
-                    anchors.horizontalCenter: parent.horizontalCenter
-                    width: 4
-                    height: 34
-                    radius: 2
-                    color: trimInHandle.highlighted ? Theme.accent : Theme.textMuted
-                }
-
-                MouseArea {
-                    id: trimInMouse
-                    anchors.fill: parent
-                    enabled: timeline.enabled
-                    hoverEnabled: true
-                    cursorShape: Qt.SizeHorCursor
-                    onPressed: timeline.beginGesture("trim", timeline.formatTime(timeline.trimStartMillis, true))
-                    onPositionChanged: function (mouse) {
-                        if (!pressed)
-                            return;
-                        const point = mapToItem(trackSurface, mouse.x, mouse.y);
-                        const value = Math.min(timeline.xToTime(point.x), timeline.trimEndMillis - timeline.minimumSelectionMillis);
-                        timeline.trimRequested(value, timeline.trimEndMillis);
-                        timeline.gestureReadout = timeline.formatTime(value, true);
-                    }
-                    onReleased: timeline.endGesture()
-                    onCanceled: timeline.endGesture()
-                }
+            TrimHandle {
+                isStart: true
             }
 
-            Rectangle {
-                id: trimOutHandle
-                readonly property bool highlighted: trimOutMouse.containsMouse || trimOutMouse.pressed
-
-                z: 7
-                x: timeline.timeToX(timeline.trimEndMillis) - width / 2
-                width: 12
-                height: trackSurface.height
-                color: highlighted ? Theme.accentSurface : Theme.transparent
-                border.color: highlighted ? Theme.accent : Theme.transparent
-                visible: x + width >= 0 && x <= trackSurface.width
-
-                Rectangle {
-                    anchors.verticalCenter: parent.verticalCenter
-                    anchors.horizontalCenter: parent.horizontalCenter
-                    width: 4
-                    height: 34
-                    radius: 2
-                    color: trimOutHandle.highlighted ? Theme.accent : Theme.textMuted
-                }
-
-                MouseArea {
-                    id: trimOutMouse
-                    anchors.fill: parent
-                    enabled: timeline.enabled
-                    hoverEnabled: true
-                    cursorShape: Qt.SizeHorCursor
-                    onPressed: timeline.beginGesture("trim", timeline.formatTime(timeline.trimEndMillis, true))
-                    onPositionChanged: function (mouse) {
-                        if (!pressed)
-                            return;
-                        const point = mapToItem(trackSurface, mouse.x, mouse.y);
-                        const value = Math.max(timeline.xToTime(point.x), timeline.trimStartMillis + timeline.minimumSelectionMillis);
-                        timeline.trimRequested(timeline.trimStartMillis, value);
-                        timeline.gestureReadout = timeline.formatTime(value, true);
-                    }
-                    onReleased: timeline.endGesture()
-                    onCanceled: timeline.endGesture()
-                }
+            TrimHandle {
+                isStart: false
             }
 
             Rectangle {
                 id: fadeInHandle
 
                 z: 8
-                x: timeline.timeToX(timeline.trimStartMillis + timeline.fadeInMillis) - width / 2
+                x: timeline.timeToX(timeline.shownTrimStart + timeline.shownFadeIn) - width / 2
                 y: timeline.gainToY(timeline.gainCentibels) - height / 2
                 width: 14
                 height: 14
@@ -881,7 +909,7 @@ Rectangle {
                 id: fadeOutHandle
 
                 z: 8
-                x: timeline.timeToX(timeline.trimEndMillis - timeline.fadeOutMillis) - width / 2
+                x: timeline.timeToX(timeline.shownTrimEnd - timeline.shownFadeOut) - width / 2
                 y: timeline.gainToY(timeline.gainCentibels) - height / 2
                 width: 14
                 height: 14
@@ -1016,7 +1044,7 @@ Rectangle {
                 Text {
                     id: selectionText
                     anchors.centerIn: parent
-                    text: (timeline.hasTimeSelection ? qsTr("Time selection %1") : qsTr("Clip %1")).arg(timeline.formatTime(timeline.hasTimeSelection ? timeline.selectionEndMillis - timeline.selectionStartMillis : timeline.trimEndMillis - timeline.trimStartMillis, true))
+                    text: (timeline.hasTimeSelection ? qsTr("Time selection %1") : qsTr("Clip %1")).arg(timeline.formatTime(timeline.hasTimeSelection ? timeline.selectionEndMillis - timeline.selectionStartMillis : timeline.shownTrimDuration, true))
                     color: Theme.textSecondary
                     font.pixelSize: Theme.fontMeta
                 }

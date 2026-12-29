@@ -33,9 +33,23 @@ void PreparedPcmSource::publish_bytes(std::uint64_t size) {
         if (size <= available_bytes_)
             return;
         available_bytes_ = size;
-        if (next_notification_byte_ == 0 || size < next_notification_byte_)
+        if (size >= window_begin_)
+            available_bytes_ = std::max(size, window_end_);
+        if (next_notification_byte_ == 0 || available_bytes_ < next_notification_byte_)
             return;
         next_notification_byte_ = 0;
+    }
+    changed_.notify_all();
+}
+
+void PreparedPcmSource::publish_window(std::uint64_t begin, std::uint64_t end) {
+    {
+        std::lock_guard lock(mutex_);
+        window_begin_ = begin;
+        window_end_ = end;
+        // The same write produced the canonical header. Bytes between the
+        // header and this window are still unavailable to the mixer.
+        available_bytes_ = std::max(available_bytes_, std::uint64_t{kHeaderBytes});
     }
     changed_.notify_all();
 }
@@ -61,27 +75,31 @@ void PreparedPcmSource::fail() {
 }
 
 std::string PreparedPcmSource::read_path(const OfflineRenderCallbacks& callbacks) const {
-    wait_for_bytes(kHeaderBytes, callbacks);
+    wait_for_bytes(0, kHeaderBytes, callbacks);
     std::lock_guard lock(mutex_);
     return cached_path_.empty() ? staging_path_ : cached_path_;
 }
 
 void PreparedPcmSource::wait_for_bytes(
-    std::uint64_t size,
+    std::uint64_t begin,
+    std::uint64_t end,
     const OfflineRenderCallbacks& callbacks
 ) const {
     std::unique_lock lock(mutex_);
     const auto cancelled = [&] { return callbacks.cancelled && callbacks.cancelled(); };
-    while (available_bytes_ < size && !finished_ && !cancelled()) {
+    const auto ready = [&] {
+        return end <= available_bytes_ || (begin >= window_begin_ && end <= window_end_);
+    };
+    while (!ready() && !finished_ && !cancelled()) {
         // A far seek may wait through thousands of writes. Wake readers when
         // the earliest requested byte arrives, while still checking cancellation.
-        if (next_notification_byte_ == 0 || size < next_notification_byte_)
-            next_notification_byte_ = size;
+        if (next_notification_byte_ == 0 || end < next_notification_byte_)
+            next_notification_byte_ = end;
         changed_.wait_for(lock, std::chrono::milliseconds(10));
     }
     if (cancelled())
         throw OfflineRenderCancelled();
-    if (failed_ || (available_bytes_ < size && cached_path_.empty()))
+    if (failed_ || (!ready() && cached_path_.empty()))
         throw std::runtime_error("prepared audio source did not reach the requested frame");
 }
 
@@ -93,7 +111,12 @@ std::unique_ptr<PreparedPcmReader> PreparedPcmReader::open(
     const auto resolved_path = preparing_source ? preparing_source->read_path(callbacks) : path;
     if (preparing_source && resolved_path != preparing_source->staging_path())
         preparing_source.reset();
-    std::ifstream input(resolved_path, std::ios::binary);
+    std::ifstream input;
+    // Read only bytes cleared by the writer. Read-ahead could retain sparse
+    // bytes that were still unpublished when a preceding block was read.
+    if (preparing_source)
+        input.rdbuf()->pubsetbuf(nullptr, 0);
+    input.open(resolved_path, std::ios::binary);
     std::array<unsigned char, kHeaderBytes> header{};
     if (!input.read(
             reinterpret_cast<char*>(header.data()),
@@ -158,6 +181,7 @@ PreparedPcmReader::read(std::span<float> stereo, const OfflineRenderCallbacks& c
     const auto count = frames * 2 * sample_bytes_;
     if (preparing_source_)
         preparing_source_->wait_for_bytes(
+            kHeaderBytes + cursor_ * 2 * sample_bytes_,
             kHeaderBytes + (cursor_ + frames) * 2 * sample_bytes_,
             callbacks
         );

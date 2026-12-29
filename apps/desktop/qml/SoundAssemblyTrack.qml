@@ -26,6 +26,7 @@ Rectangle {
     property var waveforms: ({})
     property var snapPosition
     property bool anySolo: false
+    property bool trackSelected: false
     property bool automationEditing: false
     property var meterPeaks: ({})
     property point clipWindow: Qt.point(0, -1)
@@ -209,7 +210,7 @@ Rectangle {
         x: trackRow.horizontalOffset
         width: trackRow.headerWidth
         height: parent.height
-        color: Theme.panelRaised
+        color: trackRow.trackSelected ? Theme.accentSurface : Theme.panelRaised
         z: 10
         Rectangle {
             width: 3
@@ -240,13 +241,20 @@ Rectangle {
                     font.weight: Font.DemiBold
                 }
                 EchoTextField {
+                    id: trackTitle
                     Layout.fillWidth: true
                     Layout.preferredHeight: 24
                     text: trackRow.track.name
                     maximumLength: 80
                     padding: 3
-                    font.pixelSize: 11
+                    font.pixelSize: Theme.fontReading
                     font.weight: Font.DemiBold
+                    background: Rectangle {
+                        color: trackTitle.activeFocus ? Theme.panelRaised : Theme.transparent
+                        border.width: trackTitle.activeFocus ? 1 : 0
+                        border.color: Theme.focusRing
+                        radius: Theme.compactControlRadius
+                    }
                     onEditingFinished: {
                         if (text.trim().length > 0 && text.trim() !== trackRow.track.name)
                             trackRow.trackValueRequested(trackRow.trackIndex, "name", text.trim());

@@ -79,6 +79,7 @@ pub(crate) fn command(
         "launch" => launch(session, home, decode(spec)?)?,
         "review" => review(session, home, preview, decode(spec)?, cancel)?,
         "apply" => apply(session, &root, home, preview, decode(spec)?)?,
+        "edit_grid" => edit_grid(session, decode(spec)?)?,
         _ => return Err(error("unknown Rhythm command")),
     };
     serde_json::to_string(&response).map_err(error)
@@ -485,6 +486,121 @@ fn target(tx: &Transaction<'_>, home: &Path, selection: &Selection) -> Result<Ta
 
 fn standalone_key(project: SoundAssemblyId, hash: &str) -> String {
     format!("{PREFIX}standalone/{project}/{hash}")
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct MusicGrid {
+    pub first_bar: u32,
+    pub bar_count: u32,
+    pub tempo_bpm: u32,
+    pub meter_numerator: u16,
+    pub meter_denominator: u16,
+}
+
+impl MusicGrid {
+    pub(crate) fn end_bar(self) -> Option<u32> {
+        self.first_bar.checked_add(self.bar_count)
+    }
+
+    pub(crate) fn boundary(self, bar: u32) -> Option<u64> {
+        let offset = bar.checked_sub(self.first_bar)?;
+        if self.first_bar == 0 || self.bar_count == 0 || offset > self.bar_count {
+            return None;
+        }
+        let numerator = u64::from(self.meter_numerator) * 240_000;
+        let divisor = u64::from(self.meter_denominator) * u64::from(self.tempo_bpm);
+        if divisor == 0 || numerator < divisor {
+            return None;
+        }
+        // Match Rhythm's rounding from the score origin, without accumulating
+        // errors from rounding the duration of each bar separately.
+        let time = numerator
+            .checked_mul(u64::from(offset))?
+            .checked_add(divisor / 2)?
+            / divisor;
+        (time <= echo_domain::MAX_ASSEMBLY_DURATION_MILLIS).then_some(time)
+    }
+}
+
+fn aligned_music_grid(receipt: &Receipt, assembly: &SoundAssembly) -> Option<MusicGrid> {
+    let duration = receipt.manifest.frames / 48;
+    if receipt.start_ms != 0
+        || receipt.stems.is_empty()
+        || assembly.clip_count() != receipt.stems.len()
+    {
+        return None;
+    }
+    for stem in receipt.stems.values() {
+        let track = assembly
+            .tracks()
+            .iter()
+            .find(|track| track.id() == stem.track_id)?;
+        let [clip] = track.clips() else {
+            return None;
+        };
+        if clip.id() != stem.clip_id
+            || clip.asset_id() != stem.asset_id
+            || clip.adjustment_revision_id() != 0
+            || clip.timeline_start_millis() != 0
+            || clip.source_start_millis() != 0
+            || clip.source_end_millis() != duration
+        {
+            return None;
+        }
+    }
+    let source = &receipt.manifest.source;
+    let tempo_bpm = source.tempo_bpm as u32;
+    if f64::from(tempo_bpm) != source.tempo_bpm {
+        return None;
+    }
+    let grid = MusicGrid {
+        first_bar: source.first_bar.checked_add(1)?,
+        bar_count: source.bar_count,
+        tempo_bpm,
+        meter_numerator: source.meter_numerator,
+        meter_denominator: source.meter_denominator,
+    };
+    (grid.boundary(grid.end_bar()?) == Some(duration)).then_some(grid)
+}
+
+fn edit_grid(session: &LibrarySession, project: Project) -> Result<Value> {
+    session.catalog.with_transaction(|tx| {
+        let task_prefix = task_prefix(project.project_id);
+        let mut query = tx
+            .prepare("SELECT key,value FROM catalog_meta WHERE key GLOB ?1 OR key GLOB ?2")
+            .map_err(error)?;
+        let rows = query
+            .query_map(
+                [
+                    format!("{task_prefix}*"),
+                    standalone_key(project.project_id, "*"),
+                ],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            )
+            .map_err(error)?;
+        let mut saved = None;
+        for row in rows {
+            let (key, value) = row.map_err(error)?;
+            let receipt = if key.starts_with(&task_prefix) {
+                decode::<Task>(&value)?.adopted
+            } else {
+                Some(decode(&value)?)
+            };
+            if let Some(receipt) = receipt {
+                if saved.is_none() {
+                    saved = Some(active(tx, project)?.assembly);
+                }
+                if let Some(grid) = saved
+                    .as_ref()
+                    .and_then(|document| aligned_music_grid(&receipt, document))
+                {
+                    return Ok(json!({"grid": grid}));
+                }
+            }
+        }
+        Ok(json!({"grid": null}))
+    })
 }
 
 fn cue_document(

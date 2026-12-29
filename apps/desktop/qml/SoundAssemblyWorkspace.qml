@@ -14,8 +14,10 @@ Rectangle {
     id: workspace
 
     required property var deliveryController
-    readonly property bool processing: soundAssemblyController.running || deliveryController.running
-    readonly property real operationProgress: deliveryController.running ? deliveryController.progress : soundAssemblyController.progress
+    readonly property bool processing: soundAssemblyController.running
+    readonly property bool delivering: deliveryController.running
+    readonly property bool canExport: hasDocument && !processing && !delivering
+    readonly property real operationProgress: delivering ? deliveryController.progress : soundAssemblyController.progress
     readonly property bool independentMode: backend.independentEditing === true
     property var document: ({})
     property var assemblies: []
@@ -279,7 +281,7 @@ Rectangle {
 
     function openAssembly(assemblyId: string): void {
         commitFocusedInput();
-        if (deliveryController.running || (dirty && !saveRevision()))
+        if (delivering || (dirty && !saveRevision()))
             return;
         soundAssemblyController.cancel();
         materialPlayer.stop();
@@ -300,7 +302,7 @@ Rectangle {
     }
 
     function archiveCurrentAssembly(): void {
-        if (!hasDocument || processing) return;
+        if (!hasDocument || processing || delivering) return;
         if (backend.archiveSoundAssembly(document.id)) {
             stopPlayback();
             document = ({});
@@ -366,7 +368,7 @@ Rectangle {
 
     function reloadLatestRevision(): void {
         // Called only after explicit confirmation. A failed read retains the draft.
-        if (deliveryController.running) return;
+        if (delivering) return;
         soundAssemblyController.cancel();
         materialPlayer.stop();
         loadRevision(backend.soundAssembly(document.id));
@@ -616,7 +618,7 @@ Rectangle {
     }
 
     function exportMix(range: var): bool {
-        if (!hasDocument || processing) return false;
+        if (!canExport) return false;
         commitFocusedInput();
         const revision = dirty ? saveRevision() : document;
         if (!revision)
@@ -628,7 +630,7 @@ Rectangle {
     }
 
     function keepMemory(): void {
-        if (processing) return;
+        if (processing || delivering) return;
         commitFocusedInput();
         materialPlayer.stop();
         const revision = dirty ? saveRevision() : document;
@@ -1538,7 +1540,7 @@ Rectangle {
                         source: "qrc:/EchoDesktop/icons/waveform.svg"
                         toolTipText: qsTr("Vox dubbing…")
                         visible: workspace.independentMode
-                        enabled: workspace.hasDocument && !workspace.processing
+                        enabled: workspace.hasDocument && workspace.waveActionsEnabled
                         onClicked: workspace.voxDubbingRequested()
                     }
                     EchoIconButton {
@@ -1546,13 +1548,16 @@ Rectangle {
                         source: "qrc:/EchoDesktop/icons/album.svg"
                         toolTipText: qsTr("Rhythm cues…")
                         visible: workspace.independentMode
-                        enabled: workspace.hasDocument && !workspace.processing
+                        enabled: workspace.hasDocument && workspace.waveActionsEnabled
                         onClicked: workspace.rhythmCueRequested()
                     }
                     Text {
-                        visible: workspace.processing
-                        text: (workspace.deliveryController.running ? qsTr("Exporting %1%") : qsTr("Preparing %1%"))
-                            .arg(Math.round(workspace.operationProgress * 100))
+                        objectName: "assemblyOperationStatus"
+                        visible: workspace.processing || workspace.delivering
+                        text: workspace.delivering && exportDialog.revision
+                            ? qsTr("Exporting revision %1 · %2%")
+                                .arg(exportDialog.revision.revisionNumber).arg(Math.round(workspace.operationProgress * 100))
+                            : qsTr("Preparing %1%").arg(Math.round(workspace.operationProgress * 100))
                         color: Theme.textSecondary
                         font.pixelSize: Theme.fontMeta
                     }
@@ -1605,7 +1610,7 @@ Rectangle {
                     EchoButton {
                         visible: !workspace.independentMode
                         text: qsTr("Keep in memories")
-                        enabled: workspace.hasDocument && !workspace.processing
+                        enabled: workspace.hasDocument && !workspace.processing && !workspace.delivering
                         onClicked: workspace.keepMemory()
                     }
 
@@ -1650,17 +1655,17 @@ Rectangle {
                     id: assemblyMenu
                     MenuItem {
                         text: qsTr("Mixdown…")
-                        enabled: workspace.hasDocument && !workspace.processing
+                        enabled: workspace.canExport
                         onTriggered: workspace.exportMix()
                     }
                     MenuItem {
                         text: qsTr("Export time selection…")
-                        enabled: !!workspace.selectedTimeRange && !workspace.processing
+                        enabled: !!workspace.selectedTimeRange && workspace.canExport
                         onTriggered: workspace.exportMix(workspace.selectedTimeRange)
                     }
                     MenuItem {
                         text: qsTr("Archive assembly")
-                        enabled: !workspace.processing
+                        enabled: !workspace.processing && !workspace.delivering
                         onTriggered: workspace.archiveCurrentAssembly()
                     }
                 }
@@ -1668,7 +1673,7 @@ Rectangle {
 
             RowLayout {
                 Layout.fillWidth: true
-                visible: workspace.processing
+                visible: workspace.processing || workspace.delivering
                 spacing: Theme.spaceSm
                 ProgressBar {
                     Layout.fillWidth: true

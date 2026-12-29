@@ -160,7 +160,7 @@ fn source_identity_mismatch_never_replaces_a_valid_project() {
     let saved = base.join("source.echo");
     save(&root, &saved).unwrap();
     let before = fs::read(&saved).unwrap();
-    fs::write(root.join("media/a.wav"), b"changed bytes").unwrap();
+    fs::write(root.join("media/a.wav"), b"altered bytes!").unwrap();
     assert!(save(&root, &saved).unwrap_err().contains("identity"));
     assert_eq!(fs::read(saved).unwrap(), before);
     drop(session);

@@ -156,8 +156,9 @@ ApplicationWindow {
     function openSettings(): void { settingsDialog.open(); }
     SourceDisclosureSmoke { id: disclosureSmoke; shell: window; editor: editor; fixtureRoot: !independentHandoffValidation && independentDisclosureValidation ? independentSmokeRoot : ""; reopening: independentSmokeReopen }
     ClickRepairSmoke { id: clickSmoke; shell: window; editor: editor; fixtureRoot: !independentHandoffValidation && independentClickValidation && !independentDisclosureValidation ? independentSmokeRoot : ""; reopening: independentSmokeReopen }
-    readonly property bool processing: clipSpeedDialog.visible || externalReview.visible || roughCutReview.visible || waveExternalAudioEdit.running || waveExternalAudioEdit.accepting || audioEditDialog.visible || waveAudioEdit.running || waveAudioEdit.accepting || waveRecording.recording || waveRecording.requesting || waveAssistant.busy || dialogueAnalysis.running || generatedNarration.accepting || generatedSoundMaterial.accepting || clickAnalysis.running || selectionTranscription.running || independentEditor.busy || renderExporter.running || renderedSpectralWorkingCopy.running || assembly.processing || noiseProfile.running || !!rhythmCue.transfer
-    readonly property bool canSaveProject: !processing || (externalReview.visible && externalReview.canKeepDialogueReview)
+    readonly property bool editingBusy: clipSpeedDialog.visible || externalReview.visible || roughCutReview.visible || waveExternalAudioEdit.running || waveExternalAudioEdit.accepting || audioEditDialog.visible || waveAudioEdit.running || waveAudioEdit.accepting || waveRecording.recording || waveRecording.requesting || waveAssistant.busy || dialogueAnalysis.running || generatedNarration.accepting || generatedSoundMaterial.accepting || clickAnalysis.running || selectionTranscription.running || independentEditor.busy || renderExporter.running || renderedSpectralWorkingCopy.running || assembly.processing || noiseProfile.running || !!rhythmCue.transfer
+    readonly property bool processing: editingBusy || assembly.delivering
+    readonly property bool canSaveProject: !editingBusy || (externalReview.visible && externalReview.canKeepDialogueReview)
 
     function assistantContext(scope: string, includeTranscript: bool, expectedBase: var): var {
         return AssistantEdits.context(window, editor, assembly, scope, includeTranscript,
@@ -591,7 +592,7 @@ ApplicationWindow {
     Timer {
         id: recoveryTimer; interval: 1500
         onTriggered: {
-            if (window.processing || editor.adjustment.gestureActive) restart();
+            if (window.editingBusy || editor.adjustment.gestureActive) restart();
             else if (window.checkpointDrafts()) window.checkpointTimelineView();
         }
     }
@@ -640,9 +641,9 @@ ApplicationWindow {
                 }
             }
             MenuSeparator {}
-            MenuItem { text: qsTr("Copy clips"); enabled: window.multitrack && assembly.selectionCount > 0 && !window.processing; onTriggered: assembly.copySelectedClips() }
-            MenuItem { text: qsTr("Cut clips"); enabled: window.multitrack && assembly.selectionCount > 0 && assembly.totalClipCount() > assembly.selectionCount && !window.processing; onTriggered: assembly.cutSelectedClips() }
-            MenuItem { text: qsTr("Paste clips at playhead"); enabled: window.multitrack && assembly.canPasteClips && !window.processing; onTriggered: assembly.pasteClips() }
+            MenuItem { text: qsTr("Copy clips"); enabled: window.multitrack && assembly.selectionCount > 0 && !window.editingBusy; onTriggered: assembly.copySelectedClips() }
+            MenuItem { text: qsTr("Cut clips"); enabled: window.multitrack && assembly.selectionCount > 0 && assembly.totalClipCount() > assembly.selectionCount && !window.editingBusy; onTriggered: assembly.cutSelectedClips() }
+            MenuItem { text: qsTr("Paste clips at playhead"); enabled: window.multitrack && assembly.canPasteClips && !window.editingBusy; onTriggered: assembly.pasteClips() }
         }
     }
     header: IndependentTitleBar {
@@ -656,6 +657,7 @@ ApplicationWindow {
             : window.projectFileName ? window.projectFileName.replace(/\.(wave|echo)$/i, "") : qsTr("Untitled project")
         dirty: window.projectDirty
         processing: window.processing
+        editingBusy: window.editingBusy
         canSave: window.canSaveProject
         hasSource: window.selectedAsset !== null
         hasProject: window.hasProject

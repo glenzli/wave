@@ -9,6 +9,7 @@ EchoWindowChrome {
     property string projectFileName: ""
     required property bool dirty
     required property bool processing
+    property bool editingBusy: processing
     required property bool hasSource
     required property bool hasProject
     required property bool multitrack
@@ -141,7 +142,7 @@ EchoWindowChrome {
                 source: "qrc:/EchoDesktop/icons/undo.svg"
                 toolTipText: qsTr("Undo")
                 visible: !titleBar.welcomePage
-                enabled: titleBar.canUndo && !titleBar.processing
+                enabled: titleBar.canUndo && !titleBar.editingBusy
                 onClicked: titleBar.undoRequested()
             }
             EchoIconButton {
@@ -149,7 +150,7 @@ EchoWindowChrome {
                 source: "qrc:/EchoDesktop/icons/redo.svg"
                 toolTipText: qsTr("Redo")
                 visible: !titleBar.welcomePage
-                enabled: titleBar.canRedo && !titleBar.processing
+                enabled: titleBar.canRedo && !titleBar.editingBusy
                 onClicked: titleBar.redoRequested()
             }
             Rectangle { visible: !titleBar.welcomePage; Layout.preferredWidth: 1; Layout.preferredHeight: 14; color: Theme.border }

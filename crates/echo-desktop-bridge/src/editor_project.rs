@@ -3,6 +3,7 @@
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use std::{
+    collections::HashMap,
     fs,
     io::{Read, Write},
     path::{Component, Path},
@@ -105,6 +106,21 @@ fn save_with_policy(root: &Path, destination: &Path, tool_handoff: bool) -> Resu
         if tool_handoff {
             echo_catalog::clear_editor_tool_metadata(&tx).map_err(|e| e.to_string())?;
         }
+        // The backed-up Catalog already pins each Original's digest. Verify
+        // those bytes as they are written, without a separate read to hash them.
+        let original_digests = {
+            let mut assets = tx
+                .prepare("SELECT path, content_hash FROM assets")
+                .map_err(|e| e.to_string())?;
+            let entries = assets
+                .query_map([], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })
+                .map_err(|e| e.to_string())?;
+            entries
+                .collect::<Result<HashMap<_, _>, _>>()
+                .map_err(|e| e.to_string())?
+        };
         let mut files = Vec::new();
         for name in ["media", "cache", "impulse-responses"] {
             let directory = root.join(name);
@@ -120,9 +136,13 @@ fn save_with_policy(root: &Path, destination: &Path, tool_handoff: bool) -> Resu
                 .ok_or("project path is not UTF-8")?
                 .replace('\\', "/");
             checked_path(&relative)?;
-            let digest = echo_core::hash_file(&file)
-                .map_err(|e| e.to_string())?
-                .to_string();
+            let original_digest = original_digests.get(&relative);
+            let digest = match original_digest {
+                Some(pinned) => pinned.clone(),
+                None => echo_core::hash_file(&file)
+                    .map_err(|e| e.to_string())?
+                    .to_string(),
+            };
             let size = file.metadata().map_err(|e| e.to_string())?.len();
             tx.execute(
                 "INSERT INTO editor_project_files VALUES(?1,?2,?3)",
@@ -152,8 +172,15 @@ fn save_with_policy(root: &Path, destination: &Path, tool_handoff: bool) -> Resu
                 copied += count as u64;
                 ordinal += 1;
             }
-            if copied != size || hasher.finalize().to_hex().as_str() != digest {
+            if copied != size {
                 return Err("project resource changed while saving".into());
+            }
+            if hasher.finalize().to_hex().as_str() != digest {
+                return Err(if original_digest.is_some() {
+                    "project source identity does not match its preserved audio".into()
+                } else {
+                    "project resource changed while saving".into()
+                });
             }
         }
         verify_source_identity(&tx)?;

@@ -6158,8 +6158,8 @@
         </message>
         <message>
             <location line="+0" />
-            <source>Exporting %1%</source>
-            <translation>正在导出 %1%</translation>
+            <source>Exporting revision %1 · %2%</source>
+            <translation>正在导出修订 %1 · %2%</translation>
         </message>
         <message>
             <location line="+24" />

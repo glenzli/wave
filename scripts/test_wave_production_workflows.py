@@ -144,6 +144,68 @@ def verify_long(root, report, reference):
             "delivery_bytes": sum(path.stat().st_size for path in package.iterdir())}
 
 
+def verify_edit_during_delivery(app, root, project, platform, reference_app):
+    frames = 2700 * SAMPLE_RATE
+
+    def render(executable, source, output):
+        with output.with_suffix(".log").open("wb") as log:
+            subprocess.run([str(executable), "--editor-stdio", "--render-listening", str(source), str(output)],
+                           check=True, timeout=360, stdout=log, stderr=subprocess.STDOUT,
+                           env={**os.environ, "QT_QPA_PLATFORM": "offscreen"})
+        digest = validate_pcm24(output, frames, digest=True)
+        output.unlink()
+        return digest
+
+    reference = render(reference_app or app, project, root / "Pinned reference.wav")
+    original = saved_arrangement(project)
+    cases = {}
+    for name, phase in (("idle-1", "edit-idle"), ("during-1", "edit-snapshot"),
+                        ("during-2", "edit-snapshot"), ("idle-2", "edit-idle"),
+                        ("cancel", "edit-cancel")):
+        directory = root / name
+        directory.mkdir()
+        working = directory / "Edited interview.wave"
+        shutil.copy2(project, working)
+        facts = exercise(app, directory, phase, ["--project", working], platform)
+        assert facts["firstDeviceFrame"] == 1351200 * 48 and facts["device"]["missing_frames"] == 0
+        edited = saved_arrangement(working)
+        moved, = (clip for track in edited["tracks"] for clip in track["clips"]
+                  if clip["id"] == facts["clipId"])
+        assert moved["timelineStartMillis"] == facts["clipStart"] == 1349300
+        moved["timelineStartMillis"] += 700
+        assert edited == original, "editing during delivery changed an unrelated authored field"
+
+        if phase != "edit-idle":
+            assert facts["savedRevision"] > facts["pinnedRevision"] and facts["afterPlayback"]["missing_frames"] == 0
+            delivery_path = directory / "Pinned mix.wav"
+            workspace = Path(json.loads((directory / f"{phase}.json").read_text())["workspace"])
+            with sqlite3.connect((workspace / "catalog.sqlite").as_uri() + "?mode=ro", uri=True) as db:
+                records = db.execute(
+                    "SELECT assembly_revision_id, frame_count FROM sound_assembly_exports WHERE output_path = ?",
+                    [str(delivery_path)],
+                ).fetchall()
+            if phase == "edit-cancel":
+                assert facts["deliveryCancelled"] and not delivery_path.exists() and not records
+                assert not any(directory.glob("Pinned mix.wav.wave-export.*")), "cancel left an unfinished export"
+            else:
+                assert records == [(facts["pinnedRevision"], frames)]
+                facts["pcm_sha256"] = validate_pcm24(delivery_path, frames, digest=True)
+                assert facts["pcm_sha256"] == reference, "a foreground edit changed the queued mix"
+                delivery_path.unlink()
+        cases[name] = facts
+
+    reopening = root / "reopened"
+    reopening.mkdir()
+    final_project = root / "during-1" / "Edited interview.wave"
+    reopened = exercise(app, reopening, "edit-reopen", ["--project", final_project], platform)
+    assert reopened["savedRevision"] == cases["during-1"]["savedRevision"]
+    assert reopened["clipStart"] == 1349300 and reopened["firstDeviceFrame"] == 1351200 * 48
+    edited = render(app, final_project, root / "Reopened edited master.wav")
+    assert edited != reference, "reopening rendered the queued revision instead of the saved edit"
+    return {"reference_pcm_sha256": reference, "reopened_edited_pcm_sha256": edited,
+            "frames": frames, "cases": cases, "reopened": reopened}
+
+
 def saved_arrangement(project):
     with sqlite3.connect(project.as_uri() + "?mode=ro", uri=True) as database:
         row = database.execute(
@@ -222,16 +284,18 @@ def main():
     parser.add_argument("--interview", type=Path, help="Run the complete preset on the saved 45-minute interview.")
     parser.add_argument("--reference-master", type=Path)
     parser.add_argument("--interview-viewport", action="store_true", help="Exercise timeline and waveform switching, tail playback, and reopened range audio.")
+    parser.add_argument("--edit-during-delivery", action="store_true",
+                        help="Edit, save and reopen the long interview while delivery keeps its pinned revision.")
     parser.add_argument("--dense-project", type=Path, help="Repeat the playback stress test on an existing 1,024-clip fixture.")
     parser.add_argument("--dense-roundtrip", action="store_true", help="Save after undo and redo, reopen each, and compare full exports.")
     parser.add_argument("--reference-app", type=Path, help="Reference Wave executable for rendering the same saved arrangements.")
     args = parser.parse_args()
     if args.dense_roundtrip and not args.dense_project:
         parser.error("--dense-roundtrip requires --dense-project")
-    if args.reference_app and not args.dense_roundtrip:
-        parser.error("--reference-app requires --dense-roundtrip")
-    if args.interview_viewport and not args.interview:
-        parser.error("--interview-viewport requires --interview")
+    if args.reference_app and not (args.dense_roundtrip or args.edit_during_delivery):
+        parser.error("--reference-app requires --dense-roundtrip or --edit-during-delivery")
+    if (args.interview_viewport or args.edit_during_delivery) and not args.interview:
+        parser.error("--interview-viewport and --edit-during-delivery require --interview")
     root, app = args.root.resolve(), args.app.resolve()
     root.mkdir(parents=True, exist_ok=True)
     if args.dense_project:
@@ -249,7 +313,10 @@ def main():
         (root / directory).mkdir(exist_ok=True)
     if args.interview:
         project = args.interview.resolve()
-        if args.interview_viewport:
+        if args.edit_during_delivery:
+            reference_app = args.reference_app.resolve() if args.reference_app else None
+            result = verify_edit_during_delivery(app, root, project, args.platform, reference_app)
+        elif args.interview_viewport:
             result = verify_interview_viewport(app, root, project, args.platform)
         else:
             render = exercise(app, root, "long", ["--project", project], args.platform)

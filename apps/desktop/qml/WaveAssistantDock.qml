@@ -490,7 +490,7 @@ Rectangle {
                     source: "qrc:/EchoDesktop/icons/undo.svg"
                     toolTipText: qsTr("Undo")
                     focusPolicy: Qt.TabFocus
-                    enabled: dock.editSurface.canUndo && !shell.processing
+                    enabled: dock.editSurface.canUndo && !shell.editingBusy
                     onClicked: dock.editSurface.undo()
                 }
                 EchoIconButton {
@@ -498,7 +498,7 @@ Rectangle {
                     source: "qrc:/EchoDesktop/icons/redo.svg"
                     toolTipText: qsTr("Redo")
                     focusPolicy: Qt.TabFocus
-                    enabled: dock.editSurface.canRedo && !shell.processing
+                    enabled: dock.editSurface.canRedo && !shell.editingBusy
                     onClicked: dock.editSurface.redo()
                 }
                 EchoIconButton {
@@ -506,7 +506,7 @@ Rectangle {
                     source: "qrc:/EchoDesktop/icons/save.svg"
                     toolTipText: qsTr("Save project")
                     focusPolicy: Qt.TabFocus
-                    enabled: !shell.processing
+                    enabled: shell.canSaveProject
                     onClicked: shell.saveProject(false)
                 }
                 EchoIconButton {

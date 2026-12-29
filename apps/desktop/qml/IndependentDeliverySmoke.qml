@@ -17,6 +17,7 @@ Item {
     readonly property bool batchValidation: phase.startsWith("delivery-batch-")
     readonly property bool cancelValidation: phase.startsWith("delivery-export-cancel-")
     readonly property bool transportDuringDelivery: phase.startsWith("delivery-export-transport")
+    readonly property bool editingDuringDelivery: phase.startsWith("delivery-edit-")
     readonly property var delivery: assembly.deliveryDialog.exporter
     readonly property bool singleValidation: phase.startsWith("delivery-single-")
     property var batchSources: []
@@ -128,12 +129,8 @@ Item {
                 dialog.destination = url("Concurrent master.wav");
                 facts.revision = dialog.revision.revisionId;
                 deliveryStarted = Date.now();
-                require(dialog.requestExport() && render.exporting && shell.processing,
+                require(dialog.requestExport() && render.exporting && shell.processing && shell.canSaveProject,
                     "full-length delivery did not start");
-                const gain = assembly.tracks[0].gainCentibels;
-                assembly.setTrackValue(0, "gainCentibels", gain - 250);
-                require(assembly.tracks[0].gainCentibels === gain, "delivery lost its edit guard");
-                facts.editGuarded = true;
             }
             playDeliveryCue(2684000);
             stage = 200;
@@ -186,6 +183,119 @@ Item {
             facts.output = render.outputPath;
             facts.previewReusedSources = soundAssemblyController.reusedSourceCount;
             facts.deliveryReusedSources = render.reusedSourceCount;
+            finish();
+            return;
+        }
+    }
+
+    function deliveryEditStep(): void {
+        const editOnly = phase.endsWith("-idle");
+        const reopen = phase.endsWith("-reopen");
+        const cancel = phase.endsWith("-cancel");
+        const backgroundDelivery = !editOnly && !reopen;
+        const auditionCue = 1351200;
+        require(!delivery.errorText && !player.errorText, delivery.errorText || player.errorText);
+        switch (stage) {
+        case 0: {
+            if (!shell.ready || independentEditor.busy) return;
+            shell.showMultitrack();
+            require(assembly.totalClipCount() === 344 && assembly.durationMillis === 2700000,
+                "the delivery edit needs the long interview fixture");
+            const track = assembly.tracks.findIndex(item => item.name === "02 Guest");
+            const start = reopen ? 1349300 : 1350000;
+            const clip = assembly.tracks[track]?.clips.find(item => item.timelineStartMillis === start);
+            require(clip, "the saved or original guest clip is missing");
+            facts.clipId = clip.id;
+            facts.clipStart = clip.timelineStartMillis;
+            if (reopen) {
+                facts.savedRevision = assembly.document.revisionId;
+                playDeliveryCue(auditionCue);
+                stage = 211;
+                return;
+            }
+            if (backgroundDelivery) {
+                require(shell.exportAudio(), "could not open the normal delivery dialog");
+                const dialog = assembly.deliveryDialog;
+                dialog.applyPreset("master");
+                dialog.destination = url("Pinned mix.wav");
+                facts.pinnedRevision = dialog.revision.revisionId;
+                facts.pinnedRevisionNumber = dialog.revision.revisionNumber;
+                deliveryStarted = Date.now();
+                require(dialog.requestExport() && delivery.exporting && !shell.editingBusy,
+                    "background delivery blocked editing");
+                require(!findItem(shell.header, "openProjectButton").enabled
+                    && !findItem(shell.header, "closeProjectButton").enabled
+                    && !findItem(shell.header, "exportAudioButton").enabled,
+                    "an in-flight delivery lost its project lifetime or destination guard");
+            }
+            assembly.selectClip(track, clip.id);
+            const started = Date.now();
+            assembly.moveClip(track, clip.id, start - 700);
+            facts.moveMillis = Date.now() - started;
+            require(assembly.clipById(clip.id).timelineStartMillis === start - 700, "clip move did not apply");
+            const undo = findItem(shell.header, "undoProjectButton");
+            const redo = findItem(shell.header, "redoProjectButton");
+            require(undo?.enabled, "Undo is unavailable during delivery");
+            undo.clicked();
+            require(assembly.clipById(clip.id).timelineStartMillis === start && redo?.enabled,
+                "Undo did not restore the original edit");
+            redo.clicked();
+            require(assembly.clipById(clip.id).timelineStartMillis === start - 700, "Redo did not restore the edit");
+            const save = findItem(shell.header, "saveProjectButton");
+            require(save?.enabled && (!backgroundDelivery || delivery.exporting), "Save is unavailable during delivery");
+            sampleWall = Date.now();
+            save.clicked();
+            require(independentEditor.busy, "the Save control did not start a portable write");
+            stage = 210;
+            return;
+        }
+        case 210:
+            if (independentEditor.busy) return;
+            require(!independentEditor.errorText && !assembly.dirty && !shell.projectDirty,
+                independentEditor.errorText || "the edited project did not save");
+            facts.saveMillis = Date.now() - sampleWall;
+            facts.savedRevision = assembly.document.revisionId;
+            facts.clipStart = assembly.clipById(facts.clipId).timelineStartMillis;
+            if (backgroundDelivery) {
+                require(delivery.exporting && facts.savedRevision > facts.pinnedRevision
+                    && assembly.deliveryDialog.revision.revisionId === facts.pinnedRevision,
+                    "saving a later revision changed or stopped the queued delivery");
+                const status = findItem(assembly, "assemblyOperationStatus");
+                require(status?.visible && status.text.includes(String(facts.pinnedRevisionNumber)),
+                    "delivery lost its pinned revision label");
+            }
+            playDeliveryCue(auditionCue);
+            stage = 211;
+            return;
+        case 211: {
+            require(Date.now() - sampleWall < 18000
+                && (!backgroundDelivery || delivery.exporting), "the edited cue did not play while delivery was active");
+            const first = player.firstDeviceReadWallMillis();
+            if (!first || Date.now() - first < 550) return;
+            facts.firstDeviceMillis = first - sampleWall;
+            facts.firstDeviceFrame = player.firstDeviceReadStartFrame();
+            facts.device = player.finishAuditionContinuityCheck();
+            require(player.playing && player.position > samplePosition && facts.firstDeviceFrame === samplePosition * 48
+                && facts.device.missing_frames === 0, "playback lost the saved edit's cue");
+            if (!backgroundDelivery) {
+                finish();
+                return;
+            }
+            samplePosition = player.position;
+            player.armAuditionContinuityCheck();
+            if (cancel) requestDeliveryCancel();
+            stage = 212;
+            return;
+        }
+        case 212:
+            require(player.playing && player.position >= samplePosition, "delivery interrupted the edited playback");
+            if (delivery.running || player.position < samplePosition + 150) return;
+            facts.deliveryMillis = Date.now() - deliveryStarted;
+            facts.deliveryCancelled = delivery.exportCancelled;
+            facts.afterPlayback = player.finishAuditionContinuityCheck();
+            require((cancel ? delivery.exportCancelled && !delivery.hasResult : delivery.hasResult)
+                && facts.afterPlayback.missing_frames === 0 && assembly.document.revisionId === facts.savedRevision,
+                "delivery changed the saved revision or its playback");
             finish();
             return;
         }
@@ -313,9 +423,12 @@ Item {
             require(dialog.requestExport() && render.running && player.playing, "export stopped the active device");
             const before = assembly.tracks[0].gainCentibels;
             assembly.setTrackValue(0, "gainCentibels", before - 250);
-            require(assembly.tracks[0].gainCentibels === before && shell.processing,
-                "an in-flight timeline delivery did not guard its project operations");
-            facts.projectOperationsGuarded = true;
+            require(assembly.tracks[0].gainCentibels === before - 250 && shell.processing,
+                "an in-flight timeline delivery blocked a mix edit");
+            assembly.undo();
+            require(assembly.tracks[0].gainCentibels === before && player.playing && render.exporting,
+                "undoing a mix edit stopped playback or delivery");
+            facts.editAndUndoDuringDelivery = true;
             stage = 111;
             return;
         }
@@ -392,6 +505,7 @@ Item {
         if (batchValidation) { batchStep(); return; }
         if (cancelValidation) { exportCancellationStep(); return; }
         if (transportDuringDelivery) { deliveryTransportStep(); return; }
+        if (editingDuringDelivery) { deliveryEditStep(); return; }
         if (singleValidation) { singleDeliveryStep(); return; }
         const exporter = delivery;
         const preview = soundAssemblyController;

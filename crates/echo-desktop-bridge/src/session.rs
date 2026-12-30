@@ -16,7 +16,10 @@ use std::{
 };
 
 use echo_catalog::{AssetLookup, Catalog, find_by_id, open_catalog, query_analysis};
-use echo_core::{load_or_build_spectrogram, load_or_build_waveform};
+use echo_core::{
+    PreparedAssetWaveform, WaveformArtifactLevel, WaveformArtifactPayload,
+    load_or_build_spectrogram, prepare_asset_waveform,
+};
 use echo_domain::AssetId;
 
 use crate::ffi::{
@@ -26,6 +29,45 @@ use crate::ffi::{
     SmartAlbumWire, SoundAssemblyClipSourceWire, SpectrogramArtifactWire, TranscriptSegmentWire,
     TranscriptWire, UserAlbumWire, WaveformArtifactWire, WaveformLevelWire,
 };
+
+fn waveform_wire(
+    canonical_sample_rate: u32,
+    levels: impl IntoIterator<Item = WaveformArtifactLevel>,
+) -> WaveformArtifactWire {
+    WaveformArtifactWire {
+        canonical_sample_rate,
+        levels: levels
+            .into_iter()
+            .map(|level| WaveformLevelWire {
+                samples_per_bucket: level.samples_per_bucket,
+                mins: level.mins,
+                maxs: level.maxs,
+            })
+            .collect(),
+    }
+}
+
+impl From<WaveformArtifactPayload> for WaveformArtifactWire {
+    fn from(payload: WaveformArtifactPayload) -> Self {
+        waveform_wire(payload.canonical_sample_rate, payload.levels)
+    }
+}
+
+pub(crate) fn source_waveform_overview(prepared: &PreparedAssetWaveform) -> WaveformArtifactWire {
+    let payload = prepared.payload();
+    // Transfer a compact tail of the same pyramid. The editor can choose the
+    // same overview level it would use after the full pyramid arrives.
+    let first = payload
+        .levels
+        .iter()
+        .position(|level| level.mins.len() <= 4096)
+        .filter(|&index| index != 0)
+        .unwrap_or(payload.levels.len());
+    waveform_wire(
+        payload.canonical_sample_rate,
+        payload.levels[first..].iter().cloned(),
+    )
+}
 
 pub(crate) fn rendered_spectral_working_copy_wire(
     copy: rendered_spectral_working_copy::ResolvedRenderedSpectralWorkingCopy,
@@ -1802,46 +1844,48 @@ impl LibrarySession {
                     message: e.to_string(),
                 })?
         {
-            return Ok(WaveformArtifactWire {
-                canonical_sample_rate: payload.canonical_sample_rate,
-                levels: payload
-                    .levels
-                    .into_iter()
-                    .map(|level| WaveformLevelWire {
-                        samples_per_bucket: level.samples_per_bucket,
-                        mins: level.mins,
-                        maxs: level.maxs,
-                    })
-                    .collect(),
-            });
+            return Ok(payload.into());
         }
+        let prepared = self.prepare_source_waveform(id)?;
+        prepared
+            .publish(&self.catalog, &self.cache_root)
+            .map_err(|error| SessionError {
+                message: error.to_string(),
+            })?;
+        Ok(prepared.into_payload().into())
+    }
+
+    pub(crate) fn prepare_source_waveform(
+        &self,
+        id: AssetId,
+    ) -> Result<PreparedAssetWaveform, SessionError> {
         let source =
             self.catalog
                 .with_transaction(|transaction| match find_by_id(transaction, id) {
                     Ok(AssetLookup::Found(asset)) => Ok(asset.original.path),
                     Ok(AssetLookup::NotFound) => Err(SessionError {
-                        message: format!("asset {asset_id} not found"),
+                        message: format!("asset {id} not found"),
                     }),
                     Err(error) => Err(SessionError {
                         message: error.to_string(),
                     }),
                 })?;
-        let payload = load_or_build_waveform(&self.catalog, id, &source, &self.cache_root, 8)
-            .map_err(|error| SessionError {
+        prepare_asset_waveform(&self.catalog, id, &source, &self.cache_root, 8).map_err(|error| {
+            SessionError {
                 message: format!("cannot build waveform for {}: {error}", source.display()),
-            })?;
-        Ok(WaveformArtifactWire {
-            canonical_sample_rate: payload.canonical_sample_rate,
-            levels: payload
-                .levels
-                .into_iter()
-                .map(|level| WaveformLevelWire {
-                    samples_per_bucket: level.samples_per_bucket,
-                    mins: level.mins,
-                    maxs: level.maxs,
-                })
-                .collect(),
+            }
         })
+    }
+
+    pub(crate) fn complete_source_waveform(
+        &self,
+        prepared: PreparedAssetWaveform,
+    ) -> WaveformArtifactWire {
+        // A failed derived-cache write does not invalidate the decoded peaks.
+        if let Err(error) = prepared.publish(&self.catalog, &self.cache_root) {
+            eprintln!("cannot cache source waveform: {error}");
+        }
+        prepared.into_payload().into()
     }
 
     /// Returns the bounded spectrogram overview for an asset, building and

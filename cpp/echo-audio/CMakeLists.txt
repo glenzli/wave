@@ -36,6 +36,7 @@ add_library(
     src/modulated_delay_vfx.cpp
     src/modulation_vfx_processor.cpp
     src/offline_loudness_analyzer.cpp
+    src/assembly_dynamics.cpp
     src/assembly_mixer.cpp
     src/assembly_playback.cpp
     src/prepared_pcm_reader.cpp

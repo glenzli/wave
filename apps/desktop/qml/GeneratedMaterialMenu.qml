@@ -1,7 +1,7 @@
 //! Shared entry for separate generated material types and their review dialogs.
 import QtQuick
 import QtQuick.Controls
-Menu {
+EchoMenu {
     id: menu
     property string assemblyId: ""
     readonly property alias soundMaterialDialog: soundDialog
@@ -11,25 +11,28 @@ Menu {
         if(action==="generate_narration") narrationDialog.present(undefined,text,undefined);
         else soundDialog.present(action==="generate_music"?"stable_audio_3_small_music":"stable_audio_3_small_sfx",text,seconds);
     }
-    MenuItem {
+    EchoMenuItem {
         objectName: "generateSoundEffectAction"
         text: qsTr("Sound effect or background…")
+        icon.source: "qrc:/EchoDesktop/icons/waveform.svg"
         enabled: !generatedSoundMaterial.running && !generatedSoundMaterial.accepting
         onTriggered: soundDialog.present("stable_audio_3_small_sfx")
     }
-    MenuItem {
+    EchoMenuItem {
         objectName: "generateMusicAction"
         text: qsTr("Music background…")
+        icon.source: "qrc:/EchoDesktop/icons/sparkles.svg"
         enabled: !generatedSoundMaterial.running && !generatedSoundMaterial.accepting
         onTriggered: soundDialog.present("stable_audio_3_small_music")
     }
-    MenuItem {
+    EchoMenuItem {
         objectName: "generateNarrationAction"
         text: qsTr("Narration…")
+        icon.source: "qrc:/EchoDesktop/icons/mic.svg"
         enabled: !generatedNarration.running && !generatedNarration.accepting
         onTriggered: narrationDialog.present()
     }
-    MenuItem {
+    EchoMenuItem {
         visible: generatedSoundMaterial.running || generatedNarration.running
         enabled: false
         text: qsTr("A local generation is still finishing…")

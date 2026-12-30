@@ -26,11 +26,12 @@ TestCase {
     }
     SignalSpy { id: edits; target: track; signalName: "trackValueRequested" }
     SignalSpy { id: previews; target: track; signalName: "trackPreviewRequested" }
+    SignalSpy { id: effects; target: track; signalName: "trackEffectsRequested" }
     SignalSpy { id: seeks; target: track; signalName: "seekRequested" }
     SignalSpy { id: selections; target: track; signalName: "clipSelected" }
     SignalSpy { id: contextMenus; target: track; signalName: "contextRequested" }
     function init() {
-        edits.clear(); previews.clear(); seeks.clear();
+        edits.clear(); previews.clear(); seeks.clear(); effects.clear();
         selections.clear(); contextMenus.clear();
         track.pixelsPerSecond = 90;
         track.horizontalOffset = 0;
@@ -68,6 +69,77 @@ TestCase {
         slider.forceActiveFocus(); keyClick(Qt.Key_Right);
         compare(edits.count, 1); compare(previews.count, 1);
         compare(edits.signalArguments[0][2], 1);
+    }
+
+    function test_precision_readout_commits_once_and_escape_preserves_gain() {
+        const field = findChild(track, "trackGain");
+        const readout = findChild(field, "faderReadout");
+        mouseClick(readout);
+        tryVerify(() => findChild(readout, "faderValueEditor") !== null);
+        const entry = findChild(readout, "faderValueEditor");
+        entry.text = Number(-3.25).toLocaleString(Qt.locale(), "f", 2);
+        keyClick(Qt.Key_Return);
+        compare(edits.count, 1);
+        compare(edits.signalArguments[0][1], "gainCentibels");
+        compare(edits.signalArguments[0][2], -325);
+        compare(previews.count, 0);
+        track.track = Object.assign({}, track.track, {gainCentibels: -325});
+        compare(field.valueText, "-3.25 dB");
+
+        mouseClick(readout);
+        const again = findChild(readout, "faderValueEditor");
+        verify(again !== null);
+        again.text = "4";
+        keyClick(Qt.Key_Escape);
+        compare(edits.count, 1);
+        tryVerify(() => findChild(readout, "faderValueEditor") === null);
+    }
+
+    function test_track_effect_shortcut_and_menu_keyboard_actions() {
+        const shortcut = findChild(track, "trackEffectsButton");
+        mouseClick(shortcut);
+        compare(effects.count, 1);
+        compare(effects.signalArguments[0][0], 0);
+
+        const trigger = findChild(track, "trackActionsButton");
+        const menu = findChild(track, "trackCommandMenu");
+        mouseClick(trigger);
+        tryVerify(() => menu.opened);
+        compare(menu.popupType, Popup.Item);
+        verify(menu.itemAt(menu.count - 1).destructive);
+        verify(!menu.itemAt(menu.count - 1).enabled);
+        mouseMove(track, track.headerWidth + 80, 4);
+        menu.currentIndex = 0;
+        menu.itemAt(0).forceActiveFocus(Qt.TabFocusReason);
+        tryCompare(menu, "currentIndex", 0);
+        keyClick(Qt.Key_Down);
+        compare(menu.currentIndex, 1);
+        keyClick(Qt.Key_Return);
+        tryCompare(effects, "count", 2);
+        tryVerify(() => !menu.opened);
+    }
+
+    function test_mute_and_solo_icons_keep_distinct_states_and_commands() {
+        const mute = findChild(track, "track-muted-0");
+        const solo = findChild(track, "track-solo-0");
+        verify(mute.source.toString().endsWith("/speaker-muted.svg"));
+        verify(solo.source.toString().endsWith("/headphones.svg"));
+        verify(!mute.primary && !solo.primary);
+
+        mouseClick(mute);
+        compare(edits.count, 1);
+        compare(edits.signalArguments[0][1], "muted");
+        compare(edits.signalArguments[0][2], true);
+        track.track = Object.assign({}, track.track, {muted: true});
+        verify(mute.primary && !solo.primary);
+
+        solo.forceActiveFocus(Qt.TabFocusReason);
+        keyClick(Qt.Key_Space);
+        compare(edits.count, 2);
+        compare(edits.signalArguments[1][1], "solo");
+        compare(edits.signalArguments[1][2], true);
+        track.track = Object.assign({}, track.track, {muted: true, solo: true});
+        verify(mute.primary && solo.primary);
     }
     function test_clips_and_clicks_use_the_inset_timeline_origin() {
         const clip = {

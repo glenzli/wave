@@ -10,7 +10,9 @@ import EchoDesktop
 Rectangle {
     id: timeline
 
-    required property var waveformLevels
+    required property var waveformData
+    readonly property alias waveformTrack: sourceWaveform
+    property bool waveformPreparing: false
     required property int sourceDurationMillis
     required property int trimStartMillis
     required property int trimEndMillis
@@ -676,21 +678,57 @@ Rectangle {
                 font.pixelSize: 9
             }
 
-            WaveformView {
+            Item {
+                id: waveformDisplay
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.leftMargin: timeline.timeAxisStart
                 anchors.rightMargin: timeline.timeAxisRightInset
                 anchors.verticalCenter: parent.verticalCenter
                 height: Math.max(64, parent.height - 28)
-                levels: timeline.waveformLevels
-                viewStartRatio: timeline.viewStartRatio
-                viewEndRatio: timeline.viewEndRatio
-                progress: timeline.sourceDurationMillis > 0 ? timeline.playbackPositionMillis / timeline.sourceDurationMillis : 0
-                fillColor: Theme.waveformFill
-                progressColor: Theme.waveformPlayed
-                normalize: false
                 opacity: 0.92
+
+                AssemblyClipWaveform {
+                    id: sourceWaveform
+                    anchors.fill: parent
+                    sourceData: timeline.waveformData
+                    viewStartRatio: timeline.viewStartRatio
+                    viewEndRatio: timeline.viewEndRatio
+                    sourceDurationMillis: timeline.sourceDurationMillis
+                    normalize: false
+                    fillColor: Theme.waveformFill
+                    centerLineColor: Theme.waveformCenter
+                }
+
+                Text {
+                    anchors.centerIn: parent
+                    visible: timeline.waveformPreparing
+                    text: qsTr("Preparing waveform…")
+                    color: Theme.textMuted
+                    font.pixelSize: Theme.fontMeta
+                }
+
+                // The playhead changes only this clip rectangle. The signal geometry
+                // is rebuilt when the viewport or waveform data changes.
+                Item {
+                    width: waveformDisplay.width * timeline.clamp(
+                        (timeline.playbackPositionMillis - timeline.viewStartMillis) / Math.max(1, timeline.viewDurationMillis), 0, 1)
+                    height: waveformDisplay.height
+                    clip: true
+                    visible: width > 0
+
+                    AssemblyClipWaveform {
+                        width: waveformDisplay.width
+                        height: waveformDisplay.height
+                        sourceData: timeline.waveformData
+                        viewStartRatio: sourceWaveform.viewStartRatio
+                        viewEndRatio: sourceWaveform.viewEndRatio
+                        sourceDurationMillis: sourceWaveform.sourceDurationMillis
+                        normalize: false
+                        fillColor: Theme.waveformPlayed
+                        centerLineColor: Theme.transparent
+                    }
+                }
             }
 
             SourceEditTimeline {

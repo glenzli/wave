@@ -15,6 +15,7 @@ Item {
     required property var analyzer
     required property string sourcePath
     required property string analysisKey
+    property bool editingClip: false
     property bool hasTimeSelection: false
     property int selectionStartMillis: 0
     property int selectionEndMillis: 0
@@ -151,12 +152,15 @@ Item {
         return "qrc:/EchoDesktop/icons/gain.svg";
     }
 
-    function effectId(kind: int): string {
-        return ["restoration", "equalizer", "dynamics", "space", "master", "dehum", "declick", "channelRepair", "sceneVfx", "delayVfx", "modulationVfx", "transformVfx", "digitalDegrade", "driveVfx", "rotaryVfx", "freezeVfx", "granularVfx", "tapeVfx", "pitchVfx", "autoWahVfx", "stereoVfx", "beatRepeatVfx"][kind];
-    }
+    readonly property var effectIds: [
+        "restoration", "equalizer", "dynamics", "space", "master", "dehum", "declick",
+        "channelRepair", "sceneVfx", "delayVfx", "modulationVfx", "transformVfx",
+        "digitalDegrade", "driveVfx", "rotaryVfx", "freezeVfx", "granularVfx", "tapeVfx",
+        "pitchVfx", "autoWahVfx", "stereoVfx", "beatRepeatVfx"
+    ]
 
-    function effectKind(effectId: string): int {
-        return ["restoration", "equalizer", "dynamics", "space", "master", "dehum", "declick", "channelRepair", "sceneVfx", "delayVfx", "modulationVfx", "transformVfx", "digitalDegrade", "driveVfx", "rotaryVfx", "freezeVfx", "granularVfx", "tapeVfx", "pitchVfx", "autoWahVfx", "stereoVfx", "beatRepeatVfx"].indexOf(effectId);
+    function effectKind(id: string): int {
+        return effectIds.indexOf(id);
     }
 
     function buildChainModel(chain: var): var {
@@ -166,7 +170,7 @@ Item {
             if (kind === 4)
                 continue;
             result.push({
-                effectId: effectId(kind),
+                effectId: effectIds[kind],
                 title: nodeTitle(kind),
                 summary: nodeSummary(kind),
                 iconSource: nodeIcon(kind),
@@ -177,197 +181,33 @@ Item {
     }
 
     function buildCatalogModel(chain: var): var {
-        return [
-            {
-                effectId: "restoration",
-                title: nodeTitle(0),
-                summary: nodeSummary(0),
-                categoryId: "restore",
-                categoryTitle: qsTr("Restoration"),
-                iconSource: nodeIcon(0),
-                available: chain.indexOf(0) < 0
-            },
-            {
-                effectId: "equalizer",
-                title: nodeTitle(1),
-                summary: nodeSummary(1),
-                categoryId: "tone",
-                categoryTitle: qsTr("Tone"),
-                iconSource: nodeIcon(1),
-                available: chain.indexOf(1) < 0
-            },
-            {
-                effectId: "dynamics",
-                title: nodeTitle(2),
-                summary: nodeSummary(2),
-                categoryId: "dynamics",
-                categoryTitle: qsTr("Dynamics"),
-                iconSource: nodeIcon(2),
-                available: chain.indexOf(2) < 0
-            },
-            {
-                effectId: "space",
-                title: nodeTitle(3),
-                summary: nodeSummary(3),
-                categoryId: "space",
-                categoryTitle: qsTr("Space"),
-                iconSource: nodeIcon(3),
-                available: chain.indexOf(3) < 0
-            },
-            {
-                effectId: "dehum",
-                title: nodeTitle(5),
-                summary: nodeSummary(5),
-                categoryId: "restore",
-                categoryTitle: qsTr("Restoration"),
-                iconSource: nodeIcon(5),
-                available: chain.indexOf(5) < 0
-            },
-            {
-                effectId: "declick",
-                title: nodeTitle(6),
-                summary: nodeSummary(6),
-                categoryId: "restore",
-                categoryTitle: qsTr("Restoration"),
-                iconSource: nodeIcon(6),
-                available: chain.indexOf(6) < 0
-            },
-            {
-                effectId: "channelRepair",
-                title: nodeTitle(7),
-                summary: nodeSummary(7),
-                categoryId: "restore",
-                categoryTitle: qsTr("Restoration"),
-                iconSource: nodeIcon(7),
-                available: chain.indexOf(7) < 0
-            },
-            {
-                effectId: "sceneVfx",
-                title: nodeTitle(8),
-                summary: nodeSummary(8),
-                categoryId: "creative",
-                categoryTitle: qsTr("Creative"),
-                iconSource: nodeIcon(8),
-                available: chain.indexOf(8) < 0
-            },
-            {
-                effectId: "delayVfx",
-                title: nodeTitle(9),
-                summary: nodeSummary(9),
-                categoryId: "creative",
-                categoryTitle: qsTr("Creative"),
-                iconSource: nodeIcon(9),
-                available: chain.indexOf(9) < 0
-            },
-            {
-                effectId: "modulationVfx",
-                title: nodeTitle(10),
-                summary: nodeSummary(10),
-                categoryId: "creative",
-                categoryTitle: qsTr("Creative"),
-                iconSource: nodeIcon(10),
-                available: chain.indexOf(10) < 0
-            },
-            {
-                effectId: "transformVfx",
-                title: nodeTitle(11),
-                summary: nodeSummary(11),
-                categoryId: "creative",
-                categoryTitle: qsTr("Creative"),
-                iconSource: nodeIcon(11),
-                available: chain.indexOf(11) < 0
-            },
-            {
-                effectId: "digitalDegrade",
-                title: nodeTitle(12),
-                summary: nodeSummary(12),
-                categoryId: "creative",
-                categoryTitle: qsTr("Creative"),
-                iconSource: nodeIcon(12),
-                available: chain.indexOf(12) < 0
-            },
-            {
-                effectId: "driveVfx",
-                title: nodeTitle(13),
-                summary: nodeSummary(13),
-                categoryId: "creative",
-                categoryTitle: qsTr("Creative"),
-                iconSource: nodeIcon(13),
-                available: chain.indexOf(13) < 0
-            },
-            {
-                effectId: "rotaryVfx",
-                title: nodeTitle(14),
-                summary: nodeSummary(14),
-                categoryId: "creative",
-                categoryTitle: qsTr("Creative"),
-                iconSource: nodeIcon(14),
-                available: chain.indexOf(14) < 0
-            },
-            {
-                effectId: "freezeVfx",
-                title: nodeTitle(15),
-                summary: nodeSummary(15),
-                categoryId: "creative",
-                categoryTitle: qsTr("Creative"),
-                iconSource: nodeIcon(15),
-                available: chain.indexOf(15) < 0
-            },
-            {
-                effectId: "granularVfx",
-                title: nodeTitle(16),
-                summary: nodeSummary(16),
-                categoryId: "creative",
-                categoryTitle: qsTr("Creative"),
-                iconSource: nodeIcon(16),
-                available: chain.indexOf(16) < 0
-            },
-            {
-                effectId: "tapeVfx",
-                title: nodeTitle(17),
-                summary: nodeSummary(17),
-                categoryId: "creative",
-                categoryTitle: qsTr("Creative"),
-                iconSource: nodeIcon(17),
-                available: chain.indexOf(17) < 0
-            },
-            {
-                effectId: "pitchVfx",
-                title: nodeTitle(18),
-                summary: nodeSummary(18),
-                categoryId: "creative",
-                categoryTitle: qsTr("Creative"),
-                iconSource: nodeIcon(18),
-                available: chain.indexOf(18) < 0
-            },
-            {
-                effectId: "autoWahVfx",
-                title: nodeTitle(19),
-                summary: nodeSummary(19),
-                categoryId: "creative",
-                categoryTitle: qsTr("Creative"),
-                iconSource: nodeIcon(19),
-                available: chain.indexOf(19) < 0
-            },
-            {
-                effectId: "stereoVfx",
-                title: nodeTitle(20),
-                summary: nodeSummary(20),
-                categoryId: "creative",
-                categoryTitle: qsTr("Creative"),
-                iconSource: nodeIcon(20),
-                available: chain.indexOf(20) < 0
-            },
-            {
-                effectId: "beatRepeatVfx",
-                title: nodeTitle(21),
-                summary: nodeSummary(21),
-                categoryId: "creative",
-                categoryTitle: qsTr("Creative"),
-                iconSource: nodeIcon(21),
-                available: chain.indexOf(21) < 0
-            }
-        ];
+        const titles = {
+            restore: qsTr("Restoration"), tone: qsTr("Tone"), dynamics: qsTr("Dynamics"),
+            space: qsTr("Space"), creative: qsTr("Creative")
+        };
+        const categories = ["restore", "tone", "dynamics", "space", "", "restore", "restore", "restore"];
+        const keywords = {
+            restoration: "denoise de-noise de-esser de-plosive deess noise sibilance",
+            equalizer: "eq filter shelves",
+            dynamics: "compressor compression",
+            space: "reverb room convolution reverberation",
+            dehum: "hum mains",
+            declick: "de-click click crackle",
+            delayVfx: "delay echo slapback"
+        };
+        return effectIds.map((id, kind) => {
+            const category = categories[kind] || "creative";
+            return {
+                effectId: id,
+                title: nodeTitle(kind),
+                summary: nodeSummary(kind),
+                categoryId: category,
+                categoryTitle: titles[category],
+                iconSource: nodeIcon(kind),
+                keywords: keywords[id] || "",
+                available: chain.indexOf(kind) < 0
+            };
+        }).filter(entry => entry.effectId !== "master");
     }
 
     function ensureCurrentNode(): void {
@@ -392,35 +232,26 @@ Item {
         }
     }
 
-    Popup {
+    function openEffectCatalog(anchor: Item): void {
+        inspectorTabs.currentIndex = 1;
+        catalogPopup.presentFrom(anchor);
+    }
+
+    EffectCatalogPopup {
         id: catalogPopup
-
-        parent: Overlay.overlay
-        width: Math.min(380, parent.width - 24)
-        height: Math.min(470, parent.height - 24)
-        padding: 0
-        modal: false
-        focus: true
-        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
-
-        function presentFrom(item: var): void {
-            const point = item.mapToItem(Overlay.overlay, 0, 0);
-            const beside = point.x + item.width + 8;
-            const target = beside + width <= parent.width - 12 ? beside : point.x - width - 8;
-            x = Math.max(12, Math.min(parent.width - width - 12, target));
-            y = Math.max(12, Math.min(parent.height - height - 12, point.y));
-            open();
-        }
-
-        background: null
-        contentItem: EffectCatalog {
-            effectModel: rack.catalogModel
-            onEffectAddRequested: effectId => {
-                const kind = rack.effectKind(effectId);
-                rack.draft.addEffectNode(kind);
-                rack.selectedNodeId = effectId;
-                catalogPopup.close();
-            }
+        targetTitle: rack.editingClip ? qsTr("Clip effects") : qsTr("Source effects")
+        unavailableLabel: qsTr("In chain")
+        effectModel: rack.catalogModel
+        onEffectAddRequested: effectId => {
+            const kind = rack.effectKind(effectId);
+            if (kind < 0 || rack.draft.effectChain.indexOf(kind) >= 0)
+                return;
+            rack.draft.addEffectNode(kind);
+            rack.selectedNodeId = effectId;
+            Qt.callLater(() => {
+                if (rack.visible && rack.selectedNodeId === effectId)
+                    effectDetails.open();
+            });
         }
     }
 
@@ -516,7 +347,7 @@ Item {
                 onEffectBypassRequested: (effectId, bypassed) => rack.draft.setEffectNodeEnabled(rack.effectKind(effectId), !bypassed)
                 onEffectDeleteRequested: effectId => rack.draft.removeEffectNode(rack.effectKind(effectId))
                 onEffectMoveRequested: (effectId, direction) => rack.draft.moveEffectNode(rack.effectKind(effectId), direction)
-                onAddEffectRequested: catalogPopup.presentFrom(signalChain)
+                onAddEffectRequested: anchor => rack.openEffectCatalog(anchor)
             }
         }
     }

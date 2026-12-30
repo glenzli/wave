@@ -17,6 +17,8 @@ Popup {
     property url destination
     property bool exportRenderedWorkingCopy: false
     property bool attempted: false
+    property bool backgrounded: false
+    property string exportAssetId: ""
     property string saveErrorText: ""
     readonly property bool outputAvailable: attempted && !exporter.running && exporter.outputPath.length > 0
     signal saveRequested()
@@ -32,10 +34,19 @@ Popup {
     closePolicy: exporter.running ? Popup.NoAutoClose : Popup.CloseOnEscape | Popup.CloseOnPressOutside
 
     function present(): void {
+        if (exporter.running) {
+            backgrounded = false;
+            open();
+            return;
+        }
+        const keepReceipt = backgrounded && exportAssetId === asset?.id;
+        backgrounded = false;
         destination = "";
-        attempted = false;
-        saveErrorText = "";
-        exportRenderedWorkingCopy = renderedWorkingCopy !== null && renderedWorkingCopy !== undefined;
+        if (!keepReceipt) {
+            attempted = false;
+            saveErrorText = "";
+            exportRenderedWorkingCopy = renderedWorkingCopy !== null && renderedWorkingCopy !== undefined;
+        }
         open();
     }
 
@@ -62,6 +73,7 @@ Popup {
         }
         exporter.exportOptions=deliverySettings.options;
         attempted = true;
+        exportAssetId = asset.id;
         if (exportRenderedWorkingCopy && renderedWorkingCopy) {
             exporter.exportRenderedSpectralWorkingCopy(asset.id, Number(asset.adjustmentRevision || 0), Number(renderedWorkingCopy.id), renderedWorkingCopy.cachePath, destination);
             return;
@@ -135,10 +147,13 @@ Popup {
             }
 
             EchoButton {
-                text: qsTr("Close")
+                objectName: "closeSoundExport"
+                text: dialog.exporter.running ? qsTr("Continue in background") : qsTr("Close")
                 ghost: true
-                enabled: !dialog.exporter.running
-                onClicked: dialog.close()
+                onClicked: {
+                    dialog.backgrounded = dialog.exporter.running;
+                    dialog.close();
+                }
             }
         }
 

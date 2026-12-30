@@ -54,12 +54,63 @@ struct AssemblyHighPass {
     std::uint16_t cutoff_hertz = 80;
 };
 
+struct AssemblyLowPass {
+    std::uint16_t cutoff_hertz = 2400;
+};
+
+struct AssemblyDynamicEq {
+    std::uint16_t frequency_hertz = 3000;
+    std::uint16_t q_hundredths = 150;
+    std::int16_t threshold_centibels = -2600;
+    std::int16_t range_centibels = -450;
+    std::uint16_t attack_millis = 18;
+    std::uint16_t release_millis = 160;
+    bool operator==(const AssemblyDynamicEq&) const = default;
+};
+
+struct AssemblySidechainCompressor {
+    std::optional<std::size_t> key_track_index;
+    std::int16_t threshold_centibels = -3000;
+    std::uint16_t ratio_tenths = 30;
+    std::uint16_t attack_millis = 25;
+    std::uint16_t hold_millis = 140;
+    std::uint16_t release_millis = 320;
+    std::uint16_t reduction_centibels = 600;
+    bool operator==(const AssemblySidechainCompressor&) const = default;
+};
+
+using AssemblyDynamicsSettings = std::variant<AssemblyDynamicEq, AssemblySidechainCompressor>;
+bool valid_assembly_dynamics(const AssemblyDynamicEq& settings, std::uint32_t sample_rate);
+bool valid_assembly_dynamics(const AssemblySidechainCompressor& settings);
+
+struct AssemblyInsertAddress {
+    bool bus = false;
+    std::size_t strip = 0;
+    std::size_t slot = 0;
+    bool operator==(const AssemblyInsertAddress&) const = default;
+};
+
+struct AssemblyDynamicsEdit {
+    AssemblyInsertAddress address;
+    AssemblyDynamicsSettings settings;
+};
+
+using AssemblyInsertGains = std::array<float, kMaximumAssemblyInserts>;
+struct AssemblyDynamicsMeters {
+    std::array<AssemblyInsertGains, kMaximumAssemblyTracks> tracks{};
+    std::array<AssemblyInsertGains, kMaximumAssemblyBuses> buses{};
+};
+
 struct AssemblyInsert {
     bool enabled = true;
     std::variant<
         AssemblyHighPass,
+        AssemblyLowPass,
         ParametricEqualizerAdjustment,
+        AssemblyDynamicEq,
         CompressorAdjustment,
+        AssemblySidechainCompressor,
+        DeEsserAdjustment,
         ReverbAdjustment,
         EchoAdjustment>
         settings;

@@ -1,6 +1,7 @@
 #include "echo/audio/playback.hpp"
 #include "ffmpeg_input.hpp"
 #include "playback_frame_ring.hpp"
+#include "source_gain_trace.hpp"
 
 #include "echo/audio/effect_mask_plan.hpp"
 #include "echo/audio/effect_processing_chain.hpp"
@@ -33,9 +34,12 @@ namespace echo::audio {
 namespace {
 
 constexpr int kCanonicalSampleRate = 48000;
-constexpr std::uint64_t kRingCapacityFrames = 4096; // 85 ms at 48 kHz
+constexpr std::size_t kRingCapacityFrames = 4096;       // 85 ms at 48 kHz
+constexpr std::size_t kInitialDeviceQueueFrames = 1536; // 32 ms at 48 kHz
+constexpr unsigned kRefilledDeviceReads = 6;
 constexpr std::uint64_t kOfflineRingCapacityFrames = 65'536;
 constexpr std::uint64_t kSeekWaitTimeoutMillis = 50;
+constexpr unsigned kSourceGainRampFrames = kCanonicalSampleRate / 200; // 5 ms
 constexpr std::uint64_t kReadGateClosed = std::uint64_t{1} << 63U;
 constexpr std::uint64_t kReaderCountMask = ~kReadGateClosed;
 std::string av_error_text(int code) {
@@ -129,7 +133,9 @@ class PlaybackSession::Impl {
         PlaybackAdjustment adjustment,
         PlaybackPipelineOptions options,
         std::optional<std::uint64_t> original_window_frame = std::nullopt
-    ) : path_(path), options_(options) {
+    ) :
+        path_(path), options_(options),
+        low_latency_device_(options.low_latency_device_buffering && !options.offline_buffering) {
         if (options_.offline_discard_frames != 0 && !options_.offline_buffering)
             throw std::invalid_argument("discarding processed frames requires offline buffering");
         AVFormatContext** format_slot = format_.slot();
@@ -175,6 +181,7 @@ class PlaybackSession::Impl {
             duration_millis_,
             kCanonicalSampleRate
         );
+        requested_gain_.store(adjustment_->gain_amplitude(), std::memory_order_relaxed);
         source_edit_plan_ =
             std::make_unique<SourceEditPlan>(adjustment, duration_millis_, kCanonicalSampleRate);
         effect_mask_plan_ =
@@ -290,8 +297,21 @@ class PlaybackSession::Impl {
         }
     }
 
-    std::size_t read(float* output, std::size_t max_frames) {
-        if (stopped_.load(std::memory_order_acquire)) {
+    std::size_t
+    read(float* output, std::size_t max_frames, std::uint64_t* first_source_frame = nullptr) {
+        const auto device_block = std::min(max_frames, kRingCapacityFrames);
+        if (low_latency_device_) {
+            const auto three_blocks = std::min(kRingCapacityFrames, device_block * 3);
+            if (three_blocks > normal_device_queue_frames_) {
+                normal_device_queue_frames_ = three_blocks;
+                refilled_device_reads_ = 0;
+            }
+            if (three_blocks > device_queue_limit_.load(std::memory_order_relaxed))
+                device_queue_limit_.store(three_blocks, std::memory_order_relaxed);
+        }
+        const auto generation = requested_seek_generation_.load(std::memory_order_acquire);
+        if (stopped_.load(std::memory_order_acquire)
+            || completed_seek_generation_.load(std::memory_order_acquire) != generation) {
             return 0;
         }
         std::uint64_t gate = read_gate_.load(std::memory_order_seq_cst);
@@ -311,16 +331,57 @@ class PlaybackSession::Impl {
         if ((gate & kReadGateClosed) != 0U) {
             return 0;
         }
+        // The decoder may have replaced the ring before we acquired the reader gate.
+        if (requested_seek_generation_.load(std::memory_order_acquire) != generation) {
+            read_gate_.fetch_sub(1, std::memory_order_seq_cst);
+            return 0;
+        }
+        const bool first_device_read =
+            !options_.offline_buffering && (generation != 0 || low_latency_device_)
+            && consumed_seek_generation_.load(std::memory_order_relaxed) != generation;
+        const auto buffered = first_device_read || low_latency_device_ ? ring_->available() : 0;
+        if (first_device_read && !ended_.load(std::memory_order_acquire)
+            && buffered < device_block) {
+            // A demux packet can end a few samples past the cue. Wait for a full
+            // device block so playback does not start with sound followed by silence.
+            read_gate_.fetch_sub(1, std::memory_order_seq_cst);
+            return 0;
+        }
+        if (low_latency_device_)
+            observe_device_reserve(buffered, device_block, first_device_read);
         std::uint64_t last_source_frame = kNoSourceFrame;
-        const std::size_t frames = ring_->read(output, max_frames, &last_source_frame);
+        std::uint64_t first_observed_frame = kNoSourceFrame;
+        auto* trace = active_gain_trace_.load(std::memory_order_acquire);
+        const std::size_t frames = ring_->read(
+            output,
+            max_frames,
+            &last_source_frame,
+            trace ? &first_observed_frame : first_source_frame
+        );
         if (last_source_frame != kNoSourceFrame) {
             position_source_frame_.store(last_source_frame + 1, std::memory_order_relaxed);
         }
         const std::uint64_t exit_gate = read_gate_.fetch_sub(1, std::memory_order_seq_cst);
-        const bool stale = (exit_gate & kReadGateClosed) != 0U;
+        const bool stale =
+            (exit_gate & kReadGateClosed) != 0U
+            || requested_seek_generation_.load(std::memory_order_acquire) != generation;
         if (stale) {
             std::fill_n(output, frames * channel_count_, 0.0F);
             return 0;
+        }
+        if (first_device_read && frames != 0) {
+            consumed_seek_generation_.store(generation, std::memory_order_relaxed);
+        }
+        if (trace && frames != 0) {
+            if (first_source_frame != nullptr)
+                *first_source_frame = first_observed_frame;
+            trace->device_read(
+                output,
+                frames,
+                channel_count_,
+                first_observed_frame,
+                last_source_frame
+            );
         }
         return frames;
     }
@@ -362,22 +423,47 @@ class PlaybackSession::Impl {
     }
 
     void seek(std::uint64_t millis) {
-        const std::uint64_t clamped = source_edit_plan_->clamp_source_seek_millis(millis);
-        std::uint64_t generation = 0;
-        {
-            std::lock_guard<std::mutex> lock(control_mutex_);
-            generation = ++requested_seek_generation_;
-            pending_seek_millis_ = clamped;
-            pending_seek_generation_ = generation;
-            seek_requested_ = true;
-            control_cv_.notify_one();
-        }
+        const auto generation = request_seek(millis);
         const auto deadline =
             std::chrono::steady_clock::now() + std::chrono::milliseconds(kSeekWaitTimeoutMillis);
         while (completed_seek_generation_.load(std::memory_order_acquire) < generation
                && std::chrono::steady_clock::now() < deadline) {
             std::this_thread::yield();
         }
+    }
+
+    std::uint64_t request_seek(std::uint64_t millis) {
+        const auto clamped = source_edit_plan_->clamp_source_seek_millis(millis);
+        std::lock_guard lock(control_mutex_);
+        pending_seek_millis_.store(clamped, std::memory_order_relaxed);
+        const auto generation =
+            requested_seek_generation_.fetch_add(1, std::memory_order_release) + 1;
+        seek_requested_ = true;
+        control_cv_.notify_one();
+        return generation;
+    }
+
+    bool update_source_gain(int centibels) {
+        if (options_.fixed_adjustment || centibels < -2400 || centibels > 1200)
+            return false;
+        requested_gain_.store(
+            std::pow(10.0F, static_cast<float>(centibels) / 2000.0F),
+            std::memory_order_relaxed
+        );
+        return true;
+    }
+
+    bool begin_source_gain_observation() {
+        if (gain_trace_ || channel_count_ > 2)
+            return false;
+        gain_trace_ = std::make_unique<SourceGainTrace>();
+        active_gain_trace_.store(gain_trace_.get(), std::memory_order_release);
+        return true;
+    }
+
+    SourceGainObservation finish_source_gain_observation() {
+        const auto* trace = active_gain_trace_.exchange(nullptr, std::memory_order_acq_rel);
+        return trace ? trace->snapshot() : SourceGainObservation{};
     }
 
     void update_equalizer(ParametricEqualizerAdjustment adjustment) {
@@ -577,16 +663,18 @@ class PlaybackSession::Impl {
     }
 
     bool is_ended() const {
-        return ended_.load(std::memory_order_acquire);
+        return ended_.load(std::memory_order_acquire) && !seek_pending();
     }
 
     std::uint64_t position_millis() const {
+        if (seek_pending())
+            return pending_seek_millis_.load(std::memory_order_relaxed);
         const std::uint64_t frames = position_source_frame_.load(std::memory_order_relaxed);
         return frames * 1000 / kCanonicalSampleRate;
     }
 
     std::size_t buffered_frames() const {
-        return ring_->available();
+        return seek_pending() ? 0 : ring_->available();
     }
 
     std::uint64_t duration_millis() const {
@@ -714,6 +802,8 @@ class PlaybackSession::Impl {
         minimum_publish_source_frame_ = target_source_frame;
         pre_roll_discarding_ = decode_start_frame < target_source_frame;
         pending_gap_frames_ = 0;
+        source_gain_ = gain_target_ = requested_gain_.load(std::memory_order_relaxed);
+        gain_ramp_remaining_ = 0;
         low_cut_filter_->reset();
         if (spectral_repair_stream_ != nullptr) {
             spectral_repair_stream_->reset();
@@ -756,9 +846,40 @@ class PlaybackSession::Impl {
         return true;
     }
 
+    void observe_device_reserve(std::size_t buffered, std::size_t block, bool first_read) {
+        if (first_read || block == 0 || ended_.load(std::memory_order_acquire)
+            || paused_.load(std::memory_order_relaxed)) {
+            refilled_device_reads_ = 0;
+            return;
+        }
+        const auto limit = device_queue_limit_.load(std::memory_order_relaxed);
+        if (buffered < block * 2) {
+            // Add one callback of reserve when the producer is running late.
+            device_queue_limit_.store(
+                std::min(kRingCapacityFrames, limit + block),
+                std::memory_order_relaxed
+            );
+            refilled_device_reads_ = 0;
+        } else if (limit > normal_device_queue_frames_) {
+            if (buffered < limit - block) {
+                refilled_device_reads_ = 0;
+            } else if (++refilled_device_reads_ == kRefilledDeviceReads) {
+                device_queue_limit_.store(normal_device_queue_frames_, std::memory_order_relaxed);
+                refilled_device_reads_ = 0;
+            }
+        }
+    }
+
     std::size_t wait_for_ring_space() {
         while (true) {
-            const std::size_t writable = ring_->writable();
+            if (seek_pending())
+                return 0;
+            auto writable = ring_->writable();
+            if (low_latency_device_) {
+                const auto buffered = kRingCapacityFrames - writable;
+                const auto limit = device_queue_limit_.load(std::memory_order_relaxed);
+                writable = buffered < limit ? limit - buffered : 0;
+            }
             if (writable > 0) {
                 return writable;
             }
@@ -774,6 +895,32 @@ class PlaybackSession::Impl {
                 return 0;
             }
         }
+    }
+
+    bool seek_pending() const {
+        return completed_seek_generation_.load(std::memory_order_acquire)
+               != requested_seek_generation_.load(std::memory_order_acquire);
+    }
+
+    void refresh_source_gain() {
+        const auto requested = requested_gain_.load(std::memory_order_relaxed);
+        if (requested == gain_target_)
+            return;
+        gain_target_ = requested;
+        gain_step_ = (gain_target_ - source_gain_) / kSourceGainRampFrames;
+        gain_ramp_remaining_ = kSourceGainRampFrames;
+    }
+
+    float next_source_gain(std::uint64_t source_frame) {
+        if (gain_ramp_remaining_ != 0) {
+            if (gain_ramp_remaining_ == kSourceGainRampFrames) {
+                if (auto* trace = active_gain_trace_.load(std::memory_order_acquire))
+                    trace->start_ramp(gain_target_, source_frame, ring_->available());
+            }
+            --gain_ramp_remaining_;
+            source_gain_ = gain_ramp_remaining_ != 0 ? source_gain_ + gain_step_ : gain_target_;
+        }
+        return source_gain_;
     }
 
     void apply_pending_effect_updates() {
@@ -912,6 +1059,14 @@ class PlaybackSession::Impl {
             output_limiter_->gain_reduction_decibels(),
             std::memory_order_release
         );
+        if (auto* trace = active_gain_trace_.load(std::memory_order_acquire)) {
+            for (auto index = frame_count; index > 0; --index) {
+                if (source_frames[index - 1] != kNoSourceFrame) {
+                    trace->publish(source_frames[index - 1]);
+                    break;
+                }
+            }
+        }
         const std::size_t pushed = ring_->write(samples, source_frames, frame_count);
         if (pushed != frame_count) {
             throw std::logic_error("effect output exceeded reserved playback ring capacity");
@@ -985,6 +1140,7 @@ class PlaybackSession::Impl {
                 return false;
             }
             capacity = std::min(scratch_frames, writable);
+            refresh_source_gain();
             return capacity > 0;
         };
         const auto consume_source_frame = [&](const float* input,
@@ -994,10 +1150,10 @@ class PlaybackSession::Impl {
                 if (!ensure_capacity()) {
                     return false;
                 }
+                const float gain = next_source_gain(source_frame);
                 for (std::size_t channel = 0; channel < channel_count_; ++channel) {
                     const float filtered = low_cut_filter_->process_sample(input[channel], channel);
-                    scratch[buffered * channel_count_ + channel] =
-                        filtered * adjustment_->gain_amplitude() * edit.amplitude;
+                    scratch[buffered * channel_count_ + channel] = filtered * gain * edit.amplitude;
                 }
                 source_frames[buffered] = source_frame;
                 ++buffered;
@@ -1278,8 +1434,9 @@ class PlaybackSession::Impl {
                     return;
                 }
                 if (seek_requested_) {
-                    const std::uint64_t target = pending_seek_millis_;
-                    const std::uint64_t generation = pending_seek_generation_;
+                    const auto target = pending_seek_millis_.load(std::memory_order_relaxed);
+                    const auto generation =
+                        requested_seek_generation_.load(std::memory_order_relaxed);
                     seek_requested_ = false;
                     lock.unlock();
                     if (perform_seek(target)) {
@@ -1364,6 +1521,7 @@ class PlaybackSession::Impl {
 
     std::string path_;
     PlaybackPipelineOptions options_;
+    const bool low_latency_device_;
     FormatContext format_;
     int stream_index_ = 0;
     std::uint64_t duration_millis_ = 0;
@@ -1399,6 +1557,13 @@ class PlaybackSession::Impl {
     bool check_original_prefix_clock_ = false;
     std::uint64_t original_prefix_samples_ = 0;
     std::uint64_t offline_frames_to_discard_ = 0;
+    std::atomic<float> requested_gain_{1.0F};
+    float source_gain_ = 1.0F;
+    float gain_target_ = 1.0F;
+    float gain_step_ = 0.0F;
+    unsigned gain_ramp_remaining_ = 0;
+    std::unique_ptr<SourceGainTrace> gain_trace_;
+    std::atomic<SourceGainTrace*> active_gain_trace_{nullptr};
     std::mutex effect_mutex_;
     ParametricEqualizerAdjustment pending_equalizer_;
     bool equalizer_update_pending_ = false;
@@ -1431,10 +1596,14 @@ class PlaybackSession::Impl {
     std::atomic<bool> paused_{false};
     std::atomic<bool> stopped_{false};
     bool seek_requested_ = false;
-    std::uint64_t pending_seek_millis_ = 0;
-    std::uint64_t pending_seek_generation_ = 0;
-    std::uint64_t requested_seek_generation_ = 0;
+    std::atomic<std::uint64_t> pending_seek_millis_{0};
+    std::atomic<std::uint64_t> requested_seek_generation_{0};
     std::atomic<std::uint64_t> completed_seek_generation_{0};
+    std::atomic<std::uint64_t> consumed_seek_generation_{std::numeric_limits<std::uint64_t>::max()};
+    std::atomic<std::size_t> device_queue_limit_{kInitialDeviceQueueFrames};
+    // The device reader owns the reserve policy. The producer observes its limit.
+    std::size_t normal_device_queue_frames_ = kInitialDeviceQueueFrames;
+    unsigned refilled_device_reads_ = 0;
     std::atomic<std::uint64_t> read_gate_{0};
 
     std::atomic<bool> ended_{false};
@@ -1475,6 +1644,11 @@ std::size_t PlaybackSession::read(float* output, std::size_t max_frames) {
     return impl_->read(output, max_frames);
 }
 
+std::size_t
+PlaybackSession::read(float* output, std::size_t max_frames, std::uint64_t* first_source_frame) {
+    return impl_->read(output, max_frames, first_source_frame);
+}
+
 std::size_t PlaybackSession::read_for_render(float* output, std::size_t max_frames) {
     return impl_->read_for_render(output, max_frames);
 }
@@ -1490,6 +1664,18 @@ void PlaybackSession::stop() {
 }
 void PlaybackSession::seek(std::uint64_t millis) {
     impl_->seek(millis);
+}
+void PlaybackSession::request_seek(std::uint64_t millis) {
+    impl_->request_seek(millis);
+}
+bool PlaybackSession::update_source_gain(int centibels) {
+    return impl_->update_source_gain(centibels);
+}
+bool PlaybackSession::begin_source_gain_observation() {
+    return impl_->begin_source_gain_observation();
+}
+SourceGainObservation PlaybackSession::finish_source_gain_observation() {
+    return impl_->finish_source_gain_observation();
 }
 void PlaybackSession::update_equalizer(ParametricEqualizerAdjustment adjustment) {
     impl_->update_equalizer(adjustment);

@@ -64,7 +64,12 @@ class PlaybackFrameRing {
         return written;
     }
 
-    std::size_t read(float* output, std::size_t count, std::uint64_t* last_source_frame) {
+    std::size_t read(
+        float* output,
+        std::size_t count,
+        std::uint64_t* last_source_frame,
+        std::uint64_t* first_source_frame = nullptr
+    ) {
         std::size_t read_frames = 0;
         while (read_frames < count) {
             const std::size_t read_index = read_index_.load(std::memory_order_relaxed);
@@ -75,6 +80,8 @@ class PlaybackFrameRing {
             }
             const std::size_t chunk = std::min(count - read_frames, filled);
             const std::size_t first = read_index % capacity_frames_;
+            if (first_source_frame != nullptr && read_frames == 0)
+                *first_source_frame = source_frames_[first];
             const std::size_t contiguous = std::min(chunk, capacity_frames_ - first);
             std::memcpy(
                 output + read_frames * channels_,

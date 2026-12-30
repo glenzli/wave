@@ -214,12 +214,7 @@ impl LibrarySession {
         &self,
         document_json: &str,
     ) -> Result<SoundAssemblyRevisionWire, SessionError> {
-        let value: serde_json::Value = serde_json::from_str(document_json)
-            .map_err(|error| session_error(format!("assembly document is invalid: {error}")))?;
-        let expected = expected_assembly_revision(&value)?;
-        let document: SoundAssembly = serde_json::from_value(value)
-            .map_err(|error| session_error(format!("assembly document is invalid: {error}")))?;
-        document.validate().map_err(domain_error)?;
+        let (document, expected) = parse_assembly_draft(document_json)?;
         let revision = self
             .catalog
             .with_transaction(|transaction| -> Result<_, SessionError> {
@@ -228,6 +223,20 @@ impl LibrarySession {
                 Ok(record_sound_assembly(transaction, &document, now_millis())?)
             })?;
         self.resolve_sound_assembly_revision(&revision)
+    }
+
+    pub(crate) fn resolve_sound_assembly_draft(
+        &self,
+        document_json: &str,
+    ) -> Result<SoundAssemblyRevisionWire, SessionError> {
+        let (document, expected) = parse_assembly_draft(document_json)?;
+        let mut base = self
+            .catalog
+            .with_transaction(|tx| latest_sound_assembly(tx, document.id()))?
+            .ok_or_else(|| session_error("project does not exist"))?;
+        check_assembly_revision(expected, Some(&base))?;
+        base.assembly = document;
+        self.resolve_sound_assembly_revision(&base)
     }
 
     pub(crate) fn save_project_clip_adjustment(
@@ -543,6 +552,16 @@ impl LibrarySession {
             created_at_millis: revision.created_at_millis,
         })
     }
+}
+
+fn parse_assembly_draft(document_json: &str) -> Result<(SoundAssembly, Option<i64>), SessionError> {
+    let value: serde_json::Value = serde_json::from_str(document_json)
+        .map_err(|error| session_error(format!("assembly document is invalid: {error}")))?;
+    let expected = expected_assembly_revision(&value)?;
+    let document: SoundAssembly = serde_json::from_value(value)
+        .map_err(|error| session_error(format!("assembly document is invalid: {error}")))?;
+    document.validate().map_err(domain_error)?;
+    Ok((document, expected))
 }
 
 // The desktop carries its persisted base alongside authored content. Older

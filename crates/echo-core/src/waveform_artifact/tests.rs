@@ -44,3 +44,54 @@ fn waveform_reader_quarantines_corrupt_content_before_rebuild() {
     );
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[test]
+fn a_prepared_waveform_can_be_read_before_and_after_cache_publication() {
+    use echo_catalog::{AssetRegistrationInput, RegisterAsset, open_catalog, register_asset};
+
+    let root = std::env::temp_dir().join(format!("echo-waveform-staged-{}", std::process::id()));
+    let source = root.join("source-not-needed-after-publication.wav");
+    let cache = root.join("cache");
+    let catalog = open_catalog(&root.join("catalog.sqlite")).expect("catalog opens");
+    let asset = catalog
+        .with_transaction(|transaction| {
+            register_asset(
+                transaction,
+                &AssetRegistrationInput {
+                    content_hash: ContentHash::new([3; 32]),
+                    path: &source,
+                    size_bytes: 1,
+                    codec: None,
+                    duration_millis: None,
+                    recorded_at_millis: None,
+                    imported_at_millis: 1,
+                },
+            )
+        })
+        .expect("register asset");
+    let (RegisterAsset::Created(asset) | RegisterAsset::Existed(asset)) = asset;
+    let prepared = PreparedAssetWaveform {
+        payload: WaveformArtifactPayload {
+            schema: WAVEFORM_ARTIFACT_SCHEMA,
+            canonical_sample_rate: 48_000,
+            levels: vec![WaveformArtifactLevel {
+                samples_per_bucket: 480,
+                mins: vec![-0.75, -0.4],
+                maxs: vec![0.5, 0.1],
+            }],
+        },
+        unpublished_asset: Some(asset.id),
+    };
+    assert_eq!(prepared.payload().levels[0].mins, vec![-0.75, -0.4]);
+    assert!(!cache.exists());
+    prepared.publish(&catalog, &cache).expect("publish peaks");
+    let cached = prepare_asset_waveform(&catalog, asset.id, &source, &cache, 8)
+        .expect("reuse published peaks without reading the original");
+    assert!(cached.unpublished_asset.is_none());
+    assert_eq!(
+        serde_json::to_vec(prepared.payload()).expect("encode decoded peaks"),
+        serde_json::to_vec(cached.payload()).expect("encode cached peaks")
+    );
+    drop(catalog);
+    let _ = std::fs::remove_dir_all(root);
+}

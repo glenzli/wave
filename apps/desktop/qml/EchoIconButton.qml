@@ -29,7 +29,9 @@ Button {
     display: showLabel ? AbstractButton.TextBesideIcon : AbstractButton.IconOnly
     font.pixelSize: Theme.fontBody
     font.weight: Font.DemiBold
-    palette.buttonText: enabled ? Theme.textPrimary : Theme.textDisabled
+    palette.buttonText: !enabled ? Theme.textDisabled
+        : primary ? Theme.primaryControlText
+        : selected ? selectedIconColor : Theme.textPrimary
     icon.source: control.source
     icon.width: control.iconSize
     icon.height: control.iconSize

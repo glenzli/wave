@@ -26,12 +26,25 @@ pub enum AssemblyInsert {
         enabled: bool,
         cutoff_hertz: u16,
     },
+    LowPass {
+        enabled: bool,
+        cutoff_hertz: u16,
+    },
     Equalizer {
         enabled: bool,
         low_centibels: i16,
         mid_centibels: i16,
         mid_hertz: u16,
         high_centibels: i16,
+    },
+    DynamicEq {
+        enabled: bool,
+        frequency_hertz: u16,
+        q_hundredths: u16,
+        threshold_centibels: i16,
+        range_centibels: i16,
+        attack_millis: u16,
+        release_millis: u16,
     },
     Compressor {
         enabled: bool,
@@ -40,6 +53,23 @@ pub enum AssemblyInsert {
         attack_millis: u16,
         release_millis: u16,
         makeup_centibels: i16,
+    },
+    SidechainCompressor {
+        enabled: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key_track_id: Option<Uuid>,
+        threshold_centibels: i16,
+        ratio_tenths: u16,
+        attack_millis: u16,
+        hold_millis: u16,
+        release_millis: u16,
+        reduction_centibels: u16,
+    },
+    DeEsser {
+        enabled: bool,
+        frequency_hertz: u16,
+        threshold_centibels: i16,
+        reduction_centibels: u16,
     },
     Reverb {
         enabled: bool,
@@ -61,6 +91,9 @@ impl AssemblyInsert {
             Self::HighPass { cutoff_hertz, .. } => {
                 (limits::MIN_LOW_CUT_HERTZ..=limits::MAX_LOW_CUT_HERTZ).contains(&cutoff_hertz)
             }
+            Self::LowPass { cutoff_hertz, .. } => (limits::MIN_EQ_FREQUENCY_HERTZ
+                ..=limits::MAX_EQ_FREQUENCY_HERTZ)
+                .contains(&cutoff_hertz),
             Self::Equalizer {
                 low_centibels,
                 mid_centibels,
@@ -77,6 +110,20 @@ impl AssemblyInsert {
                                 .contains(gain)
                         })
             }
+            Self::DynamicEq {
+                frequency_hertz,
+                q_hundredths,
+                threshold_centibels,
+                range_centibels,
+                attack_millis,
+                release_millis,
+                ..
+            } => {
+                (40..=16_000).contains(&frequency_hertz)
+                    && (40..=800).contains(&q_hundredths)
+                    && (-1200..=1200).contains(&range_centibels)
+                    && valid_dynamics_times(threshold_centibels, attack_millis, release_millis)
+            }
             Self::Compressor {
                 threshold_centibels,
                 ratio_tenths,
@@ -85,17 +132,42 @@ impl AssemblyInsert {
                 makeup_centibels,
                 ..
             } => {
-                (limits::MIN_COMPRESSOR_THRESHOLD_CENTIBELS
-                    ..=limits::MAX_COMPRESSOR_THRESHOLD_CENTIBELS)
-                    .contains(&threshold_centibels)
+                valid_dynamics_times(threshold_centibels, attack_millis, release_millis)
                     && (limits::MIN_COMPRESSOR_RATIO_TENTHS..=limits::MAX_COMPRESSOR_RATIO_TENTHS)
                         .contains(&ratio_tenths)
-                    && (limits::MIN_COMPRESSOR_ATTACK_MILLIS..=limits::MAX_COMPRESSOR_ATTACK_MILLIS)
-                        .contains(&attack_millis)
-                    && (limits::MIN_COMPRESSOR_RELEASE_MILLIS
-                        ..=limits::MAX_COMPRESSOR_RELEASE_MILLIS)
-                        .contains(&release_millis)
                     && (0..=limits::MAX_COMPRESSOR_MAKEUP_CENTIBELS).contains(&makeup_centibels)
+            }
+            Self::SidechainCompressor {
+                key_track_id,
+                threshold_centibels,
+                ratio_tenths,
+                attack_millis,
+                hold_millis,
+                release_millis,
+                reduction_centibels,
+                ..
+            } => {
+                // The key may be unset or removed. Retain its identity so undo
+                // can reconnect the same track and the saved effect can be reassigned.
+                !key_track_id.is_some_and(|id| id.is_nil())
+                    && valid_dynamics_times(threshold_centibels, attack_millis, release_millis)
+                    && (limits::MIN_COMPRESSOR_RATIO_TENTHS..=limits::MAX_COMPRESSOR_RATIO_TENTHS)
+                        .contains(&ratio_tenths)
+                    && hold_millis <= 500
+                    && reduction_centibels <= 1800
+            }
+            Self::DeEsser {
+                frequency_hertz,
+                threshold_centibels,
+                reduction_centibels,
+                ..
+            } => {
+                (limits::MIN_DE_ESSER_FREQUENCY_HERTZ..=limits::MAX_DE_ESSER_FREQUENCY_HERTZ)
+                    .contains(&frequency_hertz)
+                    && (limits::MIN_DE_ESSER_THRESHOLD_CENTIBELS
+                        ..=limits::MAX_DE_ESSER_THRESHOLD_CENTIBELS)
+                        .contains(&threshold_centibels)
+                    && reduction_centibels <= limits::MAX_DE_ESSER_REDUCTION_CENTIBELS
             }
             Self::Reverb {
                 mix_percent,
@@ -118,6 +190,15 @@ impl AssemblyInsert {
             }
         }
     }
+}
+
+fn valid_dynamics_times(threshold: i16, attack: u16, release: u16) -> bool {
+    (limits::MIN_COMPRESSOR_THRESHOLD_CENTIBELS..=limits::MAX_COMPRESSOR_THRESHOLD_CENTIBELS)
+        .contains(&threshold)
+        && (limits::MIN_COMPRESSOR_ATTACK_MILLIS..=limits::MAX_COMPRESSOR_ATTACK_MILLIS)
+            .contains(&attack)
+        && (limits::MIN_COMPRESSOR_RELEASE_MILLIS..=limits::MAX_COMPRESSOR_RELEASE_MILLIS)
+            .contains(&release)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -171,6 +171,13 @@ Rectangle {
                             onClicked: workspace.splitSelectedClip()
                         }
                         EchoIconButton {
+                            objectName: "clipEffectsButton"
+                            source: "qrc:/EchoDesktop/icons/equalizer.svg"
+                            toolTipText: qsTr("Clip effects…")
+                            focusPolicy: Qt.TabFocus
+                            onClicked: workspace.openClipEditor(true)
+                        }
+                        EchoIconButton {
                             objectName: "inspectorDuplicate"
                             source: "qrc:/EchoDesktop/icons/copy.svg"
                             toolTipText: qsTr("Duplicate")
@@ -178,16 +185,18 @@ Rectangle {
                             onClicked: workspace.duplicateSelectedClip()
                         }
                         EchoIconButton {
+                            id: clipActions
                             source: "qrc:/EchoDesktop/icons/more-horizontal.svg"
                             toolTipText: qsTr("Clip actions")
                             focusPolicy: Qt.TabFocus
-                            onClicked: clipMenu.popup()
-                            Menu {
+                            selected: clipMenu.opened
+                            onClicked: clipMenu.popupBelow(clipActions, true)
+                            EchoMenu {
                                 id: clipMenu
-                                MenuItem { text: qsTr("Track ↑"); enabled: workspace.selectedTrackIndex>0; onTriggered: workspace.moveSelectedClipToTrack(-1) }
-                                MenuItem { text: qsTr("Track ↓"); enabled: workspace.selectedTrackIndex>=0 && workspace.selectedTrackIndex<workspace.tracks.length-1; onTriggered: workspace.moveSelectedClipToTrack(1) }
-                                MenuSeparator {}
-                                MenuItem { text: qsTr("Delete"); enabled: workspace.totalClipCount()>1; onTriggered: workspace.deleteSelectedClip() }
+                                EchoMenuItem { text: qsTr("Track ↑"); enabled: workspace.selectedTrackIndex>0; onTriggered: workspace.moveSelectedClipToTrack(-1) }
+                                EchoMenuItem { text: qsTr("Track ↓"); enabled: workspace.selectedTrackIndex>=0 && workspace.selectedTrackIndex<workspace.tracks.length-1; onTriggered: workspace.moveSelectedClipToTrack(1) }
+                                EchoMenuSeparator {}
+                                EchoMenuItem { text: qsTr("Delete"); destructive: true; icon.source: "qrc:/EchoDesktop/icons/clear-selection.svg"; enabled: workspace.totalClipCount()>1; onTriggered: workspace.deleteSelectedClip() }
                             }
                         }
                     }

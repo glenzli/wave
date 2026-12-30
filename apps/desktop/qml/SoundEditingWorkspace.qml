@@ -5,6 +5,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import QtQml.Models
 import EchoDesktop
 
 Rectangle {
@@ -19,6 +20,10 @@ Rectangle {
     property bool sourceRailVisible: true
     property bool inspectorVisible: true
     property bool inspectorSpaceAvailable: true
+    property bool sourceVideoAvailable: false
+    property bool sourceVideoShowing: false
+    property real videoReferenceHeight: 0
+    readonly property alias videoReferenceHost: videoHost
     readonly property bool hasSecondaryTool: spectralFocus || transcriptFocus || clickRepairFocus
     readonly property bool editingProjectClip: projectClipId.length > 0
     signal returnToProjectRequested()
@@ -27,6 +32,7 @@ Rectangle {
     signal recordSourceRequested
     signal audioRepairRequested
     signal inspectorSpaceRequested
+    signal sourceVideoRequested
     signal projectClipSaved(var revision)
     signal projectRevisionReloaded(var revision)
     signal sourceRevisionReloaded(var source)
@@ -36,12 +42,26 @@ Rectangle {
     signal showMaterialRequested(string assetId)
     property string acceptedNarrationId: ""
 
-    property var waveformLevels: []
-    property string waveformSourceKey: ""
+    // Draft saves and metadata refreshes leave the immutable waveform identity intact.
+    readonly property string waveformSourceKey: visible && asset && asset.id && asset.pathStatus !== "missing"
+        ? JSON.stringify([asset.id, asset.path, asset.pathStatus, asset.durationMillis, asset.assemblyRevisionId])
+        : ""
+    readonly property bool waveformPreparing: waveformSourceKey.length > 0 && editorWaveform.readyKey !== waveformSourceKey
+    readonly property bool waveformDetailReady: waveformSourceKey.length > 0 && editorWaveform.readyKey === waveformSourceKey
+        && editorWaveform.detailReady
+    readonly property var waveformData: waveformSourceKey.length > 0 && editorWaveform.readyKey === waveformSourceKey
+        ? editorWaveform.waveform : null
+    readonly property bool waveformReady: waveformData !== null && waveformData !== undefined
+    onWaveformSourceKeyChanged: editorWaveform.setSource(waveformSourceKey ? asset.id : "", waveformSourceKey)
     property string loadedPath: ""
     property string sourceIdentity: ""
     property string loadedBaseAdjustmentKey: ""
-    property string loadedAdjustmentKey: ""
+    property string loadedPlaybackKey: ""
+    property int loadedSourceGain: 0
+    readonly property int sourceGain: auditionOriginal ? 0 : adjustmentDraft.gainCentibels
+    readonly property string playbackBaseKey: playbackBaseAdjustmentKey()
+    readonly property string playbackKey: playbackAdjustmentKey()
+    readonly property string loadedAdjustmentKey: loadedPlaybackKey ? loadedPlaybackKey + ":" + loadedSourceGain : ""
     property bool auditionOriginal: false
     property var processingRecipes: []
     property int processingRecipeModelRevision: 0
@@ -145,7 +165,7 @@ Rectangle {
             editorTimeline.loopSelection=false;
             player.playSpectralBand(asset.path,selection.startMillis,selection.endMillis,selection.lowHertz,selection.highHertz);
             diagnosticMode="source-band";
-            loadedPath=asset.path; loadedBaseAdjustmentKey="source-band"; loadedAdjustmentKey=adjustmentKey();
+            loadedPath=asset.path; loadedBaseAdjustmentKey="source-band"; loadedPlaybackKey=playbackKey; loadedSourceGain=sourceGain;
         } else {
             auditionOriginal=false;
             editorTimeline.selectionStartMillis=Math.max(adjustmentDraft.trimStartMillis,selection.startMillis);
@@ -188,7 +208,7 @@ Rectangle {
         player.playNoiseResidue(asset.path,adjustmentDraft.trimStartMillis,adjustmentDraft.trimEndMillis,profile);
         player.seek(defaultPlaybackStart());
         diagnosticMode="noise-residue";
-        loadedPath=asset.path; loadedBaseAdjustmentKey="noise-residue"; loadedAdjustmentKey=adjustmentKey();
+        loadedPath=asset.path; loadedBaseAdjustmentKey="noise-residue"; loadedPlaybackKey=playbackKey; loadedSourceGain=sourceGain;
     }
 
     Connections {
@@ -205,11 +225,15 @@ Rectangle {
 
     function playbackBaseAdjustmentKey(): string {
         const prefix = auditionOriginal ? "original" : "adjusted";
-        return prefix + ":" + adjustmentDraft.trimStartMillis + ":" + adjustmentDraft.trimEndMillis + ":" + (auditionOriginal ? 0 : adjustmentDraft.fadeInMillis) + ":" + (auditionOriginal ? 0 : adjustmentDraft.fadeOutMillis) + ":" + (auditionOriginal ? 0 : adjustmentDraft.fadeInCurve) + ":" + (auditionOriginal ? 0 : adjustmentDraft.fadeOutCurve) + ":" + (auditionOriginal ? 0 : adjustmentDraft.gainCentibels) + ":" + (auditionOriginal ? 0 : adjustmentDraft.lowCutHertz) + ":" + JSON.stringify(auditionOriginal ? ({ enabled: false, regions: [] }) : adjustmentDraft.spectralRepairValue());
+        return prefix + ":" + adjustmentDraft.trimStartMillis + ":" + adjustmentDraft.trimEndMillis + ":" + (auditionOriginal ? 0 : adjustmentDraft.fadeInMillis) + ":" + (auditionOriginal ? 0 : adjustmentDraft.fadeOutMillis) + ":" + (auditionOriginal ? 0 : adjustmentDraft.fadeInCurve) + ":" + (auditionOriginal ? 0 : adjustmentDraft.fadeOutCurve) + ":" + (auditionOriginal ? 0 : adjustmentDraft.lowCutHertz) + ":" + JSON.stringify(auditionOriginal ? ({ enabled: false, regions: [] }) : adjustmentDraft.spectralRepairValue());
     }
 
     function adjustmentKey(): string {
-        return playbackBaseAdjustmentKey() + ":" + JSON.stringify(auditionOriginal ? {
+        return playbackKey + ":" + sourceGain;
+    }
+
+    function playbackAdjustmentKey(): string {
+        return playbackBaseKey + ":" + JSON.stringify(auditionOriginal ? {
             enabled: false,
             dePlosiveEnabled: false,
             dePlosiveFrequencyHertz: 140,
@@ -258,16 +282,7 @@ Rectangle {
         if (!asset || !asset.id || asset.pathStatus === "missing") {
             renderedSpectralWorkingCopies = [];
             spectrogramPreview.clear();
-            waveformSourceKey = "";
-            waveformLevels = [];
             return;
-        }
-        // Metadata, transcript evidence, and draft saves do not change the
-        // immutable source waveform. Keep only the current source's pyramid.
-        const key = JSON.stringify([asset.id, asset.path, asset.pathStatus, asset.durationMillis, asset.assemblyRevisionId]);
-        if (key !== waveformSourceKey || waveformLevels.length === 0) {
-            waveformLevels = backend.waveformForAsset(asset.id);
-            waveformSourceKey = key;
         }
         renderedSpectralWorkingCopies = editingProjectClip ? [] : backend.renderedSpectralWorkingCopies(asset.id);
         refreshSpectrogramPreview();
@@ -277,6 +292,7 @@ Rectangle {
         if (!asset || asset.pathStatus === "missing")
             return;
         diagnosticMode="";
+        const start = Math.max(adjustmentDraft.trimStartMillis, Math.min(millis, adjustmentDraft.trimEndMillis));
         player.playAdjusted(asset.path, adjustmentDraft.trimStartMillis, adjustmentDraft.trimEndMillis, auditionOriginal ? 0 : adjustmentDraft.fadeInMillis, auditionOriginal ? 0 : adjustmentDraft.fadeOutMillis, auditionOriginal ? 0 : adjustmentDraft.fadeInCurve, auditionOriginal ? 0 : adjustmentDraft.fadeOutCurve, auditionOriginal ? 0 : adjustmentDraft.gainCentibels, auditionOriginal ? 0 : adjustmentDraft.lowCutHertz, auditionOriginal ? {
             enabled: false,
             dePlosiveEnabled: false,
@@ -319,17 +335,24 @@ Rectangle {
             dampingPercent: 45,
             lowCutHertz: 120,
             highCutHertz: 10000
-        } : adjustmentDraft.reverbValue(), auditionOriginal ? false : adjustmentDraft.limiterEnabled, auditionOriginal ? -100 : adjustmentDraft.limiterCeilingCentibels, auditionOriginal ? 100 : adjustmentDraft.limiterReleaseMillis, auditionOriginal ? adjustmentDraft.defaultEffectChain() : adjustmentDraft.effectChain, auditionOriginal ? adjustmentDraft.defaultEditSegments(adjustmentDraft.trimStartMillis, adjustmentDraft.trimEndMillis) : adjustmentDraft.editSegments, auditionOriginal ? [] : adjustmentDraft.effectMasks, auditionOriginal ? adjustmentDraft.creativeVfxForOriginal() : adjustmentDraft.creativeVfxValue(), auditionOriginal ? ({ enabled: false, regions: [] }) : adjustmentDraft.spectralRepairValue());
+        } : adjustmentDraft.reverbValue(), auditionOriginal ? false : adjustmentDraft.limiterEnabled, auditionOriginal ? -100 : adjustmentDraft.limiterCeilingCentibels, auditionOriginal ? 100 : adjustmentDraft.limiterReleaseMillis, auditionOriginal ? adjustmentDraft.defaultEffectChain() : adjustmentDraft.effectChain, auditionOriginal ? adjustmentDraft.defaultEditSegments(adjustmentDraft.trimStartMillis, adjustmentDraft.trimEndMillis) : adjustmentDraft.editSegments, auditionOriginal ? [] : adjustmentDraft.effectMasks, auditionOriginal ? adjustmentDraft.creativeVfxForOriginal() : adjustmentDraft.creativeVfxValue(), auditionOriginal ? ({ enabled: false, regions: [] }) : adjustmentDraft.spectralRepairValue(), start > adjustmentDraft.trimStartMillis ? start : 0);
         loadedPath = asset.path;
-        loadedBaseAdjustmentKey = playbackBaseAdjustmentKey();
-        loadedAdjustmentKey = adjustmentKey();
-        const start = Math.max(adjustmentDraft.trimStartMillis, Math.min(millis, adjustmentDraft.trimEndMillis));
-        if (start > adjustmentDraft.trimStartMillis)
-            player.seek(start);
+        loadedBaseAdjustmentKey = playbackBaseKey;
+        loadedPlaybackKey = playbackKey;
+        loadedSourceGain = sourceGain;
     }
 
     function ownsActivePlayback(): bool {
-        return player.active && hasAsset && loadedPath === asset.path && loadedAdjustmentKey === adjustmentKey();
+        return player.active && hasAsset && loadedPath === asset.path && loadedPlaybackKey === playbackKey
+            && loadedSourceGain === sourceGain;
+    }
+
+    function previewSourceGain(): void {
+        if (!auditionOriginal && diagnosticMode.length === 0 && hasAsset && player.playing
+            && loadedPath === asset.path && loadedBaseAdjustmentKey === playbackBaseKey
+            && player.updateSourceGain(sourceGain)) {
+            loadedSourceGain = sourceGain;
+        }
     }
 
     function seekOrLoad(millis: int): void {
@@ -346,8 +369,20 @@ Rectangle {
         return editorTimeline.hasTimeSelection ? editorTimeline.selectionStartMillis : adjustmentDraft.trimStartMillis;
     }
 
+    function openEffectCatalog(): void {
+        if (!hasAsset || asset.pathStatus === "missing")
+            return;
+        spectralFocus = false;
+        transcriptFocus = false;
+        clickRepairFocus = false;
+        inspectorVisible = true;
+        if (!inspectorSpaceAvailable)
+            inspectorSpaceRequested();
+        adjustmentEditor.openEffectCatalog(sourceEffectsButton);
+    }
+
     function scheduleEffectsPreview(): void {
-        if (auditionOriginal || !player.active || !hasAsset || loadedPath !== asset.path || loadedBaseAdjustmentKey !== playbackBaseAdjustmentKey()) {
+        if (auditionOriginal || !player.active || !hasAsset || loadedPath !== asset.path || loadedBaseAdjustmentKey !== playbackBaseKey) {
             return;
         }
         effectsPreviewTimer.restart();
@@ -527,7 +562,7 @@ Rectangle {
         auditionOriginal = false;
         loadedPath = "";
         loadedBaseAdjustmentKey = "";
-        loadedAdjustmentKey = "";
+        loadedPlaybackKey = "";
         Qt.callLater(refreshAsset);
     }
 
@@ -593,8 +628,6 @@ Rectangle {
                     workspace.showProcessingRecipeNotice(qsTr("This sound changed elsewhere. Your edits are still here; reload the saved sound to continue."));
                 }
                 workspace.auditionOriginal = false;
-                workspace.loadedBaseAdjustmentKey = "";
-                workspace.loadedAdjustmentKey = "";
             }
         }
     }
@@ -611,6 +644,9 @@ Rectangle {
     Connections {
         target: adjustmentDraft
 
+        function onGainCentibelsChanged(): void {
+            workspace.previewSourceGain();
+        }
         function onEqualizerBandsChanged(): void {
             workspace.scheduleEffectsPreview();
         }
@@ -625,7 +661,7 @@ Rectangle {
         }
         function onSpectralRepairChanged(): void {
             if(workspace.hasAsset && workspace.loadedPath===workspace.asset.path && (!workspace.auditionOriginal || workspace.diagnosticMode.length>0)) {
-                player.stop(); workspace.loadedAdjustmentKey="";
+                player.stop(); workspace.loadedPlaybackKey="";
             }
         }
         function onDePlosiveFrequencyHertzChanged(): void {
@@ -795,7 +831,7 @@ Rectangle {
         interval: 16
         repeat: false
         onTriggered: {
-            if (workspace.auditionOriginal || !player.active || !workspace.hasAsset || workspace.loadedPath !== workspace.asset.path || workspace.loadedBaseAdjustmentKey !== workspace.playbackBaseAdjustmentKey()) {
+            if (workspace.auditionOriginal || !player.active || !workspace.hasAsset || workspace.loadedPath !== workspace.asset.path || workspace.loadedBaseAdjustmentKey !== workspace.playbackBaseKey) {
                 return;
             }
             const equalizerUpdated = player.updateEqualizer(adjustmentDraft.equalizerEnabled, adjustmentDraft.equalizerBands);
@@ -808,7 +844,7 @@ Rectangle {
             const reverbUpdated = player.updateReverb(adjustmentDraft.reverbValue());
             const creativeVfxUpdated = player.updateCreativeVfx(adjustmentDraft.creativeVfxValue());
             if (restorationUpdated && deHumUpdated && deClickUpdated && channelRepairUpdated && equalizerUpdated && compressorUpdated && reverbUpdated && limiterUpdated && creativeVfxUpdated) {
-                workspace.loadedAdjustmentKey = workspace.adjustmentKey();
+                workspace.loadedPlaybackKey = workspace.playbackKey;
             }
         }
     }
@@ -966,6 +1002,19 @@ Rectangle {
                         }
                     }
 
+                    EchoIconButton {
+                        objectName: "waveSourceVideoReference"
+                        visible: workspace.sourceVideoAvailable
+                        selected: workspace.sourceVideoShowing
+                        source: "qrc:/EchoDesktop/icons/filmstrip.svg"
+                        text: qsTr("Video reference")
+                        showLabel: parent.width >= 640
+                        accessibleName: toolTipText
+                        toolTipText: selected ? qsTr("Hide video reference") : qsTr("Use this video as reference")
+                        focusPolicy: Qt.TabFocus
+                        onClicked: workspace.sourceVideoRequested()
+                    }
+
                     EchoSegmentedControl {
                         model: [qsTr("Waveform"), qsTr("Spectral repair"), qsTr("Transcript"), qsTr("Click repair")]
                         currentIndex: workspace.clickRepairFocus ? 3 : workspace.transcriptFocus ? 2 : workspace.spectralFocus ? 1 : 0
@@ -1001,11 +1050,24 @@ Rectangle {
                         onClicked: workspace.audioRepairRequested()
                     }
                     EchoIconButton {
+                        id: sourceEffectsButton
+                        objectName: "waveSourceEffects"
+                        source: "qrc:/EchoDesktop/icons/equalizer.svg"
+                        text: qsTr("Effects")
+                        showLabel: workspace.width >= 900
+                        toolTipText: qsTr("Add effect")
+                        focusPolicy: Qt.TabFocus
+                        enabled: workspace.hasAsset && workspace.asset.pathStatus !== "missing"
+                        onClicked: workspace.openEffectCatalog()
+                    }
+                    EchoIconButton {
                         id: sourceActionsButton
                         objectName: "waveSourceActions"
                         source: "qrc:/EchoDesktop/icons/more-horizontal.svg"
                         toolTipText: qsTr("Source actions")
-                        onClicked: sourceActions.popup(sourceActionsButton, 0, sourceActionsButton.height)
+                        focusPolicy: Qt.TabFocus
+                        selected: sourceActions.visible
+                        onClicked: sourceActions.popupBelow(sourceActionsButton, true)
                     }
                     EchoIconButton {
                         objectName: "expandWaveformHeight"
@@ -1034,41 +1096,47 @@ Rectangle {
                     }
                 }
 
-                Menu {
+                EchoMenu {
                     id: sourceActions
-                    MenuItem {
-                        visible: !sourceRail.visible
-                        text: qsTr("Generate a sound")
-                        onTriggered: generationMenu.popup(sourceActionsButton, 0, sourceActionsButton.height)
-                    }
-                    MenuItem {
-                        visible: !workspace.editingProjectClip
-                        text: qsTr("Save as recipe")
-                        enabled: workspace.hasAsset && !workspace.dirty && Number(workspace.asset.adjustmentRevision || 0) > 0
-                        onTriggered: workspace.presentSaveProcessingRecipe()
-                    }
-                    MenuItem {
-                        visible: !workspace.editingProjectClip
-                        text: qsTr("Apply recipe")
-                        enabled: workspace.hasAsset && !workspace.dirty
-                        onTriggered: workspace.presentApplyProcessingRecipe()
-                    }
-                    MenuItem {
-                        visible: !workspace.editingProjectClip
-                        text: qsTr("Manage processing recipes")
-                        enabled: workspace.processingRecipes.length > 0
-                        onTriggered: workspace.presentProcessingRecipeManager()
-                    }
-                    MenuItem {
-                        visible: !workspace.editingProjectClip
-                        text: qsTr("Processing history")
-                        onTriggered: workspace.presentProcessingHistory()
-                    }
-                    MenuItem {
-                        visible: !workspace.editingProjectClip
-                        text: qsTr("Export")
-                        enabled: workspace.hasAsset && workspace.asset.pathStatus !== "missing" && !renderExporter.running
-                        onTriggered: workspace.openExport()
+                    minimumWidth: 210
+
+                    Instantiator {
+                        model: {
+                            const entries = [];
+                            if (!sourceRail.visible) {
+                                entries.push({text: qsTr("Generate a sound"), icon: "sparkles", enabled: true,
+                                    run: () => generationMenu.popup(sourceActionsButton, 0, sourceActionsButton.height)});
+                            }
+                            if (!workspace.editingProjectClip) {
+                                const canUseRecipe = workspace.hasAsset && !workspace.dirty;
+                                entries.push(
+                                    {text: qsTr("Save as recipe"), icon: "recipe-save",
+                                        enabled: canUseRecipe && Number(workspace.asset.adjustmentRevision || 0) > 0,
+                                        run: () => workspace.presentSaveProcessingRecipe()},
+                                    {text: qsTr("Apply recipe"), icon: "recipe-apply", enabled: canUseRecipe,
+                                        run: () => workspace.presentApplyProcessingRecipe()},
+                                    {text: qsTr("Manage processing recipes"), icon: "tune",
+                                        enabled: workspace.processingRecipes.length > 0,
+                                        run: () => workspace.presentProcessingRecipeManager()},
+                                    {text: qsTr("Processing history"), icon: "history", enabled: true,
+                                        run: () => workspace.presentProcessingHistory()},
+                                    {text: renderExporter.running ? qsTr("Export progress") : qsTr("Export"), icon: "export",
+                                        enabled: workspace.hasAsset && workspace.asset.pathStatus !== "missing",
+                                        run: () => workspace.openExport()}
+                                );
+                            }
+                            return entries;
+                        }
+                        onObjectAdded: (index, item) => sourceActions.insertItem(index, item)
+                        onObjectRemoved: (_, item) => sourceActions.removeItem(item)
+
+                        delegate: EchoMenuItem {
+                            required property var modelData
+                            text: modelData.text
+                            enabled: modelData.enabled
+                            icon.source: "qrc:/EchoDesktop/icons/" + modelData.icon + ".svg"
+                            onTriggered: modelData.run()
+                        }
                     }
                 }
             }
@@ -1190,7 +1258,8 @@ Rectangle {
                             toolsHost: timelineToolsHost
                             alignedTimeAxisLeftInset: workspace.spectralFocus ? spectralView.timeAxisLeftInset : -1
                             alignedTimeAxisRightInset: workspace.spectralFocus ? spectralView.timeAxisRightInset : -1
-                            waveformLevels: workspace.waveformLevels
+                            waveformData: workspace.waveformData
+                            waveformPreparing: workspace.waveformPreparing
                             sourceDurationMillis: adjustmentDraft.sourceDurationMillis
                             trimStartMillis: adjustmentDraft.trimStartMillis
                             trimEndMillis: adjustmentDraft.trimEndMillis
@@ -1414,24 +1483,50 @@ Rectangle {
         }
 
         Rectangle {
-            visible: adjustmentEditor.visible
+            visible: inspectorColumn.visible
             Layout.fillHeight: true
             implicitWidth: 1
             color: Theme.border
         }
-        SoundAdjustmentEditor {
-            id: adjustmentEditor
-            visible: workspace.inspectorVisible && workspace.inspectorSpaceAvailable && !workspace.hasSecondaryTool
+        ColumnLayout {
+            id: inspectorColumn
+            readonly property bool showInspector: workspace.inspectorVisible
+                && workspace.inspectorSpaceAvailable && !workspace.hasSecondaryTool
+            visible: showInspector || workspace.videoReferenceHeight > 0
+            Layout.fillWidth: false
             Layout.preferredWidth: Theme.editorInspectorWidth
+            Layout.minimumWidth: Theme.editorInspectorWidth
+            Layout.maximumWidth: Theme.editorInspectorWidth
             Layout.fillHeight: true
-            draft: adjustmentDraft
-            meterSource: player
-            analyzer: loudnessAnalyzer
-            sourcePath: workspace.hasAsset ? workspace.asset.path : ""
-            analysisKey: workspace.adjustmentKey()
-            hasTimeSelection: editorTimeline.hasTimeSelection
-            selectionStartMillis: editorTimeline.selectionStartMillis
-            selectionEndMillis: editorTimeline.selectionEndMillis
+            spacing: 0
+
+            Item {
+                id: videoHost
+                visible: workspace.videoReferenceHeight > 0
+                Layout.fillWidth: true
+                Layout.preferredHeight: workspace.videoReferenceHeight
+            }
+            SoundAdjustmentEditor {
+                id: adjustmentEditor
+                visible: inspectorColumn.showInspector
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                draft: adjustmentDraft
+                meterSource: player
+                analyzer: loudnessAnalyzer
+                sourcePath: workspace.hasAsset ? workspace.asset.path : ""
+                analysisKey: workspace.adjustmentKey()
+                editingClip: workspace.editingProjectClip
+                hasTimeSelection: editorTimeline.hasTimeSelection
+                selectionStartMillis: editorTimeline.selectionStartMillis
+                selectionEndMillis: editorTimeline.selectionEndMillis
+            }
+            Rectangle {
+                visible: !inspectorColumn.showInspector
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                color: Theme.panelRaised
+            }
         }
     }
 

@@ -6,6 +6,7 @@
 #include "echo/audio/prepared_pcm_source.hpp"
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cassert>
 #include <chrono>
 #include <cmath>
@@ -15,6 +16,8 @@
 #include <fstream>
 #include <iostream>
 #include <limits>
+#include <memory>
+#include <numbers>
 #include <span>
 #include <string>
 #include <thread>
@@ -125,6 +128,378 @@ void parity(const AssemblyMixPlan& plan) {
                 < 0.000001F
             );
     assert(stream.position_millis() == stream.duration_millis());
+}
+
+void dialogue_and_scene_inserts(const AssemblyClipSource& clip, const std::filesystem::path& root) {
+    constexpr double sample_rate = 48'000;
+    constexpr double low_hertz = 500;
+    constexpr double high_hertz = 9'000;
+    const auto phase = [](double hertz, std::size_t frame) {
+        return 2 * std::numbers::pi * hertz * static_cast<double>(frame) / sample_rate;
+    };
+    auto wav = constant_wav(0.0F);
+    for (std::size_t frame = 0; frame < static_cast<std::size_t>(sample_rate); ++frame) {
+        const auto sample = static_cast<std::int16_t>(std::lrint(
+            32'767
+            * (0.20 * std::sin(phase(low_hertz, frame)) + 0.40 * std::sin(phase(high_hertz, frame)))
+        ));
+        for (std::size_t channel = 0; channel < 2; ++channel)
+            std::memcpy(wav.data() + 44 + (frame * 2 + channel) * 2, &sample, 2);
+    }
+    const auto input_path = root / "filter-and-de-esser-signal.wav";
+    std::ofstream(input_path, std::ios::binary) << wav;
+    auto signal = clip;
+    signal.path = input_path.string();
+
+    AssemblyMixPlan plan;
+    plan.limiter_enabled = false;
+    plan.buses.resize(1);
+    plan.tracks = {
+        AssemblyTrackMix{.pan_percent = -100, .clips = {signal}, .output_bus_index = 0},
+        AssemblyTrackMix{.pan_percent = 100, .clips = {signal}},
+    };
+    const auto render = [](const AssemblyMixPlan& settings, bool device_blocks) {
+        AssemblyMixer mixer(settings, device_blocks);
+        std::vector<float> samples;
+        for (auto block = mixer.next(); !block.empty(); block = mixer.next())
+            samples.insert(samples.end(), block.begin(), block.end());
+        return samples;
+    };
+    const auto dry = render(plan, false);
+    const auto amplitude = [&](const auto& samples, double hertz) {
+        double sine = 0, cosine = 0;
+        for (std::size_t frame = 38'400; frame < 48'000; ++frame) {
+            sine += samples[frame * 2] * std::sin(phase(hertz, frame));
+            cosine += samples[frame * 2] * std::cos(phase(hertz, frame));
+            assert(samples[frame * 2 + 1] == dry[frame * 2 + 1]);
+        }
+        return std::hypot(sine, cosine);
+    };
+
+    plan.buses[0].inserts = {{true, AssemblyLowPass{2400}}};
+    const auto muffled = render(plan, false);
+    assert(amplitude(muffled, low_hertz) > 0.98 * amplitude(dry, low_hertz));
+    assert(amplitude(muffled, high_hertz) < 0.09 * amplitude(dry, high_hertz));
+    assert(render(plan, true) == muffled);
+
+    plan.buses[0].inserts.clear();
+    plan.tracks[0].inserts = {{true, DeEsserAdjustment{true, 6500, -3300, 900}}};
+    const auto softened = render(plan, false);
+    assert(amplitude(softened, low_hertz) > 0.90 * amplitude(dry, low_hertz));
+    assert(amplitude(softened, high_hertz) < 0.80 * amplitude(dry, high_hertz));
+    assert(render(plan, true) == softened);
+    parity(plan);
+
+    plan.tracks[0].inserts[0].enabled = false;
+    assert(render(plan, true) == dry);
+
+    const auto band = AssemblyDynamicEq{
+        .frequency_hertz = 9000,
+        .q_hundredths = 250,
+        .threshold_centibels = -3500,
+        .range_centibels = -600,
+    };
+    plan.tracks[0].inserts = {{true, band}};
+    const auto cut = render(plan, false);
+    assert(amplitude(cut, high_hertz) < 0.52 * amplitude(dry, high_hertz));
+    assert(amplitude(cut, low_hertz) > 0.99 * amplitude(dry, low_hertz));
+    assert(render(plan, true) == cut);
+    AssemblyMixer retune(plan, true);
+    for (int block = 0; block < 50; ++block)
+        assert(!retune.next().empty());
+    const auto at = retune.position_frames();
+    auto shifted = band;
+    shifted.frequency_hertz = 500;
+    assert(retune.update_dynamics({{false, 0, 0}, shifted}));
+    const auto moved = retune.next();
+    // The previous two lookahead frames and the first frame of the retune
+    // still use the old filter state and gain. Only the affected lane changes.
+    assert(std::ranges::equal(moved.first(6), std::span(cut).subspan(at * 2, 6)));
+    assert(!std::ranges::equal(moved, std::span(cut).subspan(at * 2, moved.size())));
+    for (std::size_t i = 1; i < moved.size(); i += 2)
+        assert(moved[i] == dry[at * 2 + i]);
+    plan.tracks[0].inserts.clear();
+    auto boost = band;
+    boost.range_centibels = 300;
+    plan.buses[0].inserts = {{true, boost}};
+    const auto boosted = render(plan, false);
+    assert(amplitude(boosted, high_hertz) > 1.40 * amplitude(dry, high_hertz));
+    assert(amplitude(boosted, low_hertz) < 1.01 * amplitude(dry, low_hertz));
+    assert(render(plan, true) == boosted);
+    parity(plan);
+}
+
+void same_frame_sidechain(const AssemblyClipSource& clip) {
+    // The key comes after the target in track order. It is silent in the output
+    // and starts at a non-block-aligned frame. Its short gap should not reopen the gain.
+    auto key_first = clip;
+    key_first.timeline_start_millis = 303;
+    key_first.source_end_millis = 297;
+    auto key_second = clip;
+    key_second.timeline_start_millis = 680;
+    key_second.source_end_millis = 370;
+    auto bed_second = clip;
+    bed_second.timeline_start_millis = 1000;
+    auto bed_third = clip;
+    bed_third.timeline_start_millis = 2000;
+    const std::vector bed{clip, bed_second, bed_third};
+    AssemblyMixPlan plan;
+    plan.limiter_enabled = false;
+    plan.buses.resize(1);
+    plan.tracks = {
+        AssemblyTrackMix{.pan_percent = -100, .clips = bed, .output_bus_index = 0},
+        AssemblyTrackMix{.pan_percent = 100, .clips = bed},
+        AssemblyTrackMix{.muted = true, .clips = {key_first, key_second}},
+    };
+    const AssemblySidechainCompressor sidechain{
+        .key_track_index = 2,
+        .threshold_centibels = -3600,
+        .release_millis = 180
+    };
+    const auto render = [](const AssemblyMixPlan& settings, bool device, std::uint64_t start = 0) {
+        AssemblyMixer mixer(settings, device);
+        mixer.seek(start);
+        std::vector<float> result;
+        for (auto block = mixer.next(); !block.empty(); block = mixer.next())
+            result.insert(result.end(), block.begin(), block.end());
+        return result;
+    };
+    const auto dry = render(plan, false);
+    plan.tracks[0].inserts = {{true, sidechain}};
+    const auto ducked = render(plan, false);
+    const auto gain = [&](std::size_t millis) {
+        const auto position = millis * 96;
+        return ducked[position] / dry[position];
+    };
+    assert(gain(302) == 1.0F);
+    assert(gain(550) < 0.51F && gain(670) < 0.52F);
+    assert(gain(2850) > 0.999F);
+    for (std::size_t frame = 0; frame < dry.size() / 2; ++frame) {
+        assert(ducked[frame * 2 + 1] == dry[frame * 2 + 1]);
+        assert(ducked[frame * 2] >= dry[frame * 2] * 0.5011F);
+        if (frame > 0)
+            assert(std::abs(ducked[frame * 2] - ducked[frame * 2 - 2]) < 0.0004F);
+    }
+    assert(render(plan, true) == ducked);
+    plan.tracks[0].inserts.clear();
+    plan.buses[0].inserts = {{true, sidechain}};
+    assert(render(plan, false) == ducked);
+    const auto sought = render(plan, true, 713);
+    assert(std::ranges::equal(sought, std::span(ducked).subspan(713 * 96)));
+    parity(plan);
+
+    plan.render_bus_index = 0;
+    const auto stem = render(plan, false);
+    for (std::size_t frame = 0; frame < stem.size() / 2; ++frame) {
+        assert(stem[frame * 2] == ducked[frame * 2]);
+        assert(stem[frame * 2 + 1] == 0.0F);
+    }
+    plan.render_bus_index.reset();
+    auto disconnected = sidechain;
+    disconnected.key_track_index.reset();
+    plan.buses[0].inserts = {{true, disconnected}};
+    assert(render(plan, false) == dry);
+}
+
+void live_dynamics_meter_follows_device(const AssemblyClipSource& clip) {
+    auto longer = clip;
+    longer.timeline_start_millis = 1000;
+    AssemblyMixPlan plan;
+    plan.limiter_enabled = false;
+    plan.tracks = {
+        AssemblyTrackMix{.clips = {clip, longer}},
+        AssemblyTrackMix{.muted = true, .clips = {clip}}
+    };
+    AssemblySidechainCompressor compressor{
+        .key_track_index = 1,
+        .threshold_centibels = -3800,
+        .reduction_centibels = 600
+    };
+    plan.tracks[0].inserts = {{true, compressor}};
+    AssemblyPlaybackSession session(plan, true, 0, AssemblyPlaybackSession::Mode::Device);
+    const AssemblyInsertAddress address{false, 0, 0};
+    constexpr auto quantum = AssemblyMixer::device_block_frames;
+    std::array<float, quantum * 2> audio{};
+    const auto read = [&] {
+        until([&] { return session.buffered_frames() >= quantum; });
+        assert(session.read(audio.data(), quantum) == quantum);
+    };
+    until([&] { return session.buffered_frames() >= 4096; });
+    assert(!session.dynamics_gain_db(address));
+    for (int block = 0; block < 32; ++block)
+        read();
+    const auto before = session.dynamics_gain_db(address);
+    assert(before && *before < -5.9F && *before > -6.01F);
+    assert(session.begin_dynamics_observation());
+    compressor.reduction_centibels = 0;
+    assert(session.update_dynamics({address, compressor}));
+    float previous = audio.back();
+    constexpr auto max_step = 0.001F;
+    for (int block = 0; block < 20; ++block) {
+        read();
+        for (float sample : audio) {
+            assert(std::isfinite(sample) && std::abs(sample - previous) < max_step);
+            previous = sample;
+        }
+    }
+    const auto after = session.dynamics_gain_db(address);
+    assert(after && std::abs(*after) < 0.01F);
+    const auto changes = session.finish_dynamics_observation();
+    assert(
+        changes.size() == 1 && changes.front().queued_frames <= 4096
+        && changes.front().device_micros >= changes.front().ready_micros
+        && changes.front().ready_micros >= changes.front().processing_micros
+        && changes.front().processing_micros >= changes.front().submitted_micros
+    );
+    compressor.key_track_index = 0;
+    assert(!session.update_dynamics({address, compressor}));
+
+    AssemblyPlaybackSession standby(plan, true, 400, AssemblyPlaybackSession::Mode::StandbyDevice);
+    constexpr auto handoff_reserve = 4096;
+    until([&] { return standby.buffered_frames() >= handoff_reserve; });
+    // Let the warmed producer settle without reads, as while the device still plays A.
+    std::this_thread::sleep_for(std::chrono::milliseconds(40));
+    assert(standby.buffered_frames() == handoff_reserve);
+    constexpr auto handoff = 400 * 48 + 137;
+    assert(standby.read_aligned(audio.data(), quantum, handoff, 1920) == quantum);
+    assert(standby.position_frames() == handoff + quantum);
+    assert(standby.begin_dynamics_observation());
+    compressor.key_track_index = 1;
+    assert(standby.update_dynamics({address, compressor}));
+    for (int block = 0; block < 12; ++block) {
+        until([&] { return standby.buffered_frames() >= quantum; });
+        assert(standby.read(audio.data(), quantum) == quantum);
+    }
+    const auto first_edit = standby.finish_dynamics_observation();
+    assert(first_edit.size() == 1 && first_edit.front().frame <= handoff + handoff_reserve);
+
+    AssemblyPlaybackSession
+        wider_handoff(plan, true, 400, AssemblyPlaybackSession::Mode::StandbyDevice);
+    until([&] {
+        return wider_handoff.read_aligned(audio.data(), quantum, handoff, 4200) == quantum;
+    });
+    assert(wider_handoff.position_frames() == handoff + quantum);
+}
+
+void short_device_blocks(const AssemblyClipSource& clip, const std::filesystem::path& root) {
+    const auto pulse_path = root / "limiter-boundaries.wav";
+    auto input = constant_wav(0.15F);
+    const auto high = constant_wav(0.95F);
+    const auto low = constant_wav(-0.85F);
+    for (const auto frame : {511, 1023, 4095, 4607, 8191, 16383}) {
+        const auto offset = 44 + static_cast<std::size_t>(frame) * 4;
+        input.replace(offset, 4, high, offset, 4);
+        input.replace(offset + 4, 4, low, offset + 4, 4);
+    }
+    std::ofstream(pulse_path, std::ios::binary) << input;
+    auto pulses = clip;
+    pulses.path = pulse_path.string();
+    AssemblyMixPlan plan;
+    plan.render_end_millis = 919;
+    plan.master_gain_centibels = 400;
+    plan.limiter_enabled = true;
+    plan.limiter_ceiling_centibels = -125;
+    plan.buses.resize(1);
+    plan.buses[0].inserts = {{true, AssemblyHighPass{80}}};
+    plan.buses[0].volume_automation = {true, {{0, -100}, {783, 280}, {930, 0}}};
+    plan.tracks = {
+        AssemblyTrackMix{.clips = {clip}},
+        AssemblyTrackMix{.clips = {pulses}, .output_bus_index = 0},
+    };
+    plan.tracks[1].volume_automation = {true, {{0, 0}, {317, -400}, {973, 100}}};
+    const auto decode = [](AssemblyMixer& mixer, std::uint64_t start) {
+        mixer.seek(start);
+        std::vector<float> samples;
+        for (auto block = mixer.next(); !block.empty(); block = mixer.next()) {
+            assert(mixer.position_frames() * 2 == start * 96 + samples.size() + block.size());
+            samples.insert(samples.end(), block.begin(), block.end());
+        }
+        assert(mixer.position_frames() == mixer.frame_count());
+        return samples;
+    };
+    AssemblyMixer export_mixer(plan);
+    AssemblyMixer device_mixer(plan, true);
+    for (const auto start : {0U, 107U, 918U}) {
+        const auto expected = decode(export_mixer, start);
+        assert(!expected.empty());
+        assert(decode(device_mixer, start) == expected);
+    }
+}
+
+void live_device_faders(const AssemblyClipSource& clip) {
+    AssemblyMixPlan plan;
+    plan.limiter_enabled = false;
+    plan.buses.resize(1);
+    plan.tracks = {
+        AssemblyTrackMix{.pan_percent = -100, .clips = {clip}, .output_bus_index = 0},
+        AssemblyTrackMix{.pan_percent = 100, .clips = {clip}},
+    };
+    AssemblyPlaybackSession device(plan, false, 0, AssemblyPlaybackSession::Mode::Device);
+    constexpr auto quantum = AssemblyMixer::device_block_frames;
+    std::array<float, quantum * 2> audio{};
+    const auto read = [&] {
+        until([&] { return device.buffered_frames() >= quantum; });
+        const auto position = device.position_frames();
+        assert(device.read(audio.data(), quantum) == quantum);
+        assert(device.position_frames() == position + quantum);
+    };
+    until([&] { return device.buffered_frames() >= quantum * 4; });
+    read();
+    const auto unchanged = audio[1];
+    auto previous = audio[audio.size() - 2];
+    const auto check_gain = [&](float amplitude) {
+        for (int i = 0; i < 8; ++i) {
+            read();
+            for (std::size_t frame = 0; frame < quantum; ++frame) {
+                assert(audio[frame * 2 + 1] == unchanged);
+                assert(std::abs(audio[frame * 2] - previous) < 0.001F);
+                previous = audio[frame * 2];
+            }
+        }
+        assert(std::abs(previous - unchanged * amplitude) < 0.000001F);
+    };
+    auto controls = assembly_mix_controls(plan);
+    controls.tracks[0].gain_centibels = -600;
+    assert(device.update_mix(controls));
+    check_gain(std::pow(10.0F, -0.3F));
+    controls.buses[0].gain_centibels = -300;
+    assert(device.update_mix(controls));
+    check_gain(std::pow(10.0F, -0.45F));
+    assert(device.update_mix(assembly_mix_controls(plan)));
+    check_gain(1.0F);
+
+    // A live seek near EOF must publish the partial last block to satisfy preroll.
+    constexpr auto tail_millis = 789;
+    constexpr auto tail_frames = (1000 - tail_millis) * 48;
+    device.seek(tail_millis);
+    until([&] { return device.buffered_frames() == tail_frames; });
+    assert(device.position_frames() == tail_millis * 48);
+    for (std::size_t remaining = tail_frames; remaining != 0;) {
+        const auto count = device.read(audio.data(), quantum);
+        assert(count == std::min(remaining, quantum));
+        for (std::size_t i = 0; i < count * 2; ++i)
+            assert(audio[i] == unchanged);
+        remaining -= count;
+    }
+    assert(device.position_frames() == device.output_frame_count());
+
+    AssemblyPlaybackSession standby(plan, false, 400, AssemblyPlaybackSession::Mode::StandbyDevice);
+    // A/B uses a 1,920-frame cushion, even if the new mix starts between device blocks.
+    constexpr auto handoff = 400 * 48 + 137;
+    until([&] { return standby.read_aligned(audio.data(), quantum, handoff, 1920) == quantum; });
+    assert(standby.position_frames() == handoff + quantum);
+    for (const auto sample : audio)
+        assert(sample == unchanged);
+
+    auto preparing_sources = std::make_shared<std::atomic_bool>(true);
+    AssemblyPlaybackSession
+        preparing(plan, false, 0, AssemblyPlaybackSession::Mode::Device, preparing_sources);
+    until([&] { return preparing.buffered_frames() == 20 * quantum; });
+    preparing_sources->store(false);
+    while (preparing.buffered_frames() > 4 * quantum)
+        assert(preparing.read(audio.data(), quantum) == quantum);
+    assert(preparing.read(audio.data(), quantum) == quantum);
+    until([&] { return preparing.buffered_frames() == 4 * quantum; });
 }
 
 void growing_pcm(const std::filesystem::path& root) {
@@ -643,6 +1018,11 @@ int main() {
     AssemblyClipSource clip{.path = source.string(), .source_end_millis = 1000};
     growing_pcm(root);
     live_mixing(clip, root);
+    dialogue_and_scene_inserts(clip, root);
+    same_frame_sidechain(clip);
+    live_dynamics_meter_follows_device(clip);
+    short_device_blocks(clip, root);
+    live_device_faders(clip);
     bus_routing(clip);
     mix_impact(clip);
     effect_tail_impact(clip);

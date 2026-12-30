@@ -74,7 +74,7 @@ ToolBar {
             }
         }
 
-        ComboBox {
+        EchoComboBox {
             visible: toolbar.viewMode === "tape"
             Layout.preferredWidth: 130
             model: [qsTr("Memory tape"),qsTr("Material tape"),qsTr("Original tape")]

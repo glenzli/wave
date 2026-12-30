@@ -21,6 +21,10 @@
 #include "echo/audio/playback.hpp"
 #include "playback_session_handoff.hpp"
 
+namespace echo::audio {
+class AssemblyPlaybackSession;
+}
+
 class PlaybackController : public QObject {
     Q_OBJECT
     Q_PROPERTY(QString errorText READ errorText NOTIFY stateChanged)
@@ -42,10 +46,19 @@ class PlaybackController : public QObject {
     ~PlaybackController() override;
 
     Q_INVOKABLE void play(const QString& path, qint64 startMillis = 0, qint64 endMillis = 0);
-    bool playAssembly(const echo::audio::AssemblyMixPlan& plan, qint64 startMillis = 0);
-    bool switchAssembly(const echo::audio::AssemblyMixPlan& plan);
+    bool playAssembly(
+        const echo::audio::AssemblyMixPlan& plan,
+        qint64 startMillis,
+        std::shared_ptr<const std::atomic_bool> preparingSources
+    );
+    bool switchAssembly(
+        const echo::audio::AssemblyMixPlan& plan,
+        std::shared_ptr<const std::atomic_bool> preparingSources
+    );
     Q_INVOKABLE void cancelAssemblySwitch();
     bool updateAssemblyMix(const echo::audio::AssemblyMixControls& controls);
+    bool updateAssemblyDynamics(const echo::audio::AssemblyDynamicsEdit& edit);
+    Q_INVOKABLE QVariant assemblyDynamicsGainDb(bool bus, int strip, int slot) const;
     QVariantList assemblyTrackPeaks() const {
         return assembly_track_peaks_;
     }
@@ -127,8 +140,10 @@ class PlaybackController : public QObject {
         const QVariantList& editSegments,
         const QVariantList& effectMasks,
         const QVariantMap& creativeVfx,
-        const QVariantMap& spectralRepair = QVariantMap{}
+        const QVariantMap& spectralRepair = QVariantMap{},
+        qint64 initialPositionMillis = 0
     );
+    Q_INVOKABLE bool updateSourceGain(int centibels);
     Q_INVOKABLE bool updateEqualizer(bool enabled, const QVariantList& equalizerBands);
     Q_INVOKABLE bool updateRestoration(const QVariantMap& restoration);
     Q_INVOKABLE bool updateDeHum(const QVariantMap& deHum);
@@ -150,12 +165,21 @@ class PlaybackController : public QObject {
     Q_INVOKABLE void togglePause();
     Q_INVOKABLE void stop();
     Q_INVOKABLE void seek(qint64 millis);
-    // A requested assembly frame keeps live-seek measurements off the preceding audio.
+    // A requested frame keeps live-seek measurements off the preceding audio.
     Q_INVOKABLE void armFirstDeviceReadTiming(qint64 expectedFrame = -1);
     Q_INVOKABLE qint64 firstDeviceReadWallMillis() const;
     Q_INVOKABLE qint64 firstDeviceReadStartFrame() const;
-    Q_INVOKABLE void armAuditionContinuityCheck(qint64 expectedFrame = -1);
+    Q_INVOKABLE void
+    armAuditionContinuityCheck(qint64 expectedFrame = -1, bool captureDevicePeak = false);
+    Q_INVOKABLE qreal auditionDevicePeak() const;
     Q_INVOKABLE QVariantMap finishAuditionContinuityCheck();
+    Q_INVOKABLE bool beginSourceGainObservation();
+    Q_INVOKABLE qint64 sourceGainObservationMicros() const;
+    Q_INVOKABLE QVariantMap finishSourceGainObservation();
+    Q_INVOKABLE bool beginAssemblyFaderObservation(int trackIndex, int busIndex);
+    Q_INVOKABLE QVariantMap finishAssemblyFaderObservation();
+    Q_INVOKABLE bool beginAssemblyDynamicsObservation();
+    Q_INVOKABLE QVariantList finishAssemblyDynamicsObservation();
 
     bool isPlaying() const;
     bool isPaused() const;
@@ -184,11 +208,13 @@ class PlaybackController : public QObject {
         const echo::audio::PlaybackAdjustment& adjustment,
         qint64 startMillis = 0
     );
+    void startPositionUpdates();
     void pumpPosition();
     void fillBuffer(QSpan<float> buffer);
     void publishSession(std::shared_ptr<echo::audio::PlaybackStream> session);
     bool startStream(std::shared_ptr<echo::audio::PlaybackStream> session, qint64 startMillis);
     void checkAssemblySwitch();
+    const echo::audio::AssemblyPlaybackSession* meteredAssembly() const;
 
     std::shared_ptr<echo::audio::PlaybackStream> current_session_;
     std::shared_ptr<AssemblyTransition> assembly_transition_;
@@ -200,7 +226,13 @@ class PlaybackController : public QObject {
     std::atomic<qint64> first_device_read_start_frame_{-1};
     std::atomic<qint64> expected_device_read_frame_{-1};
     std::atomic<bool> check_audition_continuity_{false};
+    std::atomic<bool> capture_audition_device_peak_{false};
+    std::atomic<float> audition_device_peak_{-1.0F};
     std::atomic<qint64> audition_missing_frames_{0};
+    std::atomic<qint64> audition_first_missing_frame_{-1};
+    std::atomic<qint64> audition_last_missing_frame_{-1};
+    std::atomic<qint64> audition_first_missing_micros_{-1};
+    std::atomic<qint64> audition_last_missing_micros_{-1};
     std::atomic<qint64> audition_expected_frame_{-1};
     std::atomic<qint64> audition_first_buffer_{-1};
     std::atomic<qint64> audition_first_read_frames_{0};

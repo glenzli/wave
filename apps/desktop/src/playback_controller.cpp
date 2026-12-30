@@ -15,6 +15,7 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <limits>
 #include <utility>
 
 #include "creative_vfx_projection.hpp"
@@ -23,6 +24,18 @@
 #include "restoration_projection.hpp"
 #include "reverb_projection.hpp"
 #include "space_projection.hpp"
+
+namespace {
+constexpr int kPositionUpdateMillis = 100;
+constexpr int kSourceBufferingUpdateMillis = 8;
+
+void requestPlaybackCue(echo::audio::PlaybackStream& stream, std::uint64_t millis) {
+    if (auto* source = dynamic_cast<echo::audio::PlaybackSession*>(&stream))
+        source->request_seek(millis);
+    else
+        stream.seek(millis);
+}
+} // namespace
 
 class PlaybackController::AssemblyTransition final : public echo::audio::PlaybackStream {
   public:
@@ -163,7 +176,7 @@ class PlaybackController::AssemblyTransition final : public echo::audio::Playbac
 };
 
 PlaybackController::PlaybackController(QObject* parent) : QObject(parent) {
-    position_timer_.setInterval(100);
+    position_timer_.setInterval(kPositionUpdateMillis);
     connect(&position_timer_, &QTimer::timeout, this, &PlaybackController::pumpPosition);
     session_cleanup_timer_.setInterval(100);
     connect(&session_cleanup_timer_, &QTimer::timeout, this, [this] {
@@ -349,7 +362,8 @@ void PlaybackController::playAdjusted(
     const QVariantList& editSegments,
     const QVariantList& effectMasks,
     const QVariantMap& creativeVfxValue,
-    const QVariantMap& spectralRepair
+    const QVariantMap& spectralRepair,
+    qint64 initialPositionMillis
 ) {
     const auto adjustment = PlaybackAdjustmentProjection::fromQml(
         trimStartMillis,
@@ -386,7 +400,108 @@ void PlaybackController::playAdjusted(
         qWarning("invalid playback adjustment");
         return;
     }
-    startSession(path, *adjustment);
+    startSession(path, *adjustment, initialPositionMillis);
+}
+
+bool PlaybackController::updateSourceGain(int centibels) {
+    const auto source = std::dynamic_pointer_cast<echo::audio::PlaybackSession>(current_session_);
+    return source && source->update_source_gain(centibels);
+}
+
+bool PlaybackController::beginSourceGainObservation() {
+    auto* source = dynamic_cast<echo::audio::PlaybackSession*>(current_session_.get());
+    return source && source->begin_source_gain_observation();
+}
+
+qint64 PlaybackController::sourceGainObservationMicros() const {
+    return std::chrono::duration_cast<std::chrono::microseconds>(
+               std::chrono::steady_clock::now().time_since_epoch()
+    )
+        .count();
+}
+
+namespace {
+QVariantMap gainObservationValues(const echo::audio::SourceGainObservation& observation) {
+    QVariantList changes;
+    for (const auto& change : observation.changes) {
+        changes.push_back(
+            QVariantMap{
+                {QStringLiteral("centibels"),
+                 static_cast<int>(std::lround(2000 * std::log10(change.gain_amplitude)))},
+                {QStringLiteral("frame"), static_cast<qint64>(change.source_frame)},
+                {QStringLiteral("processingMicros"), static_cast<qint64>(change.processing_micros)},
+                {QStringLiteral("readyMicros"), static_cast<qint64>(change.ready_micros)},
+                {QStringLiteral("deviceMicros"), static_cast<qint64>(change.device_read_micros)},
+                {QStringLiteral("queuedFrames"), static_cast<qint64>(change.queued_frames)},
+                {QStringLiteral("deviceFrameOffset"),
+                 static_cast<qint64>(change.device_frame_offset)},
+            }
+        );
+    }
+    return {
+        {QStringLiteral("changes"), changes},
+        {QStringLiteral("peak"), observation.peak},
+        {QStringLiteral("maxSampleStep"), observation.max_sample_step},
+        {QStringLiteral("nonfinite"), static_cast<qint64>(observation.nonfinite_samples)},
+    };
+}
+} // namespace
+
+QVariantMap PlaybackController::finishSourceGainObservation() {
+    auto* source = dynamic_cast<echo::audio::PlaybackSession*>(current_session_.get());
+    return source ? gainObservationValues(source->finish_source_gain_observation()) : QVariantMap{};
+}
+
+bool PlaybackController::beginAssemblyFaderObservation(int trackIndex, int busIndex) {
+    auto* assembly = dynamic_cast<echo::audio::AssemblyPlaybackSession*>(current_session_.get());
+    return assembly && trackIndex >= 0 && busIndex >= 0
+           && assembly->begin_fader_observation(
+               static_cast<std::size_t>(trackIndex),
+               static_cast<std::size_t>(busIndex)
+           );
+}
+
+QVariantMap PlaybackController::finishAssemblyFaderObservation() {
+    auto* assembly = dynamic_cast<echo::audio::AssemblyPlaybackSession*>(current_session_.get());
+    if (!assembly)
+        return {};
+    const auto observation = assembly->finish_fader_observation();
+    return {
+        {QStringLiteral("track"), gainObservationValues(observation.track)},
+        {QStringLiteral("bus"), gainObservationValues(observation.bus)},
+    };
+}
+
+bool PlaybackController::beginAssemblyDynamicsObservation() {
+    auto* assembly = dynamic_cast<echo::audio::AssemblyPlaybackSession*>(current_session_.get());
+    return assembly && assembly->begin_dynamics_observation();
+}
+
+QVariantList PlaybackController::finishAssemblyDynamicsObservation() {
+    auto* assembly = dynamic_cast<echo::audio::AssemblyPlaybackSession*>(current_session_.get());
+    QVariantList result;
+    if (!assembly)
+        return result;
+    for (const auto& timing : assembly->finish_dynamics_observation()) {
+        result.push_back(
+            QVariantMap{
+                {QStringLiteral("bus"), timing.address.bus},
+                {QStringLiteral("strip"), static_cast<qsizetype>(timing.address.strip)},
+                {QStringLiteral("slot"), static_cast<qsizetype>(timing.address.slot)},
+                {QStringLiteral("frame"), static_cast<qulonglong>(timing.frame)},
+                {QStringLiteral("queuedFrames"), static_cast<qulonglong>(timing.queued_frames)},
+                {QStringLiteral("submittedMicros"),
+                 static_cast<qlonglong>(timing.submitted_micros)},
+                {QStringLiteral("processingMicros"),
+                 static_cast<qlonglong>(timing.processing_micros)},
+                {QStringLiteral("readyMicros"), static_cast<qlonglong>(timing.ready_micros)},
+                {QStringLiteral("deviceMicros"), static_cast<qlonglong>(timing.device_micros)},
+                {QStringLiteral("deviceFrameOffset"),
+                 static_cast<qulonglong>(timing.device_frame_offset)}
+            }
+        );
+    }
+    return result;
 }
 
 bool PlaybackController::updateRestoration(const QVariantMap& restorationValue) {
@@ -562,7 +677,11 @@ void PlaybackController::startSession(
 ) {
     std::shared_ptr<echo::audio::PlaybackSession> session;
     try {
-        session = std::make_shared<echo::audio::PlaybackSession>(path.toStdString(), adjustment);
+        session = std::make_shared<echo::audio::PlaybackSession>(
+            path.toStdString(),
+            adjustment,
+            echo::audio::PlaybackPipelineOptions{.low_latency_device_buffering = true}
+        );
     } catch (const std::exception& error) {
         qWarning("cannot open %s: %s", qPrintable(path), error.what());
         error_text_ = tr("Could not play this audio. Check that its source is available.");
@@ -575,14 +694,17 @@ void PlaybackController::startSession(
 
 bool PlaybackController::playAssembly(
     const echo::audio::AssemblyMixPlan& plan,
-    qint64 startMillis
+    qint64 startMillis,
+    std::shared_ptr<const std::atomic_bool> preparingSources
 ) {
     try {
         return startStream(
             std::make_shared<echo::audio::AssemblyPlaybackSession>(
                 plan,
                 true,
-                static_cast<std::uint64_t>(std::max<qint64>(0, startMillis))
+                static_cast<std::uint64_t>(std::max<qint64>(0, startMillis)),
+                echo::audio::AssemblyPlaybackSession::Mode::Device,
+                std::move(preparingSources)
             ),
             0
         );
@@ -594,14 +716,23 @@ bool PlaybackController::playAssembly(
     }
 }
 
-bool PlaybackController::switchAssembly(const echo::audio::AssemblyMixPlan& plan) {
+bool PlaybackController::switchAssembly(
+    const echo::audio::AssemblyMixPlan& plan,
+    std::shared_ptr<const std::atomic_bool> preparingSources
+) {
     const auto current =
         std::dynamic_pointer_cast<echo::audio::AssemblyPlaybackSession>(current_session_);
     if (!current || !isPlaying())
         return false;
     try {
         const auto start = current->handoff_start_millis();
-        auto target = std::make_shared<echo::audio::AssemblyPlaybackSession>(plan, true, start);
+        auto target = std::make_shared<echo::audio::AssemblyPlaybackSession>(
+            plan,
+            true,
+            start,
+            echo::audio::AssemblyPlaybackSession::Mode::StandbyDevice,
+            std::move(preparingSources)
+        );
         if (start >= target->duration_millis())
             return false;
         assembly_transition_ = std::make_shared<AssemblyTransition>(current, std::move(target));
@@ -637,7 +768,7 @@ void PlaybackController::checkAssemblySwitch() {
     const bool switched = state == State::Switched;
     if ((switched || seek) && ended_) {
         ended_ = false;
-        position_timer_.start();
+        position_timer_.start(kPositionUpdateMillis);
     }
     if (switched && !seek) {
         first_device_read_wall_millis_.store(transition->switchTime(), std::memory_order_relaxed);
@@ -667,6 +798,29 @@ bool PlaybackController::updateAssemblyMix(const echo::audio::AssemblyMixControl
     return assembly && assembly->update_mix(controls);
 }
 
+bool PlaybackController::updateAssemblyDynamics(const echo::audio::AssemblyDynamicsEdit& edit) {
+    auto* assembly = dynamic_cast<echo::audio::AssemblyPlaybackSession*>(current_session_.get());
+    return assembly && assembly->update_dynamics(edit);
+}
+
+const echo::audio::AssemblyPlaybackSession* PlaybackController::meteredAssembly() const {
+    return assembly_transition_
+               ? assembly_transition_->active().get()
+               : dynamic_cast<const echo::audio::AssemblyPlaybackSession*>(current_session_.get());
+}
+
+QVariant PlaybackController::assemblyDynamicsGainDb(bool bus, int strip, int slot) const {
+    if (strip < 0 || slot < 0 || !isActive())
+        return {};
+    const auto* assembly = meteredAssembly();
+    if (!assembly)
+        return {};
+    const auto gain = assembly->dynamics_gain_db(
+        {bus, static_cast<std::size_t>(strip), static_cast<std::size_t>(slot)}
+    );
+    return gain ? QVariant{*gain} : QVariant{};
+}
+
 bool PlaybackController::startStream(
     std::shared_ptr<echo::audio::PlaybackStream> session,
     qint64 startMillis
@@ -675,7 +829,7 @@ bool PlaybackController::startStream(
     error_text_.clear();
     // Set the destination before the audio callback can borrow the new session.
     if (startMillis > 0)
-        session->seek(static_cast<std::uint64_t>(startMillis));
+        requestPlaybackCue(*session, static_cast<std::uint64_t>(startMillis));
     // Stop its producer before publication. The handoff preserves an old
     // session only while an in-flight callback might still read from it.
     if (current_session_ != nullptr) {
@@ -715,7 +869,7 @@ bool PlaybackController::startStream(
     output_peak_db_ = -70.0;
     gain_reduction_db_ = 0.0;
     limiter_reduction_db_ = 0.0;
-    position_timer_.start();
+    startPositionUpdates();
     emit stateChanged();
     emit meterChanged();
     return true;
@@ -754,11 +908,22 @@ void PlaybackController::fillBuffer(QSpan<float> buffer) {
     const auto expected_frame =
         timing < 0 ? expected_device_read_frame_.load(std::memory_order_relaxed) : -1;
     const auto queued_frames = awaiting_target ? session->buffered_frames() : 0;
-    const std::size_t frames = session->read(buffer.data(), count / channels);
+    const auto unknown_frame = std::numeric_limits<std::uint64_t>::max();
+    auto first_source_frame = unknown_frame;
+    auto* source = timing < 0 || awaiting_target
+                       ? dynamic_cast<echo::audio::PlaybackSession*>(session)
+                       : nullptr;
+    const std::size_t frames =
+        source ? source->read(buffer.data(), count / channels, &first_source_frame)
+               : session->read(buffer.data(), count / channels);
     qint64 first_frame = -1;
     if ((timing < 0 || awaiting_target) && frames != 0) {
-        if (const auto* assembly =
-                dynamic_cast<const echo::audio::AssemblyPlaybackSession*>(session)) {
+        if (first_source_frame != unknown_frame) {
+            first_frame = static_cast<qint64>(first_source_frame);
+        } else if (
+            const auto* assembly =
+                dynamic_cast<const echo::audio::AssemblyPlaybackSession*>(session)
+        ) {
             const auto end = assembly->position_frames();
             if (end >= frames)
                 first_frame = static_cast<qint64>(end - frames);
@@ -770,7 +935,7 @@ void PlaybackController::fillBuffer(QSpan<float> buffer) {
             audition_first_buffer_.store(queued_frames, std::memory_order_relaxed);
             audition_first_read_frames_.store(frames, std::memory_order_relaxed);
         }
-        if (probe_target >= 0 && (!awaiting_target || first_target_read)) {
+        if (!awaiting_target || first_target_read) {
             const auto now = std::chrono::duration_cast<std::chrono::microseconds>(
                                  std::chrono::steady_clock::now().time_since_epoch()
             )
@@ -789,10 +954,29 @@ void PlaybackController::fillBuffer(QSpan<float> buffer) {
         if (frames < count / channels && !session->is_ended()) {
             auto& missing = awaiting_target && !first_target_read ? audition_waiting_frames_
                                                                   : audition_missing_frames_;
-            missing.fetch_add(
+            const auto previous = missing.fetch_add(
                 static_cast<qint64>(count / channels - frames),
                 std::memory_order_relaxed
             );
+            if (!awaiting_target || first_target_read) {
+                if (const auto* assembly =
+                        dynamic_cast<const echo::audio::AssemblyPlaybackSession*>(session)) {
+                    const auto next = static_cast<qint64>(assembly->position_frames());
+                    const auto micros = sourceGainObservationMicros();
+                    if (!previous) {
+                        audition_first_missing_frame_.store(next, std::memory_order_relaxed);
+                        audition_first_missing_micros_.store(micros, std::memory_order_relaxed);
+                    }
+                    audition_last_missing_frame_.store(next, std::memory_order_relaxed);
+                    audition_last_missing_micros_.store(micros, std::memory_order_relaxed);
+                }
+            }
+        }
+        if (frames != 0 && capture_audition_device_peak_.load(std::memory_order_relaxed)) {
+            float peak = 0.0F;
+            for (std::size_t i = 0; i < frames * channels; ++i)
+                peak = std::max(peak, std::abs(buffer[static_cast<qsizetype>(i)]));
+            audition_device_peak_.store(peak, std::memory_order_relaxed);
         }
     }
     if (timing < 0 && frames != 0) {
@@ -816,6 +1000,7 @@ void PlaybackController::togglePause() {
     if (session->is_paused()) {
         session->resume();
         sink_->resume();
+        startPositionUpdates();
     } else {
         sink_->suspend();
         session->pause();
@@ -857,7 +1042,9 @@ void PlaybackController::seek(qint64 millis) {
             emit positionChanged();
         return;
     }
-    current_session_->seek(target);
+    requestPlaybackCue(*current_session_, target);
+    if (isPlaying() && dynamic_cast<echo::audio::PlaybackSession*>(current_session_.get()))
+        startPositionUpdates();
     emit positionChanged();
 }
 
@@ -880,8 +1067,12 @@ qint64 PlaybackController::firstDeviceReadStartFrame() const {
     return first_device_read_start_frame_.load(std::memory_order_relaxed);
 }
 
-void PlaybackController::armAuditionContinuityCheck(qint64 expectedFrame) {
+void PlaybackController::armAuditionContinuityCheck(qint64 expectedFrame, bool captureDevicePeak) {
     audition_missing_frames_.store(0, std::memory_order_relaxed);
+    audition_first_missing_frame_.store(-1, std::memory_order_relaxed);
+    audition_last_missing_frame_.store(-1, std::memory_order_relaxed);
+    audition_first_missing_micros_.store(-1, std::memory_order_relaxed);
+    audition_last_missing_micros_.store(-1, std::memory_order_relaxed);
     audition_expected_frame_.store(expectedFrame, std::memory_order_relaxed);
     audition_first_buffer_.store(-1, std::memory_order_relaxed);
     audition_first_read_frames_.store(0, std::memory_order_relaxed);
@@ -890,7 +1081,13 @@ void PlaybackController::armAuditionContinuityCheck(qint64 expectedFrame) {
     audition_max_callback_gap_micros_.store(0, std::memory_order_relaxed);
     audition_max_frame_delta_ = 0;
     audition_switches_ = 0;
+    audition_device_peak_.store(-1.0F, std::memory_order_relaxed);
+    capture_audition_device_peak_.store(captureDevicePeak, std::memory_order_relaxed);
     check_audition_continuity_.store(true, std::memory_order_release);
+}
+
+qreal PlaybackController::auditionDevicePeak() const {
+    return audition_device_peak_.load(std::memory_order_relaxed);
 }
 
 QVariantMap PlaybackController::finishAuditionContinuityCheck() {
@@ -898,6 +1095,14 @@ QVariantMap PlaybackController::finishAuditionContinuityCheck() {
     return {
         {QStringLiteral("missing_frames"),
          audition_missing_frames_.load(std::memory_order_relaxed)},
+        {QStringLiteral("first_missing_frame"),
+         audition_first_missing_frame_.load(std::memory_order_relaxed)},
+        {QStringLiteral("last_missing_frame"),
+         audition_last_missing_frame_.load(std::memory_order_relaxed)},
+        {QStringLiteral("first_missing_micros"),
+         audition_first_missing_micros_.load(std::memory_order_relaxed)},
+        {QStringLiteral("last_missing_micros"),
+         audition_last_missing_micros_.load(std::memory_order_relaxed)},
         {QStringLiteral("waiting_frames"),
          audition_waiting_frames_.load(std::memory_order_relaxed)},
         {QStringLiteral("first_buffered_frames"),
@@ -981,6 +1186,12 @@ void PlaybackController::setVolume(qreal volume) {
     emit volumeChanged();
 }
 
+void PlaybackController::startPositionUpdates() {
+    const bool waitingForSource =
+        dynamic_cast<echo::audio::PlaybackSession*>(current_session_.get()) && isBuffering();
+    position_timer_.start(waitingForSource ? kSourceBufferingUpdateMillis : kPositionUpdateMillis);
+}
+
 void PlaybackController::pumpPosition() {
     const auto session = current_session_;
     if (session && !session->error().empty()) {
@@ -991,12 +1202,16 @@ void PlaybackController::pumpPosition() {
         stop();
         return;
     }
+    if (position_timer_.interval() == kSourceBufferingUpdateMillis) {
+        // Release the paused reference picture as soon as audio is ready.
+        // The ordinary playhead and meter cadence resumes after this wait.
+        if (isBuffering() && !session->is_stopped())
+            return;
+        position_timer_.setInterval(kPositionUpdateMillis);
+    }
     if (session != nullptr) {
         QVariantList track_peaks;
-        const auto assembly =
-            assembly_transition_
-                ? assembly_transition_->active()
-                : std::dynamic_pointer_cast<echo::audio::AssemblyPlaybackSession>(session);
+        const auto* assembly = meteredAssembly();
         if (assembly) {
             const auto peaks = assembly->track_peaks();
             for (std::size_t i = 0; i < assembly->track_count(); ++i)
@@ -1007,7 +1222,7 @@ void PlaybackController::pumpPosition() {
                     }
                 );
         }
-        const echo::audio::PlaybackMeterSnapshot snapshot = session->meter_snapshot();
+        const auto snapshot = assembly ? assembly->meter_snapshot() : session->meter_snapshot();
         const bool changed =
             std::abs(momentary_lufs_ - snapshot.momentary_lufs) > 0.05
             || std::abs(output_peak_db_ - snapshot.output_peak_dbfs) > 0.05

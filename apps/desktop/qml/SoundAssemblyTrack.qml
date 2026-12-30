@@ -32,6 +32,7 @@ Rectangle {
     property point clipWindow: Qt.point(0, -1)
     readonly property string clipOrder: track.clips.map(clip => clip.id).join(",")
     readonly property color trackColor: Theme.assemblyTrackColors[Math.max(0, trackIndex) % 8]
+    readonly property int insertCount: (track.inserts || []).length
     readonly property var crossfades: Editing.crossfadeOverlays(track.clips)
     readonly property real laneViewportWidth: Math.max(0, viewportWidth - headerWidth)
     signal sourceDropped(var asset, int trackIndex, real positionMillis)
@@ -40,6 +41,7 @@ Rectangle {
     signal trackPreviewRequested(int trackIndex, string key, var value)
     signal trackMixResetRequested(int trackIndex)
     signal trackMixerRequested(int trackIndex)
+    signal trackEffectsRequested(int trackIndex)
     signal volumeAutomationRequested()
     signal trackDeleteRequested(int trackIndex)
     signal clipSelected(int trackIndex, string clipId, int modifiers, bool preserve)
@@ -72,7 +74,7 @@ Rectangle {
     function updateClipWindowForGesture(): void {
         // Batch the large number of admission bindings on dense lanes. Sparse
         // lanes can update in place as they scroll in and out vertically.
-        if (track.clips.length > 128)
+        if ((track?.clips?.length ?? 0) > 128)
             Qt.callLater(updateClipWindow);
         else
             updateClipWindow();
@@ -227,6 +229,10 @@ Rectangle {
             anchors.fill: parent
             acceptedButtons: Qt.LeftButton | Qt.RightButton
             onPressed: mouse => mouse.accepted = true
+            onClicked: mouse => {
+                if (mouse.button === Qt.RightButton)
+                    trackMenu.popup();
+            }
         }
         ColumnLayout {
             anchors.fill: parent
@@ -247,6 +253,8 @@ Rectangle {
                     text: trackRow.track.name
                     maximumLength: 80
                     padding: 3
+                    clip: true
+                    color: activeFocus ? Theme.textPrimary : Theme.transparent
                     font.pixelSize: Theme.fontReading
                     font.weight: Font.DemiBold
                     background: Rectangle {
@@ -255,6 +263,18 @@ Rectangle {
                         border.color: Theme.focusRing
                         radius: Theme.compactControlRadius
                     }
+                    Text {
+                        anchors.fill: parent
+                        anchors.leftMargin: trackTitle.leftPadding
+                        anchors.rightMargin: trackTitle.rightPadding
+                        visible: !trackTitle.activeFocus
+                        text: trackTitle.text
+                        color: Theme.textPrimary
+                        font: trackTitle.font
+                        renderType: Theme.controlTextRenderType
+                        elide: Text.ElideRight
+                        verticalAlignment: Text.AlignVCenter
+                    }
                     onEditingFinished: {
                         if (text.trim().length > 0 && text.trim() !== trackRow.track.name)
                             trackRow.trackValueRequested(trackRow.trackIndex, "name", text.trim());
@@ -262,12 +282,29 @@ Rectangle {
                             text = trackRow.track.name;
                     }
                 }
+                EchoButton {
+                    id: trackEffects
+                    objectName: "trackEffectsButton"
+                    compact: true
+                    ghost: true
+                    selected: trackRow.insertCount > 0
+                    Layout.preferredHeight: Theme.smallControlHeight
+                    horizontalPadding: 6
+                    text: trackRow.insertCount ? qsTr("FX %1").arg(trackRow.insertCount) : qsTr("FX")
+                    Accessible.name: qsTr("Effects on %1").arg(trackRow.track.name)
+                    EchoToolTip { hovered: trackEffects.hovered; text: trackEffects.Accessible.name }
+                    onClicked: trackRow.trackEffectsRequested(trackRow.trackIndex)
+                }
                 EchoIconButton {
-                    buttonSize: 22
+                    id: trackActions
+                    objectName: "trackActionsButton"
+                    buttonSize: Theme.smallControlHeight
                     iconSize: 14
                     source: "qrc:/EchoDesktop/icons/more-horizontal.svg"
                     toolTipText: qsTr("Track actions")
-                    onClicked: trackMenu.popup()
+                    focusPolicy: Qt.TabFocus
+                    selected: trackMenu.opened
+                    onClicked: trackMenu.popupBelow(trackActions, true)
                 }
             }
             RowLayout {
@@ -276,40 +313,26 @@ Rectangle {
                     model: [
                         {
                             key: "muted",
-                            label: qsTr("M"),
+                            icon: "qrc:/EchoDesktop/icons/speaker-muted.svg",
                             hint: qsTr("Mute track")
                         },
                         {
                             key: "solo",
-                            label: qsTr("S"),
+                            icon: "qrc:/EchoDesktop/icons/headphones.svg",
                             hint: qsTr("Solo track")
                         }
                     ]
-                    delegate: Button {
+                    delegate: EchoIconButton {
                         required property var modelData
-                        implicitWidth: 27
-                        implicitHeight: 24
-                        text: modelData.label
+                        objectName: "track-" + modelData.key + "-" + trackRow.trackIndex
+                        buttonSize: Theme.smallControlHeight
+                        source: modelData.icon
+                        toolTipText: modelData.hint
+                        focusPolicy: Qt.TabFocus
                         checkable: true
                         checked: trackRow.track[modelData.key]
+                        primary: checked
                         onClicked: trackRow.trackValueRequested(trackRow.trackIndex, modelData.key, checked)
-                        background: Rectangle {
-                            radius: 4
-                            color: parent.checked ? Qt.alpha(trackRow.trackColor, 0.24) : Theme.controlQuiet
-                            border.width: 1
-                            border.color: parent.checked ? trackRow.trackColor : Theme.border
-                        }
-                        contentItem: Text {
-                            text: parent.text
-                            color: Theme.textPrimary
-                            font.pixelSize: 10
-                            font.weight: Font.DemiBold
-                            horizontalAlignment: Text.AlignHCenter
-                            verticalAlignment: Text.AlignVCenter
-                        }
-                        ToolTip.visible: hovered
-                        ToolTip.text: modelData.hint
-                        Accessible.name: modelData.hint
                     }
                 }
                 EchoStereoMeter {
@@ -324,12 +347,16 @@ Rectangle {
                 Layout.preferredHeight: 22
                 label: qsTr("Gain")
                 labelWidth: 26
-                valueWidth: 60
+                labelPixelSize: Theme.fontSection
+                valueWidth: 64
                 from: -2400
                 to: 1200
                 stepSize: 50
                 value: trackRow.track.gainCentibels
-                valueText: (value / 100).toFixed(1) + " dB"
+                valueText: (value / 100).toFixed(value % 10 === 0 ? 1 : 2) + " dB"
+                valueEditable: true
+                inputScale: 100
+                inputDecimals: 2
                 showNeutralMarker: true
                 neutralValue: 0
                 property bool dragging: false
@@ -352,12 +379,14 @@ Rectangle {
                 Layout.preferredHeight: 22
                 label: qsTr("Pan")
                 labelWidth: 26
-                valueWidth: 60
+                labelPixelSize: Theme.fontSection
+                valueWidth: 64
                 from: -100
                 to: 100
                 stepSize: 1
                 value: trackRow.track.panPercent
                 valueText: value === 0 ? qsTr("Center") : (value < 0 ? "L " : "R ") + Math.abs(value)
+                valueEditable: true
                 showNeutralMarker: true
                 neutralValue: 0
                 property bool dragging: false
@@ -375,24 +404,36 @@ Rectangle {
                 accessibleName: qsTr("Track pan")
             }
         }
-        Menu {
+        EchoMenu {
             id: trackMenu
-            MenuItem {
+            objectName: "trackCommandMenu"
+            EchoMenuItem {
                 text: qsTr("Open track mixer")
+                icon.source: "qrc:/EchoDesktop/icons/tune.svg"
                 onTriggered: trackRow.trackMixerRequested(trackRow.trackIndex)
             }
-            MenuItem {
+            EchoMenuItem {
+                text: qsTr("Track effects")
+                icon.source: "qrc:/EchoDesktop/icons/equalizer.svg"
+                onTriggered: trackRow.trackEffectsRequested(trackRow.trackIndex)
+            }
+            EchoMenuItem {
                 text: qsTr("Volume automation")
+                icon.source: "qrc:/EchoDesktop/icons/fade-equal-power.svg"
                 onTriggered: trackRow.volumeAutomationRequested()
             }
-            MenuItem {
+            EchoMenuSeparator {}
+            EchoMenuItem {
                 text: qsTr("Reset track mix")
+                icon.source: "qrc:/EchoDesktop/icons/reset-all.svg"
                 onTriggered: {
                     trackRow.trackMixResetRequested(trackRow.trackIndex);
                 }
             }
-            MenuItem {
+            EchoMenuItem {
                 text: qsTr("Delete track")
+                icon.source: "qrc:/EchoDesktop/icons/clear-selection.svg"
+                destructive: true
                 enabled: trackRow.canDeleteTrack
                 onTriggered: trackRow.trackDeleteRequested(trackRow.trackIndex)
             }

@@ -93,8 +93,9 @@ pub use spectrogram_artifact::{
     load_or_build_spectrogram,
 };
 pub use waveform_artifact::{
-    WaveformArtifact, WaveformArtifactLevel, WaveformArtifactPayload, build_and_cache_waveform,
-    load_or_build_memory_waveform, load_or_build_waveform,
+    PreparedAssetWaveform, WaveformArtifact, WaveformArtifactLevel, WaveformArtifactPayload,
+    build_and_cache_waveform, load_or_build_memory_waveform, load_or_build_waveform,
+    prepare_asset_waveform,
 };
 pub use worker::{WorkerConfig, WorkerPool};
 

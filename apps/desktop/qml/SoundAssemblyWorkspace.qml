@@ -86,6 +86,8 @@ Rectangle {
     property bool sourcesVisible: false
     property bool inspectorVisible: true
     property bool inspectorSpaceAvailable: true
+    property real videoReferenceHeight: 0
+    readonly property alias videoReferenceHost: videoHost
     property bool waveActionsEnabled: true
     property bool markersVisible: false
     property bool mixerVisible: false
@@ -114,16 +116,44 @@ Rectangle {
     readonly property var previewBounds: previewBoundsFor(document)
     readonly property real previewRangeStart: previewBounds.start
     readonly property real previewRangeEnd: previewBounds.end
+    onPreviewRangeStartChanged: stopInsertAudition()
+    onPreviewRangeEndChanged: stopInsertAudition()
     readonly property string previewKey: authoredJson(document) + "|" + previewRangeStart + ":" + previewRangeEnd
     property bool publishingLiveMix: false
-    onPreviewKeyChanged: { if (playbackOwned && !publishingLiveMix) stopPlayback(); }
+    onPreviewKeyChanged: if (playbackOwned && !publishingLiveMix) stopPlayback()
+    property int insertAuditionIndex: -1
+    property var insertAuditionPair: null
+    readonly property bool insertAuditionActive: !!insertAudition.firstRole
+    readonly property string insertAuditionRole: insertAudition.playingRole
+    readonly property bool insertAuditionPreparing: insertAudition.preparing || !!insertAudition.switchingRole
+    readonly property bool insertAuditionSwitching: insertAuditionActive
+        && (!!insertAudition.switchingRole || !insertAudition.playingRole)
+    readonly property var mixMeterPlayer: insertAuditionActive ? materialPlayer : playbackOwned ? player : null
+    readonly property var trackMeterPeaks: mixMeterPlayer?.playing ? mixMeterPlayer.assemblyTrackPeaks : []
+    WaveHandoffMixAudition {
+        id: insertAudition
+        renderer: waveProposalMix
+        transport: materialPlayer
+        onFailed: message => workspace.presentError(message)
+        onFirstRoleChanged: if (!firstRole) {
+            workspace.insertAuditionIndex = -1;
+            workspace.insertAuditionPair = null;
+        }
+        onTimelineMillisChanged: {
+            if (playingRole && transport.active && workspace.visible) {
+                workspace.playheadMillis = timelineMillis;
+                if (workspace.followPlayback)
+                    Qt.callLater(workspace.revealPlaybackPosition);
+            }
+        }
+    }
     property real previewStartMillis: 0
     readonly property bool previewCurrent: soundAssemblyController.hasPreview && previewDocumentJson === previewKey
     readonly property bool transportBusy: soundAssemblyController.running && !soundAssemblyController.preparingPlayback
     readonly property bool previewBuffering: playbackOwned && player.playing && player.buffering
     readonly property real scrollPosition: timelineFlick.contentX
     readonly property real laneViewportWidth: Math.max(1, timelineFlick.width - trackHeaderWidth)
-    signal editClipRequested(var asset, var revision, string clipId)
+    signal editClipRequested(var asset, var revision, string clipId, bool openEffects)
     signal memoryOpened(string assemblyId)
     signal voxDubbingRequested()
     signal rhythmCueRequested()
@@ -319,10 +349,10 @@ Rectangle {
         }
     }
 
-    function historySnapshot(): var {
+    function historySnapshot(dynamics = null): var {
         const content = copyAssembly(document);
         for (const key of ["revisionId", "revisionNumber", "createdAtMillis"]) delete content[key];
-        return {document: content, selection: timelineSelection(), playhead: playheadMillis};
+        return {document: content, selection: timelineSelection(), playhead: playheadMillis, dynamics};
     }
 
     function timelineSelection(): var {
@@ -374,9 +404,9 @@ Rectangle {
         loadRevision(backend.soundAssembly(document.id));
     }
 
-    function pushUndo(): void {
+    function pushUndo(dynamics = null): void {
         const next = undoStack.slice();
-        next.push(historySnapshot());
+        next.push(historySnapshot(dynamics));
         if (next.length > 80)
             next.shift();
         undoStack = next;
@@ -400,6 +430,7 @@ Rectangle {
     }
 
     function publishDocument(next: var, placementChanged = false): void {
+        stopInsertAudition();
         const bounds = placementChanged ? null : previewBoundsFor(next);
         const live = !!bounds && previewCurrent && bounds.start === previewRangeStart && bounds.end === previewRangeEnd
                      && soundAssemblyController.updatePreviewMix(next, playbackOwned && player.active);
@@ -412,9 +443,82 @@ Rectangle {
 
     function previewTrackValue(trackIndex: int, key: string, value: var): void {
         if (processing || !previewCurrent || !playbackOwned || !player.active) return;
+        if (key === "gainCentibels") {
+            previewFaderGain(tracks[trackIndex]?.id || "", false, value);
+            return;
+        }
         const next = copyAssembly(document);
         next.tracks[trackIndex][key] = value;
         soundAssemblyController.updatePreviewMix(next, true);
+    }
+
+    function previewFaderGain(stripId: string, bus: bool, value: int): void {
+        if (!processing && previewCurrent && playbackOwned && player.active && stripId)
+            soundAssemblyController.previewFaderGain(stripId, bus, value);
+    }
+
+    function documentWithInsert(value: var, address: var, replacement: var): var {
+        const key = address.bus ? "buses" : "tracks";
+        const strips = value[key].slice();
+        const stripIndex = strips.findIndex(strip => strip.id === address.stripId);
+        const strip = strips[stripIndex];
+        if (!strip?.inserts?.[address.slot]) return null;
+        const inserts = strip.inserts.slice();
+        inserts[address.slot] = replacement;
+        strips[stripIndex] = Object.assign({}, strip, {inserts});
+        return Object.assign({}, value, {[key]: strips});
+    }
+
+    function updateDynamicsPreview(address: var, node: var, commit: bool): bool {
+        if (insertAuditionActive) {
+            const pair = insertAuditionPair;
+            if (!pair || insertAuditionSwitching || pair.bus !== address.bus
+                || pair.stripId !== address.stripId || pair.slot !== address.slot)
+                return false;
+            const audible = insertAuditionRole === "candidate" && materialPlayer.active;
+            if (!commit && !audible) return false;
+            const alternate = insertAudition.firstRole === "original";
+            if (!waveProposalMix.editPreviewDynamics(address.stripId, address.bus,
+                    address.slot, node, alternate, commit, audible))
+                return false;
+            if (commit) pair.wet = documentWithInsert(pair.wet, address, node);
+            return true;
+        }
+        if (!previewCurrent || (!commit && !(playbackOwned && player.active)))
+            return false;
+        return soundAssemblyController.editPreviewDynamics(address.stripId, address.bus,
+            address.slot, node, false, commit, playbackOwned && player.active);
+    }
+
+    function previewDynamicsInsert(bus: bool, stripId: string, slot: int, node: var): void {
+        updateDynamicsPreview({bus, stripId, slot}, node, false);
+    }
+
+    function publishDynamicsDocument(next: var, address: var): void {
+        const strips = address.bus ? next.buses : next.tracks;
+        const node = strips.find(strip => strip.id === address.stripId)?.inserts?.[address.slot];
+        if (!node || !updateDynamicsPreview(address, node, true)) {
+            publishDocument(next);
+            return;
+        }
+        publishingLiveMix = !insertAuditionActive;
+        document = next;
+        if (publishingLiveMix) previewDocumentJson = previewKey;
+        publishingLiveMix = false;
+    }
+
+    function editDynamicsInsert(bus: bool, stripId: string, slot: int, node: var): void {
+        if (!hasDocument || processing) return;
+        const address = {bus, stripId, slot};
+        const next = documentWithInsert(document, address, node);
+        if (!next) return;
+        if (authoredJson(next) === authoredJson(document)) {
+            updateDynamicsPreview(address, node, true);
+            return;
+        }
+        pushUndo(address);
+        publishDynamicsDocument(next, address);
+        dirty = authoredJson(document) !== savedDocumentJson;
     }
 
     function markerRange(value: var, id: string): var {
@@ -514,7 +618,7 @@ Rectangle {
         const previous = undoStack.slice();
         const target = previous.pop();
         const future = redoStack.slice();
-        future.push(historySnapshot());
+        future.push(historySnapshot(target.dynamics));
         undoStack = previous;
         redoStack = future;
         restoreHistorySnapshot(target);
@@ -527,7 +631,7 @@ Rectangle {
         const future = redoStack.slice();
         const target = future.pop();
         const previous = undoStack.slice();
-        previous.push(historySnapshot());
+        previous.push(historySnapshot(target.dynamics));
         undoStack = previous;
         redoStack = future;
         restoreHistorySnapshot(target);
@@ -536,7 +640,9 @@ Rectangle {
     function restoreHistorySnapshot(target: var): void {
         // Recover a cursor clamped by a shortening edit without moving a cursor that the user has since repositioned.
         const restorePlayhead = playheadMillis === durationMillis && target.playhead > playheadMillis;
-        publishDocument(withSavedRevisionBase(target.document));
+        const next = withSavedRevisionBase(target.document);
+        if (target.dynamics) publishDynamicsDocument(next, target.dynamics);
+        else publishDocument(next);
         restoreTimelineSelection(target.selection);
         if (restorePlayhead) seekTo(target.playhead);
         dirty = authoredJson(document) !== savedDocumentJson;
@@ -573,7 +679,9 @@ Rectangle {
         rememberRevisionBase(saved);
         const checkpoint = copyAssembly(saved);
         playbackPreparationStage("publishRevision");
-        publishDocument(checkpoint);
+        // A recovery checkpoint keeps the already-auditioned draft's content.
+        if (insertAuditionActive) document = checkpoint;
+        else publishDocument(checkpoint);
         playbackPreparationStage("updateSavedState");
         savedDocumentJson = authoredJson(document);
         dirty = false;
@@ -601,6 +709,7 @@ Rectangle {
 
     function preview(): void {
         commitFocusedInput();
+        stopInsertAudition();
         materialPlayer.stop();
         const revision = dirty ? saveRevision() : document;
         if (revision) preparePlayback(revision);
@@ -650,7 +759,7 @@ Rectangle {
         const asset = sourceAsset(clip);
         return asset ? SoundSemantics.sourceTitle(asset) : qsTr("Unavailable source");
     }
-    function openClipEditor(): void {
+    function openClipEditor(openEffects = false): void {
         commitFocusedInput();
         if (!selectedClip)
             return;
@@ -666,13 +775,14 @@ Rectangle {
         for (const key of Object.keys(source))
             asset[key] = source[key];
         asset.adjustmentRevision = source.adjustmentRevisionId;
-        editClipRequested(asset, clone(revision), clipId);
+        editClipRequested(asset, clone(revision), clipId, openEffects);
     }
     function acceptClipRevision(revision: var): void {
         publishSavedRevision(clone(revision));
         refreshAssemblies();
     }
     function publishSavedRevision(revision: var): void {
+        stopInsertAudition();
         pushUndo();
         rememberRevisionBase(revision);
         // This is the caller's private JS snapshot. Existing authored tracks can
@@ -805,6 +915,17 @@ Rectangle {
         mixerVisible = true;
         if (!inspectorSpaceAvailable)
             inspectorSpaceRequested();
+    }
+
+    function openTrackEffects(trackIndex: int): void {
+        if (processing || !tracks[trackIndex])
+            return;
+        const trackId = tracks[trackIndex].id;
+        openTrackMixer(trackIndex);
+        Qt.callLater(() => {
+            if (mixInspector.visible && mixInspector.stripId === trackId)
+                mixInspector.showEffectChain();
+        });
     }
 
     function setTrackOutput(trackIndex: int, busId: string): void {
@@ -1159,7 +1280,48 @@ Rectangle {
         return true;
     }
 
+    function auditionInsert(role: string, bus: bool, stripId: string, index: int): void {
+        commitFocusedInput();
+        if (!hasDocument || processing || previewRangeStart >= previewRangeEnd)
+            return;
+        let pair = insertAuditionPair;
+        if (!pair) {
+            stopTransport();
+            materialPlayer.stop();
+            let wet = document;
+            if (dirty) {
+                const authored = Object.assign({}, document, savedRevisionBase);
+                delete authored.clipSources;
+                wet = backend.resolveSoundAssemblyDraft(authored);
+                if (wet.error) {
+                    presentError(wet.error);
+                    return;
+                }
+            }
+            const key = bus ? "buses" : "tracks";
+            const strips = wet[key].slice();
+            const stripIndex = strips.findIndex(item => item.id === stripId);
+            const strip = strips[stripIndex];
+            if (!strip?.inserts?.[index]?.enabled) return;
+            const inserts = strip.inserts.slice();
+            inserts[index] = Object.assign({}, inserts[index], {enabled: false});
+            strips[stripIndex] = Object.assign({}, strip, {inserts});
+            pair = {dry: Object.assign({}, wet, {[key]: strips}), wet, bus, stripId, slot: index};
+        }
+        insertAudition.play(role, pair.dry, pair.wet, previewRangeStart, previewRangeEnd,
+            previewRangeEnd, playheadMillis);
+        if (insertAuditionActive) {
+            insertAuditionPair = pair;
+            insertAuditionIndex = index;
+        }
+    }
+
+    function stopInsertAudition(): void {
+        if (insertAuditionActive) insertAudition.stop();
+    }
+
     function stopPlayback(): void {
+        stopInsertAudition();
         const owned = playbackOwned;
         playbackOwned = false;
         if (owned) player.stop();
@@ -1173,6 +1335,10 @@ Rectangle {
     }
     function togglePlayback(): void {
         commitFocusedInput();
+        if (insertAuditionActive) {
+            stopInsertAudition();
+            return;
+        }
         if (transportBusy) {
             pendingPreviewJson = "";
             soundAssemblyController.cancel();
@@ -1199,6 +1365,12 @@ Rectangle {
     }
     function seekTo(position: real): void {
         playheadMillis = Editing.clamp(Math.round(position), 0, durationMillis);
+        if (insertAuditionActive) {
+            if (playheadMillis >= previewRangeStart && playheadMillis < previewRangeEnd)
+                insertAudition.seek(playheadMillis - previewRangeStart);
+            else
+                stopInsertAudition();
+        }
         if (pendingPreviewJson === previewKey && soundAssemblyController.running)
             previewStartMillis = playheadMillis < previewRangeStart || playheadMillis >= previewRangeEnd ? previewRangeStart : playheadMillis;
         if (playbackOwned && previewCurrent && player.active)
@@ -1209,7 +1381,9 @@ Rectangle {
             0, Math.max(0, timelineWidth - laneViewportWidth));
     }
     function revealPlaybackPosition(): void {
-        if (!visible || !followPlayback || !playbackOwned || !previewCurrent || !player.playing)
+        if (!visible || !followPlayback
+            || !(insertAuditionActive && materialPlayer.playing
+                || playbackOwned && previewCurrent && player.playing))
             return;
         const x = laneXAtTime(playheadMillis);
         if (x < timelineFlick.contentX || x > timelineFlick.contentX + laneViewportWidth - 50)
@@ -1338,47 +1512,63 @@ Rectangle {
         event.accepted = true;
     }
 
-    Menu {
+    EchoMenu {
         id: clipMenu
-        MenuItem {
+        EchoMenuItem {
             text: qsTr("Edit this clip’s sound")
+            icon.source: "qrc:/EchoDesktop/icons/edit.svg"
             onTriggered: workspace.openClipEditor()
         }
-        MenuSeparator {}
-        MenuItem {
+        EchoMenuItem {
+            text: qsTr("Clip effects…")
+            icon.source: "qrc:/EchoDesktop/icons/equalizer.svg"
+            enabled: !!workspace.selectedClip && !workspace.processing
+            onTriggered: workspace.openClipEditor(true)
+        }
+        EchoMenuSeparator {}
+        EchoMenuItem {
             text: qsTr("Split at playhead")
+            icon.source: "qrc:/EchoDesktop/icons/scissors.svg"
             onTriggered: workspace.splitSelectedClip()
         }
-        MenuItem { text: qsTr("Copy clips"); enabled: workspace.selectionCount > 0; onTriggered: workspace.copySelectedClips() }
-        MenuItem { text: qsTr("Cut clips"); enabled: workspace.selectionCount > 0 && workspace.totalClipCount() > workspace.selectionCount; onTriggered: workspace.cutSelectedClips() }
-        MenuItem { text: qsTr("Paste clips at playhead"); enabled: workspace.canPasteClips; onTriggered: workspace.pasteClips() }
-        MenuItem {
+        EchoMenuItem { text: qsTr("Copy clips"); icon.source: "qrc:/EchoDesktop/icons/copy.svg"; enabled: workspace.selectionCount > 0; onTriggered: workspace.copySelectedClips() }
+        EchoMenuItem { text: qsTr("Cut clips"); icon.source: "qrc:/EchoDesktop/icons/scissors.svg"; enabled: workspace.selectionCount > 0 && workspace.totalClipCount() > workspace.selectionCount; onTriggered: workspace.cutSelectedClips() }
+        EchoMenuItem { text: qsTr("Paste clips at playhead"); icon.source: "qrc:/EchoDesktop/icons/plus.svg"; enabled: workspace.canPasteClips; onTriggered: workspace.pasteClips() }
+        EchoMenuItem {
             text: qsTr("Duplicate after selection")
+            icon.source: "qrc:/EchoDesktop/icons/copy.svg"
             onTriggered: workspace.duplicateSelectedClip()
         }
-        MenuItem {
+        EchoMenuItem {
             text: qsTr("Crossfade overlap")
+            icon.source: "qrc:/EchoDesktop/icons/fade-equal-power.svg"
             enabled: workspace.crossfadeCandidate() !== null
             onTriggered: workspace.crossfadeSelected()
         }
-        MenuSeparator {}
-        MenuItem {
+        EchoMenuSeparator {}
+        EchoMenuItem {
             text: qsTr("Delete selected clips")
+            icon.source: "qrc:/EchoDesktop/icons/clear-selection.svg"
+            destructive: true
             enabled: workspace.totalClipCount() > 1
             onTriggered: workspace.deleteSelectedClip()
         }
-        MenuItem {
+        EchoMenuItem {
             text: qsTr("Ripple delete time ranges on selected tracks")
+            icon.source: "qrc:/EchoDesktop/icons/clear-selection.svg"
+            destructive: true
             enabled: workspace.totalClipCount() > 1
             onTriggered: workspace.rippleDelete(false)
         }
-        MenuItem {
+        EchoMenuItem {
             text: qsTr("Ripple delete time ranges on all tracks")
+            icon.source: "qrc:/EchoDesktop/icons/clear-selection.svg"
+            destructive: true
             enabled: workspace.selectionCount > 0 && workspace.totalClipCount() > workspace.selectionCount
             onTriggered: workspace.rippleDelete(true)
         }
-        MenuSeparator {}
-        MenuItem { text: qsTr("Select all clips"); onTriggered: workspace.selectAllClips() }
+        EchoMenuSeparator {}
+        EchoMenuItem { text: qsTr("Select all clips"); icon.source: "qrc:/EchoDesktop/icons/fit-selection.svg"; onTriggered: workspace.selectAllClips() }
     }
     Connections {
         target: player
@@ -1644,27 +1834,33 @@ Rectangle {
                     }
 
                     EchoIconButton {
+                        id: assemblyActions
                         source: "qrc:/EchoDesktop/icons/more-horizontal.svg"
                         toolTipText: qsTr("Assembly actions")
                         enabled: workspace.hasDocument
-                        onClicked: assemblyMenu.popup()
+                        focusPolicy: Qt.TabFocus
+                        selected: assemblyMenu.opened
+                        onClicked: assemblyMenu.popupBelow(assemblyActions, true)
                     }
                 }
 
-                Menu {
+                EchoMenu {
                     id: assemblyMenu
-                    MenuItem {
+                    EchoMenuItem {
                         text: qsTr("Mixdown…")
+                        icon.source: "qrc:/EchoDesktop/icons/export.svg"
                         enabled: workspace.canExport
                         onTriggered: workspace.exportMix()
                     }
-                    MenuItem {
+                    EchoMenuItem {
                         text: qsTr("Export time selection…")
+                        icon.source: "qrc:/EchoDesktop/icons/crop.svg"
                         enabled: !!workspace.selectedTimeRange && workspace.canExport
                         onTriggered: workspace.exportMix(workspace.selectedTimeRange)
                     }
-                    MenuItem {
+                    EchoMenuItem {
                         text: qsTr("Archive assembly")
+                        icon.source: "qrc:/EchoDesktop/icons/album.svg"
                         enabled: !workspace.processing && !workspace.delivering
                         onTriggered: workspace.archiveCurrentAssembly()
                     }
@@ -1790,15 +1986,16 @@ Rectangle {
                                     workspace.selectClip(trackIndex, clipId);
                                     workspace.openClipEditor();
                                 }
-                                onTrackValueRequested: workspace.setTrackValue(trackIndex, key, value)
-                                onTrackPreviewRequested: workspace.previewTrackValue(trackIndex, key, value)
-                                meterPeaks: workspace.playbackOwned && player.playing ? player.assemblyTrackPeaks[index] || ({}) : ({})
+                                onTrackValueRequested: (trackIndex, key, value) => workspace.setTrackValue(trackIndex, key, value)
+                                onTrackPreviewRequested: (trackIndex, key, value) => workspace.previewTrackValue(trackIndex, key, value)
+                                meterPeaks: workspace.trackMeterPeaks[index] || ({})
                                 onTrackMixResetRequested: trackIndex => workspace.mutate(next => {
                                         next.tracks[trackIndex].gainCentibels = 0;
                                         next.tracks[trackIndex].panPercent = 0;
                                     })
                                 onTrackDeleteRequested: workspace.deleteTrack(trackIndex)
-                                onTrackMixerRequested: workspace.openTrackMixer(trackIndex)
+                                onTrackMixerRequested: trackIndex => workspace.openTrackMixer(trackIndex)
+                                onTrackEffectsRequested: trackIndex => workspace.openTrackEffects(trackIndex)
                                 onVolumeAutomationRequested: workspace.openVolumeAutomation(modelData, false)
                                 onClipSelected: (trackIndex, clipId, modifiers, preserve) => workspace.selectClip(trackIndex, clipId, modifiers, preserve)
                                 onClipPatchRequested: (clipId, patch, kind) => workspace.patchClip(clipId, patch, kind)
@@ -1884,8 +2081,10 @@ Rectangle {
                     enabled: !workspace.musicReviewVisible
                     EchoIconButton {
                         objectName: "assemblyPreviewButton"
-                        text: workspace.transportBusy ? qsTr("Cancel") : workspace.playbackOwned && player.playing ? qsTr("Pause") : qsTr("Preview")
-                        source: workspace.transportBusy ? "qrc:/EchoDesktop/icons/stop.svg"
+                        text: workspace.insertAuditionActive ? qsTr("Stop comparison")
+                            : workspace.transportBusy ? qsTr("Cancel")
+                            : workspace.playbackOwned && player.playing ? qsTr("Pause") : qsTr("Preview")
+                        source: workspace.transportBusy || workspace.insertAuditionActive ? "qrc:/EchoDesktop/icons/stop.svg"
                               : workspace.playbackOwned && player.playing ? "qrc:/EchoDesktop/icons/pause.svg"
                               : "qrc:/EchoDesktop/icons/play.svg"
                         toolTipText: text
@@ -2029,42 +2228,63 @@ Rectangle {
         }
 
         Rectangle {
-            visible: clipInspector.visible || markerInspector.visible || mixInspector.visible
+            visible: inspectorColumn.visible
             Layout.fillHeight: true
             implicitWidth: 1
             color: Theme.border
         }
-        SoundAssemblyInspector {
-            id: clipInspector
-            visible: workspace.inspectorSpaceAvailable && workspace.inspectorVisible
+        ColumnLayout {
+            id: inspectorColumn
+            readonly property bool showClip: workspace.inspectorSpaceAvailable && workspace.inspectorVisible
                 && !workspace.markersVisible && !workspace.mixerVisible
+            readonly property bool showMarkers: workspace.inspectorSpaceAvailable && workspace.markersVisible
+            readonly property bool showMixer: workspace.inspectorSpaceAvailable && workspace.mixerVisible
+                && workspace.hasDocument
+            visible: showClip || showMarkers || showMixer || workspace.videoReferenceHeight > 0
+            Layout.fillWidth: false
             Layout.preferredWidth: Theme.editorInspectorWidth
             Layout.minimumWidth: Theme.editorInspectorWidth
             Layout.maximumWidth: Theme.editorInspectorWidth
             Layout.fillHeight: true
-            workspace: workspace
-            renderController: workspace.deliveryController
-            waveforms: assemblyWaveforms.waveforms
-        }
-        SoundAssemblyMarkers {
-            id: markerInspector
-            visible: workspace.inspectorSpaceAvailable && workspace.markersVisible
-            enabled: workspace.hasDocument && !workspace.processing
-            Layout.preferredWidth: Theme.editorInspectorWidth
-            Layout.minimumWidth: Theme.editorInspectorWidth
-            Layout.maximumWidth: Theme.editorInspectorWidth
-            Layout.fillHeight: true
-            workspace: workspace
-        }
-        AssemblyMixInspector {
-            id: mixInspector
-            visible: workspace.inspectorSpaceAvailable && workspace.mixerVisible && workspace.hasDocument
-            enabled: !workspace.processing
-            Layout.preferredWidth: Theme.editorInspectorWidth
-            Layout.minimumWidth: Theme.editorInspectorWidth
-            Layout.maximumWidth: Theme.editorInspectorWidth
-            Layout.fillHeight: true
-            workspace: workspace
+            spacing: 0
+
+            Item {
+                id: videoHost
+                visible: workspace.videoReferenceHeight > 0
+                Layout.fillWidth: true
+                Layout.preferredHeight: workspace.videoReferenceHeight
+            }
+            SoundAssemblyInspector {
+                id: clipInspector
+                visible: inspectorColumn.showClip
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                workspace: workspace
+                renderController: workspace.deliveryController
+                waveforms: assemblyWaveforms.waveforms
+            }
+            SoundAssemblyMarkers {
+                id: markerInspector
+                visible: inspectorColumn.showMarkers
+                enabled: workspace.hasDocument && !workspace.processing
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                workspace: workspace
+            }
+            AssemblyMixInspector {
+                id: mixInspector
+                visible: inspectorColumn.showMixer
+                enabled: !workspace.processing
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                workspace: workspace
+            }
+            Rectangle {
+                visible: !inspectorColumn.showClip && !inspectorColumn.showMarkers && !inspectorColumn.showMixer
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                color: Theme.panelRaised
+            }
         }
     }
 

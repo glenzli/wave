@@ -70,7 +70,7 @@ ToolBar {
                 height: 28
                 spacing: 2
 
-                ComboBox {
+                EchoComboBox {
                     id: sortBox
 
                     Layout.preferredWidth: 82

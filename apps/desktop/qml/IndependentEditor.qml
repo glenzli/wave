@@ -31,16 +31,59 @@ ApplicationWindow {
     palette.highlightedText: Theme.accentText
     readonly property bool roughCutValidation: waveAssistantTestCase.startsWith("rough-cut-")
     readonly property bool collaborationValidation: waveAssistantTestCase.startsWith("collaboration-")
+    readonly property bool liveDynamicsValidation: waveAssistantTestCase.startsWith("mix-live-dynamics")
+    readonly property bool mixerDynamicsValidation: waveAssistantTestCase === "mixer-dynamics"
     readonly property bool mixerValidation: waveAssistantTestCase === "mixer-workflow"
+    readonly property bool faderValidation: waveAssistantTestCase.startsWith("mix-fader-")
     readonly property bool interviewValidation: waveAssistantTestCase.startsWith("interview-")
     readonly property bool dialogueValidation: waveAssistantTestCase.startsWith("dialogue-")
     readonly property bool deliveryValidation: waveAssistantTestCase.startsWith("delivery-")
     readonly property bool speedValidation: waveAssistantTestCase.startsWith("clip-speed-")
     readonly property bool sceneValidation: waveAssistantTestCase.startsWith("scene-")
-    readonly property string independentSmokeReport: sceneValidation ? sceneSmoke.reportJson : collaborationValidation ? collaborationSmoke.reportJson : roughCutValidation ? roughCutSmoke.reportJson : deliveryValidation ? deliverySmoke.reportJson : dialogueValidation ? dialogueSmoke.reportJson : speedValidation ? speedSmoke.reportJson : interviewValidation ? interviewSmoke.reportJson : mixerValidation ? mixerSmoke.reportJson : waveAudioEditValidation ? audioEditSmoke.reportJson : waveAssistantValidation ? assistantSmoke.reportJson : waveVoxValidationPhase ? voxSmoke.reportJson : independentHandoffValidation ? handoffSmoke.reportJson : independentDisclosureValidation ? disclosureSmoke.reportJson : independentClickValidation ? clickSmoke.reportJson : independentAiValidation ? aiSmoke.reportJson : smoke.reportJson
-    readonly property int independentSmokeStage: sceneValidation ? sceneSmoke.stage : collaborationValidation ? collaborationSmoke.stage : roughCutValidation ? roughCutSmoke.stage : deliveryValidation ? deliverySmoke.stage : dialogueValidation ? dialogueSmoke.stage : speedValidation ? speedSmoke.stage : interviewValidation ? interviewSmoke.stage : mixerValidation ? mixerSmoke.stage : waveAudioEditValidation ? audioEditSmoke.stage : waveAssistantValidation ? assistantSmoke.stage : waveVoxValidationPhase ? voxSmoke.stage : independentHandoffValidation ? handoffSmoke.stage : independentDisclosureValidation ? disclosureSmoke.stage : independentClickValidation ? clickSmoke.stage : independentAiValidation ? aiSmoke.stage : smoke.stage
+    readonly property bool videoReferenceValidation: waveAssistantTestCase === "video-reference"
+        || waveAssistantTestCase === "video-reference-source"
+        || waveAssistantTestCase === "video-reference-performance"
+    readonly property bool waveformLoadValidation: waveAssistantTestCase === "waveform-load"
+        || waveAssistantTestCase === "waveform-switch"
+    readonly property bool sourceRealtimeValidation: waveAssistantTestCase.startsWith("source-realtime")
+        || waveAssistantTestCase.startsWith("source-gain-timing")
+    readonly property string independentSmokeReport: faderValidation ? faderSmoke.reportJson : sourceRealtimeValidation ? sourceRealtimeSmoke.reportJson : waveformLoadValidation ? waveformLoadSmoke.reportJson : videoReferenceValidation ? videoReferenceSmoke.reportJson : sceneValidation ? sceneSmoke.reportJson : collaborationValidation ? collaborationSmoke.reportJson : roughCutValidation ? roughCutSmoke.reportJson : deliveryValidation ? deliverySmoke.reportJson : dialogueValidation ? dialogueSmoke.reportJson : speedValidation ? speedSmoke.reportJson : interviewValidation ? interviewSmoke.reportJson : liveDynamicsValidation ? liveDynamicsSmoke.reportJson : mixerDynamicsValidation ? dynamicsSmoke.reportJson : mixerValidation ? mixerSmoke.reportJson : waveAudioEditValidation ? audioEditSmoke.reportJson : waveAssistantValidation ? assistantSmoke.reportJson : waveVoxValidationPhase ? voxSmoke.reportJson : independentHandoffValidation ? handoffSmoke.reportJson : independentDisclosureValidation ? disclosureSmoke.reportJson : independentClickValidation ? clickSmoke.reportJson : independentAiValidation ? aiSmoke.reportJson : smoke.reportJson
+    readonly property int independentSmokeStage: faderValidation ? faderSmoke.stage : sourceRealtimeValidation || waveformLoadValidation ? 0 : videoReferenceValidation ? videoReferenceSmoke.stage : sceneValidation ? sceneSmoke.stage : collaborationValidation ? collaborationSmoke.stage : roughCutValidation ? roughCutSmoke.stage : deliveryValidation ? deliverySmoke.stage : dialogueValidation ? dialogueSmoke.stage : speedValidation ? speedSmoke.stage : interviewValidation ? interviewSmoke.stage : liveDynamicsValidation ? liveDynamicsSmoke.stage : mixerDynamicsValidation ? dynamicsSmoke.stage : mixerValidation ? mixerSmoke.stage : waveAudioEditValidation ? audioEditSmoke.stage : waveAssistantValidation ? assistantSmoke.stage : waveVoxValidationPhase ? voxSmoke.stage : independentHandoffValidation ? handoffSmoke.stage : independentDisclosureValidation ? disclosureSmoke.stage : independentClickValidation ? clickSmoke.stage : independentAiValidation ? aiSmoke.stage : smoke.stage
     property string independentSmokeCapturePath: ""
     property bool independentSmokeCaptureSucceeded: false
+    IndependentWaveformLoadSmoke {
+        id: waveformLoadSmoke
+        shell: window
+        editor: editor
+        fixtureRoot: window.waveformLoadValidation ? independentSmokeRoot : ""
+        rapidSwitch: waveAssistantTestCase === "waveform-switch"
+    }
+    IndependentSourceRealtimeSmoke {
+        id: sourceRealtimeSmoke
+        shell: window
+        editor: editor
+        fixtureRoot: window.sourceRealtimeValidation ? independentSmokeRoot : ""
+        parallelExport: waveAssistantTestCase.endsWith("-export")
+        inputSpacingMicros: waveAssistantTestCase.startsWith("source-gain-timing") ? 18000 : 0
+    }
+    IndependentMixFaderSmoke {
+        id: faderSmoke
+        shell: window
+        assembly: assembly
+        fixtureRoot: window.faderValidation ? independentSmokeRoot : ""
+        phase: waveAssistantTestCase
+    }
+    IndependentVideoReferenceSmoke {
+        id: videoReferenceSmoke
+        shell: window
+        editor: editor
+        assembly: assembly
+        showAction: showPictureAction
+        previewPanel: picturePanel
+        openFromEditedVideo: waveAssistantTestCase !== "video-reference"
+        measurePerformance: waveAssistantTestCase === "video-reference-performance"
+        fixtureRoot: window.videoReferenceValidation ? independentSmokeRoot : ""
+    }
     IndependentSceneSmoke {
         id: sceneSmoke
         shell: window
@@ -83,6 +126,21 @@ ApplicationWindow {
         fixtureRoot: window.deliveryValidation ? independentSmokeRoot : ""
         phase: waveAssistantTestCase
     }
+    AssemblyLiveDynamicsSmoke {
+        id: liveDynamicsSmoke
+        shell: window
+        assembly: assembly
+        fixtureRoot: window.liveDynamicsValidation ? independentSmokeRoot : ""
+        longProject: waveAssistantTestCase.endsWith("-long")
+        reopening: independentSmokeReopen
+    }
+    AssemblyDynamicsSmoke {
+        id: dynamicsSmoke
+        shell: window
+        assembly: assembly
+        fixtureRoot: window.mixerDynamicsValidation ? independentSmokeRoot : ""
+        reopening: independentSmokeReopen
+    }
     AssemblyMixerSmoke {
         id: mixerSmoke
         shell: window
@@ -90,7 +148,7 @@ ApplicationWindow {
         fixtureRoot: window.mixerValidation ? independentSmokeRoot : ""
         reopening: independentSmokeReopen
     }
-    IndependentEditorSmoke { id: smoke; shell: window; editor: editor; assembly: assembly; fixtureRoot: window.sceneValidation || window.collaborationValidation || window.deliveryValidation || window.dialogueValidation || window.speedValidation || window.interviewValidation || window.mixerValidation || waveAudioEditValidation || waveAssistantValidation || waveVoxValidationPhase || independentHandoffValidation || independentDisclosureValidation || independentAiValidation || independentClickValidation ? "" : independentSmokeRoot; reopening: independentSmokeReopen }
+    IndependentEditorSmoke { id: smoke; shell: window; editor: editor; assembly: assembly; fixtureRoot: window.faderValidation || window.sourceRealtimeValidation || window.waveformLoadValidation || window.videoReferenceValidation || window.sceneValidation || window.collaborationValidation || window.deliveryValidation || window.dialogueValidation || window.speedValidation || window.interviewValidation || window.mixerValidation || window.mixerDynamicsValidation || window.liveDynamicsValidation || waveAudioEditValidation || waveAssistantValidation || waveVoxValidationPhase || independentHandoffValidation || independentDisclosureValidation || independentAiValidation || independentClickValidation ? "" : independentSmokeRoot; reopening: independentSmokeReopen }
     IndependentAudioEditSmoke { id:audioEditSmoke; shell:window;editor:editor;assembly:assembly;repairDialog:audioEditDialog;fixtureRoot:waveAudioEditValidation?independentSmokeRoot:"";kind:waveAudioEditValidation;reopening:independentSmokeReopen }
     IndependentAssistantSmoke { id: assistantSmoke; shell:window; editor:editor; assembly:assembly; generationMenu:emptyGenerationMenu; timelineReview:externalReview; testCase:waveAssistantTestCase; fixtureRoot:waveAssistantValidation && !window.sceneValidation && !window.dialogueValidation && !window.roughCutValidation && !window.collaborationValidation && !window.interviewValidation?independentSmokeRoot:""; provider:waveAssistantValidation; requestedModel:waveAssistantTestModel; requestedEffort:waveAssistantTestEffort; reopening:independentSmokeReopen }
     IndependentAiSmoke { id: aiSmoke; shell: window; editor: editor; fixtureRoot: !independentHandoffValidation && independentAiValidation && !independentClickValidation && !independentDisclosureValidation ? independentSmokeRoot : ""; reopening: independentSmokeReopen }
@@ -530,6 +588,69 @@ ApplicationWindow {
         allowClose = true;
         Qt.callLater(() => window.close());
     }
+
+    property bool videoReferenceVisible: false
+    property bool videoReferenceCollapsed: false
+    readonly property bool videoReferenceInSideRail: assistantVisible || showingStartPage
+    readonly property string editedMediaPath: editor.hasAsset && editor.asset.pathStatus !== "missing"
+        ? editor.asset.path : ""
+    readonly property url editedVideoSource: videoReference?.editedVideoSource ?? ""
+    readonly property bool videoReferenceMatchesEditedSource: editedVideoSource.toString().length > 0
+        && videoReference.source.toString() === editedVideoSource.toString()
+    readonly property bool videoReferenceOwnsPlayback: picturePanel.active
+        && (multitrack ? assembly.playbackOwned && assembly.previewCurrent : editor.ownsActivePlayback())
+    readonly property bool videoReferencePlaying: videoReferenceOwnsPlayback && player.playing && !player.buffering
+    onEditedMediaPathChanged: videoReference?.probeEditedMedia(editedMediaPath)
+
+    function videoReferencePosition(): real {
+        if (multitrack)
+            return videoReferencePlaying ? assembly.previewRangeStart + player.position : assembly.playheadMillis;
+        const sourceTime = videoReferenceOwnsPlayback ? player.position : editor.adjustment.trimStartMillis;
+        if (videoReferenceMatchesEditedSource)
+            return sourceTime;
+        const clip = clipId ? assembly.clipById(clipId) : null;
+        return clip ? Math.max(0, clip.timelineStartMillis + sourceTime - clip.sourceStartMillis) : sourceTime;
+    }
+
+    function showVideoReference(): void {
+        if (!videoReference)
+            return;
+        videoReferenceCollapsed = false;
+        videoReferenceVisible = true;
+    }
+
+    function openVideoReference(file: url): void {
+        if (!videoReference)
+            return;
+        videoReference.setSource(file);
+        showVideoReference();
+    }
+
+    function toggleEditedVideoReference(): void {
+        if (!editedVideoSource.toString().length)
+            return;
+        if (videoReferenceMatchesEditedSource && picturePanel.active)
+            videoReferenceVisible = false;
+        else
+            openVideoReference(editedVideoSource);
+    }
+
+    WaveVideoReferencePanel {
+        id: picturePanel
+        parent: window.videoReferenceInSideRail ? sideRailVideoHost
+            : window.multitrack ? assembly.videoReferenceHost : editor.videoReferenceHost
+        anchors.fill: parent
+        controller: videoReference
+        visible: window.videoReferenceVisible
+        active: window.visible && window.videoReferenceVisible && !collapsed
+        collapsed: window.videoReferenceCollapsed
+        readPosition: () => window.videoReferencePosition()
+        playheadMillis: active ? window.videoReferencePosition() : 0
+        audioPlaying: window.videoReferencePlaying
+        onToggleRequested: window.videoReferenceCollapsed = !collapsed
+        onCloseRequested: window.videoReferenceVisible = false
+    }
+
     Component.onCompleted: {
         settingsDialog.uiPrefs = uiPrefs;
         settingsDialog.inferencePrefs = inferencePrefs;
@@ -608,6 +729,18 @@ ApplicationWindow {
             MenuItem { text: qsTr("Open audio…"); enabled: !window.processing; onTriggered: audioDialog.open() }
             MenuItem { text: qsTr("Record audio…"); enabled: !window.processing; onTriggered: recordingDialog.present() }
             MenuItem { text: qsTr("Open project…"); enabled: !window.processing; onTriggered: window.openExistingProject() }
+            MenuItem {
+                text: qsTr("Open reference video…")
+                visible: !!videoReference
+                onTriggered: videoDialog.open()
+            }
+            MenuItem {
+                id: showPictureAction
+                text: qsTr("Show reference video")
+                visible: !!videoReference
+                enabled: !!videoReference && videoReference.source.toString().length > 0
+                onTriggered: window.showVideoReference()
+            }
             MenuItem { text: qsTr("Import Vox clip…"); enabled: !window.processing; onTriggered: voxResultDialog.open() }
             MenuSeparator {}
             MenuItem { text: qsTr("Save project"); enabled: window.canSaveProject; onTriggered: window.saveProject(false) }
@@ -699,7 +832,12 @@ ApplicationWindow {
                     projectSources: window.assets
                     waveWorkflowsAvailable: true
                     sourcePickerEnabled: !window.processing
+                    sourceVideoAvailable: window.editedVideoSource.toString().length > 0
+                    sourceVideoShowing: window.videoReferenceMatchesEditedSource && picturePanel.active
+                    onSourceVideoRequested: window.toggleEditedVideoReference()
                     inspectorSpaceAvailable: !window.assistantVisible
+                    videoReferenceHeight: window.videoReferenceVisible && !window.videoReferenceInSideRail
+                        && !window.multitrack ? picturePanel.implicitHeight : 0
                     onInspectorSpaceRequested: window.assistantVisible = false
                     onProjectSourceRequested: sourceId => window.chooseSource(window.assets.findIndex(asset => asset.id === sourceId))
                     onImportSourceRequested: audioDialog.open()
@@ -734,6 +872,8 @@ ApplicationWindow {
                     musicReviewVisible: roughCutReview.visible && !!roughCutReview.musicEdit
                     waveActionsEnabled: !window.processing
                     inspectorSpaceAvailable: !window.assistantVisible
+                    videoReferenceHeight: window.videoReferenceVisible && !window.videoReferenceInSideRail
+                        && window.multitrack ? picturePanel.implicitHeight : 0
                     onInspectorSpaceRequested: window.assistantVisible = false
                     onRecordSourceRequested: recordingDialog.present()
                     onAudioRepairRequested: window.openAudioRepair("denoise")
@@ -741,26 +881,57 @@ ApplicationWindow {
                     onVoxDubbingRequested: if (!window.processing) dubbingDialog.present()
                     onRhythmCueRequested: if (!window.processing) rhythmDialog.present()
                     onDirtyChanged: if (dirty) { window.projectDirty = true; recoveryTimer.restart(); }
-                    onEditClipRequested: function(asset, revision, clipId) {
+                    onEditClipRequested: function(asset, revision, clipId, openEffects) {
                         if (!window.flushDrafts()) return;
                         window.clipAsset = asset; window.clipId = clipId; editor.projectDocument = revision; window.multitrack = false;
+                        if (openEffects) {
+                            Qt.callLater(() => {
+                                if (!window.multitrack && window.clipId === clipId)
+                                    editor.openEffectCatalog();
+                            });
+                        }
                     }
                 }
             }
             Rectangle {
-                visible: assistantDock.visible
+                visible: sideRail.visible
                 Layout.fillHeight: true
                 implicitWidth: 1
                 color: Theme.border
             }
-            WaveAssistantDock {
-                id: assistantDock
-                visible: window.assistantVisible
+            ColumnLayout {
+                id: sideRail
+                readonly property int railWidth: window.assistantVisible ? assistantDock.implicitWidth : Theme.editorInspectorWidth
+                visible: window.assistantVisible || (window.videoReferenceInSideRail && window.videoReferenceVisible)
+                Layout.fillWidth: false
                 Layout.fillHeight: true
-                shell: window
-                editor: editor
-                assembly: assembly
-                onCloseRequested: window.assistantVisible = false
+                Layout.preferredWidth: railWidth
+                Layout.minimumWidth: railWidth
+                Layout.maximumWidth: railWidth
+                spacing: 0
+
+                Item {
+                    id: sideRailVideoHost
+                    visible: window.videoReferenceVisible && window.videoReferenceInSideRail
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: picturePanel.implicitHeight
+                }
+                WaveAssistantDock {
+                    id: assistantDock
+                    visible: window.assistantVisible
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    shell: window
+                    editor: editor
+                    assembly: assembly
+                    onCloseRequested: window.assistantVisible = false
+                }
+                Rectangle {
+                    visible: !window.assistantVisible
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    color: Theme.panelRaised
+                }
             }
         }
         Rectangle {
@@ -872,6 +1043,13 @@ ApplicationWindow {
         id: projectDialog; title: qsTr("Open project"); fileMode: FileDialog.OpenFile
         nameFilters: [qsTr("Wave and Echo projects (*.wave *.echo)")]
         onAccepted: independentEditor.launchProject(selectedFile)
+    }
+    FileDialog {
+        id: videoDialog
+        title: qsTr("Open reference video")
+        fileMode: FileDialog.OpenFile
+        nameFilters: [qsTr("Video files (*.mp4 *.mov *.m4v)"), qsTr("All files (*)")]
+        onAccepted: window.openVideoReference(selectedFile)
     }
     FileDialog {
         id: voxResultDialog; title: qsTr("Open Vox result"); fileMode: FileDialog.OpenFile

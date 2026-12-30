@@ -39,6 +39,13 @@ use crate::session::LibrarySession;
 use assistant::{WaveAssistant, wave_assistant_open};
 use std::path::Path;
 
+#[derive(Debug)]
+struct PreparedSourceWaveform(echo_core::PreparedAssetWaveform);
+
+fn source_waveform_overview(prepared: &PreparedSourceWaveform) -> ffi::WaveformArtifactWire {
+    session::source_waveform_overview(&prepared.0)
+}
+
 #[cxx::bridge(namespace = "echo::desktop")]
 mod ffi {
     /// One prepared sound-generation request crossing the desktop ABI.
@@ -931,6 +938,11 @@ mod ffi {
             assembly_id: &str,
             revision_id: i64,
         ) -> Result<SoundAssemblyRevisionWire>;
+        /// Resolves a current draft's sources for audition without appending a revision.
+        fn session_resolve_sound_assembly_draft(
+            self: &LibrarySession,
+            document_json: &str,
+        ) -> Result<SoundAssemblyRevisionWire>;
         /// Validates and appends one complete authored document snapshot.
         fn session_save_sound_assembly(
             self: &LibrarySession,
@@ -1058,6 +1070,16 @@ mod ffi {
             self: &LibrarySession,
             asset_id: &str,
         ) -> Result<WaveformArtifactWire>;
+        type PreparedSourceWaveform;
+        fn session_prepare_source_waveform(
+            self: &LibrarySession,
+            asset_id: &str,
+        ) -> Result<Box<PreparedSourceWaveform>>;
+        fn source_waveform_overview(prepared: &PreparedSourceWaveform) -> WaveformArtifactWire;
+        fn session_complete_source_waveform(
+            self: &LibrarySession,
+            prepared: Box<PreparedSourceWaveform>,
+        ) -> WaveformArtifactWire;
         /// Returns every transcript evidence record for an asset, newest
         /// first.
         fn session_transcripts(
@@ -1450,6 +1472,14 @@ impl LibrarySession {
             .map_err(|error| error.message)
     }
 
+    fn session_resolve_sound_assembly_draft(
+        &self,
+        document_json: &str,
+    ) -> Result<ffi::SoundAssemblyRevisionWire, String> {
+        self.resolve_sound_assembly_draft(document_json)
+            .map_err(|error| error.message)
+    }
+
     fn session_save_sound_assembly(
         &self,
         document_json: &str,
@@ -1681,6 +1711,25 @@ impl LibrarySession {
     ) -> Result<ffi::WaveformArtifactWire, String> {
         self.waveform_artifact(asset_id)
             .map_err(|error| error.message)
+    }
+
+    fn session_prepare_source_waveform(
+        &self,
+        asset_id: &str,
+    ) -> Result<Box<PreparedSourceWaveform>, String> {
+        let id = asset_id
+            .parse()
+            .map_err(|error| format!("invalid asset id {asset_id}: {error}"))?;
+        self.prepare_source_waveform(id)
+            .map(|prepared| Box::new(PreparedSourceWaveform(prepared)))
+            .map_err(|error| error.message)
+    }
+
+    fn session_complete_source_waveform(
+        &self,
+        prepared: Box<PreparedSourceWaveform>,
+    ) -> ffi::WaveformArtifactWire {
+        self.complete_source_waveform(prepared.0)
     }
 
     /// Returns every transcript evidence record for an asset, newest first.

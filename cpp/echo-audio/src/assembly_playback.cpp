@@ -1,4 +1,6 @@
 #include "echo/audio/assembly_playback.hpp"
+#include "assembly_dynamics_trace.hpp"
+#include "assembly_fader_trace.hpp"
 #include "echo/audio/assembly_mixer.hpp"
 #include "echo/audio/loudness_meter.hpp"
 #include "echo/audio/output_guard.hpp"
@@ -17,17 +19,85 @@ namespace echo::audio {
 namespace {
 constexpr std::uint64_t kClosed = std::uint64_t{1} << 63;
 constexpr std::uint64_t kReaders = ~kClosed;
+constexpr std::size_t kMinDeviceReserve = 2048;
+constexpr std::size_t kInitialDeviceReserve = 4096;
+constexpr std::size_t kPreparingDeviceReserve = 10240;
+constexpr std::size_t kNominalDeviceBlock = 512;
+constexpr unsigned kRecoveredReads = 6;
+
+std::size_t preferred_device_queue(std::size_t quantum, std::size_t device_block) {
+    return std::min(
+        AssemblyPlaybackSession::capacity_frames,
+        std::max({kMinDeviceReserve, 2 * quantum, quantum + 2 * device_block, 3 * device_block})
+    );
+}
+
+bool use_short_blocks(const AssemblyMixPlan& plan, bool guard, AssemblyPlaybackSession::Mode mode) {
+    if (mode == AssemblyPlaybackSession::Mode::Buffered)
+        return false;
+    if (!guard || (plan.limiter_enabled && plan.limiter_ceiling_centibels <= -5))
+        return true;
+    // Live inserts must respond on device blocks even when the project limiter
+    // is off. The preview-only guard still protects every produced block.
+    const auto has_live_dynamics = [](const auto& strip) {
+        return std::ranges::any_of(strip.inserts, [](const auto& insert) {
+            if (!insert.enabled)
+                return false;
+            if (std::holds_alternative<AssemblyDynamicEq>(insert.settings))
+                return true;
+            const auto* sidechain = std::get_if<AssemblySidechainCompressor>(&insert.settings);
+            return sidechain && sidechain->key_track_index.has_value();
+        });
+    };
+    return std::ranges::any_of(plan.tracks, has_live_dynamics)
+           || std::ranges::any_of(plan.buses, has_live_dynamics);
+}
 } // namespace
 class AssemblyPlaybackSession::Impl {
+    struct QueuedDynamics {
+        AssemblyDynamicsEdit edit;
+        std::int64_t submitted_micros;
+    };
+    struct DynamicsMeterHistory {
+        struct Snapshot {
+            std::uint64_t end_frame;
+            AssemblyDynamicsMeters meters;
+        };
+        // At most one snapshot per device block is needed while the output ring is full.
+        std::array<Snapshot, capacity_frames / AssemblyMixer::device_block_frames + 8> snapshots{};
+        std::size_t count = 0;
+        std::mutex mutex;
+    };
+
   public:
-    Impl(AssemblyMixPlan plan, bool guard, std::uint64_t start_millis) :
-        track_count_(plan.tracks.size()), bus_count_(plan.buses.size()), mixer_(std::move(plan)),
-        frames_(mixer_.frame_count()), ring_(capacity_frames, 2), guard_(48000), meter_(48000, 2),
-        use_guard_(guard) {
+    Impl(
+        AssemblyMixPlan plan,
+        bool guard,
+        std::uint64_t start_millis,
+        Mode mode,
+        std::shared_ptr<const std::atomic_bool> preparing_sources
+    ) :
+        track_count_(plan.tracks.size()), bus_count_(plan.buses.size()),
+        applied_mix_(assembly_mix_controls(plan)), device_(mode != Mode::Buffered),
+        short_blocks_(use_short_blocks(plan, guard, mode)), mixer_(std::move(plan), short_blocks_),
+        quantum_(mixer_.output_block_frames()), frames_(mixer_.frame_count()),
+        ring_(capacity_frames, 2), guard_(48000), meter_(48000, 2), use_guard_(guard),
+        standby_(mode == Mode::StandbyDevice), preparing_sources_(std::move(preparing_sources)),
+        normal_device_queue_(preferred_device_queue(quantum_, kNominalDeviceBlock)),
+        device_queue_limit_(normal_device_queue_) {
+        if (mixer_.has_dynamics())
+            dynamics_history_ = std::make_unique<DynamicsMeterHistory>();
         if (start_millis > 0) {
             mixer_.seek(start_millis);
             position_.store(mixer_.position_frames());
         }
+        if (device_ && mode != Mode::StandbyDevice)
+            seek_preroll_frames_.store(
+                std::min<std::uint64_t>(
+                    std::max(normal_device_queue_, kInitialDeviceReserve),
+                    frames_ - position_.load()
+                )
+            );
         thread_ = std::jthread([this] { produce(); });
     }
     ~Impl() {
@@ -50,12 +120,32 @@ class AssemblyPlaybackSession::Impl {
         }
         if (gate & kClosed)
             return 0;
+        const auto device_block = std::min(budget, capacity_frames);
+        if (device_) {
+            const auto preferred = preferred_device_queue(quantum_, device_block);
+            if (preferred > normal_device_queue_) {
+                normal_device_queue_ = preferred;
+                refilled_reads_ = 0;
+                if (preferred > device_queue_limit_.load(std::memory_order_relaxed))
+                    device_queue_limit_.store(preferred, std::memory_order_relaxed);
+            }
+        }
+        bool released_preroll = false;
         if (const auto preroll = seek_preroll_frames_.load(); preroll > 0) {
-            if (ring_.available() < preroll) {
+            const auto needed =
+                device_ ? std::max<std::uint64_t>(
+                              preroll,
+                              std::min<std::uint64_t>(device_block, frames_ - position_.load())
+                          )
+                        : preroll;
+            if (ring_.available() < needed) {
                 gate_.fetch_sub(1);
                 return 0;
             }
             seek_preroll_frames_.store(0);
+            refilled_reads_ = 0;
+            under_buffer_pressure_ = false;
+            released_preroll = true;
         }
         if (first_frame) {
             const auto next = position_.load();
@@ -68,11 +158,20 @@ class AssemblyPlaybackSession::Impl {
                 const auto read_count = std::min<std::uint64_t>(budget, remaining);
                 const auto required =
                     read_count + std::min<std::uint64_t>(lookahead, remaining - read_count);
+                if (standby_.load(std::memory_order_relaxed) && dynamics_history_) {
+                    // After discarding to a non-block boundary, admit one full producer block.
+                    alignment_reserve_.store(
+                        std::min<std::uint64_t>(capacity_frames, required + quantum_ - 1),
+                        std::memory_order_relaxed
+                    );
+                }
                 budget = next + skipped == *first_frame && ring_.available() >= required
                              ? static_cast<std::size_t>(read_count)
                              : 0;
             }
         }
+        if (device_ && !first_frame && !released_preroll && device_block && !ended_.load())
+            observe_device_reserve(ring_.available(), device_block);
         std::uint64_t last = kNoSourceFrame;
         const auto count = ring_.read(output, budget, &last);
         if (last != kNoSourceFrame)
@@ -80,6 +179,14 @@ class AssemblyPlaybackSession::Impl {
         if (gate_.fetch_sub(1) & kClosed) {
             std::fill_n(output, count * 2, 0.0F);
             return 0;
+        }
+        if (count != 0) {
+            if (first_frame)
+                standby_.store(false, std::memory_order_relaxed);
+            if (auto* trace = active_fader_trace_.load(std::memory_order_acquire))
+                trace->device_read(output, count, last);
+            if (auto* trace = active_dynamics_trace_.load(std::memory_order_acquire))
+                trace->read(last + 1 - count, last);
         }
         return count;
     }
@@ -91,6 +198,31 @@ class AssemblyPlaybackSession::Impl {
         wake_.notify_one();
         if (thread_.joinable())
             thread_.join();
+    }
+
+    void observe_device_reserve(std::size_t buffered, std::size_t block) {
+        const auto limit = device_queue_limit_.load(std::memory_order_relaxed);
+        if (buffered < 2 * block) {
+            // One late producer block may outlast several callbacks. Request
+            // cushion once per drop in reserve so that delay does not compound.
+            if (!under_buffer_pressure_)
+                device_queue_limit_.store(
+                    std::min(capacity_frames, limit + 2 * block),
+                    std::memory_order_relaxed
+                );
+            under_buffer_pressure_ = true;
+            refilled_reads_ = 0;
+            return;
+        }
+        under_buffer_pressure_ = false;
+        if (limit > normal_device_queue_) {
+            if (buffered < limit - block) {
+                refilled_reads_ = 0;
+            } else if (++refilled_reads_ == kRecoveredReads) {
+                device_queue_limit_.store(normal_device_queue_, std::memory_order_relaxed);
+                refilled_reads_ = 0;
+            }
+        }
     }
     void seek(std::uint64_t millis) {
         std::lock_guard lock(control_);
@@ -110,11 +242,106 @@ class AssemblyPlaybackSession::Impl {
         wake_.notify_one();
         return true;
     }
+
+    bool update_dynamics(const AssemblyDynamicsEdit& edit) {
+        const auto submitted = AssemblyDynamicsTrace::micros();
+        if (!mixer_.accepts_dynamics(edit))
+            return false;
+        std::lock_guard lock(control_);
+        if (stopped_.load() || failed_.load())
+            return false;
+        auto existing = std::ranges::find_if(pending_dynamics_, [&](const auto& update) {
+            return update.edit.address == edit.address;
+        });
+        if (existing == pending_dynamics_.end())
+            pending_dynamics_.push_back({edit, submitted});
+        else
+            *existing = {edit, submitted};
+        return true;
+    }
+
+    void apply_dynamics(std::vector<QueuedDynamics>& queued) {
+        {
+            std::lock_guard lock(control_);
+            queued.swap(pending_dynamics_);
+        }
+        for (const auto& command : queued) {
+            if (!mixer_.update_dynamics(command.edit))
+                continue;
+            if (auto* trace = active_dynamics_trace_.load(std::memory_order_acquire))
+                trace->apply(
+                    command.edit.address,
+                    command.submitted_micros,
+                    mixer_.mix_input_position_frames(),
+                    ring_.available()
+                );
+        }
+        queued.clear();
+    }
+
+    bool begin_dynamics_observation() {
+        std::lock_guard lock(control_);
+        if (dynamics_trace_)
+            return false;
+        dynamics_trace_ = std::make_unique<AssemblyDynamicsTrace>();
+        active_dynamics_trace_.store(dynamics_trace_.get(), std::memory_order_release);
+        return true;
+    }
+
+    std::vector<AssemblyDynamicsTiming> finish_dynamics_observation() {
+        const auto* trace = active_dynamics_trace_.exchange(nullptr, std::memory_order_acq_rel);
+        return trace ? trace->snapshot() : std::vector<AssemblyDynamicsTiming>{};
+    }
+
+    void publish_dynamics_meters(std::uint64_t end_frame) {
+        if (!dynamics_history_)
+            return;
+        const auto meters = mixer_.dynamics_meters();
+        std::lock_guard lock(dynamics_history_->mutex);
+        auto& history = *dynamics_history_;
+        history.snapshots[history.count % history.snapshots.size()] = {end_frame, meters};
+        ++history.count;
+    }
+
+    [[nodiscard]] std::optional<float> dynamics_gain_db(AssemblyInsertAddress address) const {
+        const auto [bus, strip, slot] = address;
+        if (!dynamics_history_ || strip >= (bus ? bus_count_ : track_count_)
+            || slot >= kMaximumAssemblyInserts || gate_.load(std::memory_order_relaxed) & kClosed)
+            return std::nullopt;
+        std::lock_guard lock(dynamics_history_->mutex);
+        const auto cursor = position_.load(std::memory_order_relaxed);
+        const auto& history = *dynamics_history_;
+        const auto count = std::min(history.count, history.snapshots.size());
+        for (std::size_t previous = 0; previous < count; ++previous) {
+            const auto& sample =
+                history.snapshots[(history.count - 1 - previous) % history.snapshots.size()];
+            if (sample.end_frame <= cursor)
+                return bus ? sample.meters.buses[strip][slot] : sample.meters.tracks[strip][slot];
+        }
+        return std::nullopt;
+    }
+
+    bool begin_fader_observation(std::size_t track, std::size_t bus) {
+        std::lock_guard lock(control_);
+        if (fader_trace_ || track >= track_count_ || bus >= bus_count_)
+            return false;
+        fader_trace_ = std::make_unique<AssemblyFaderTrace>(track, bus, applied_mix_);
+        active_fader_trace_.store(fader_trace_.get(), std::memory_order_release);
+        return true;
+    }
+
+    AssemblyFaderObservation finish_fader_observation() {
+        const auto* trace = active_fader_trace_.exchange(nullptr, std::memory_order_acq_rel);
+        return trace ? trace->snapshot() : AssemblyFaderObservation{};
+    }
+
     void apply_mix() {
         std::optional<AssemblyMixControls> next;
         {
             std::lock_guard lock(control_);
             next = std::exchange(pending_mix_, std::nullopt);
+            if (next)
+                applied_mix_ = *next;
         }
         if (next)
             mixer_.update_mix(*next);
@@ -130,6 +357,8 @@ class AssemblyPlaybackSession::Impl {
             generation = requested_.load();
             has_seek_ = false;
             mix_at_seek = std::exchange(pending_mix_, std::nullopt);
+            if (mix_at_seek)
+                applied_mix_ = *mix_at_seek;
         }
         // The callback is excluded before resetting either ring index.
         while ((gate_.load() & kReaders) != 0 && !stopped_.load())
@@ -137,6 +366,10 @@ class AssemblyPlaybackSession::Impl {
         if (stopped_.load())
             return true;
         ring_.reset();
+        if (dynamics_history_) {
+            std::lock_guard history_lock(dynamics_history_->mutex);
+            dynamics_history_->count = 0;
+        }
         // A fader snapshot queued before this seek must take effect at the
         // destination, including the first block after reopening the gate.
         if (mix_at_seek)
@@ -165,6 +398,7 @@ class AssemblyPlaybackSession::Impl {
         try {
             std::array<float, AssemblyMixer::block_frames * 2> output{};
             std::array<std::uint64_t, AssemblyMixer::block_frames> positions{};
+            std::vector<QueuedDynamics> dynamics;
             while (!stopped_.load()) {
                 apply_mix();
                 // A seek can arrive between reposition() and a source read.
@@ -180,14 +414,47 @@ class AssemblyPlaybackSession::Impl {
                     });
                     continue;
                 }
-                if (ring_.writable() < AssemblyMixer::block_frames) {
+                auto writable = ring_.writable();
+                const auto standby = standby_.load(std::memory_order_relaxed);
+                if (device_ && (!standby || dynamics_history_)) {
+                    auto limit = std::max(
+                        device_queue_limit_.load(std::memory_order_relaxed),
+                        seek_preroll_frames_.load(std::memory_order_relaxed)
+                    );
+                    if (standby) {
+                        // Leave room to align without queueing a full ring of old insert values.
+                        limit = std::max(
+                            {limit,
+                             kInitialDeviceReserve,
+                             alignment_reserve_.load(std::memory_order_relaxed)}
+                        );
+                    } else if (
+                        preparing_sources_ && preparing_sources_->load(std::memory_order_relaxed)
+                    ) {
+                        // Hold headroom while source preparation competes with playback.
+                        limit = std::max(limit, kPreparingDeviceReserve);
+                    }
+                    const auto buffered = capacity_frames - writable;
+                    writable = buffered < limit ? limit - buffered : 0;
+                }
+                const auto next_frames =
+                    std::min<std::uint64_t>(quantum_, frames_ - mixer_.position_frames());
+                if (writable < next_frames) {
                     std::unique_lock lock(control_);
                     wake_.wait_for(lock, std::chrono::milliseconds(2), [this] {
                         return stopped_.load() || has_seek_ || pending_mix_.has_value();
                     });
                     continue;
                 }
+                if (dynamics_history_)
+                    apply_dynamics(dynamics);
                 const auto first = mixer_.position_frames();
+                if (auto* trace = active_fader_trace_.load(std::memory_order_acquire))
+                    trace->process(
+                        applied_mix_,
+                        mixer_.mix_input_position_frames(),
+                        ring_.available()
+                    );
                 std::span<const float> block;
                 try {
                     block = mixer_.next({.cancelled = [this, generation] {
@@ -220,6 +487,11 @@ class AssemblyPlaybackSession::Impl {
                     positions[i] = first + i;
                 // A concurrent seek closes reads immediately. Its producer-side
                 // reset discards this block before reopening the gate.
+                if (auto* trace = active_fader_trace_.load(std::memory_order_acquire))
+                    trace->publish(first + count - 1);
+                if (auto* trace = active_dynamics_trace_.load(std::memory_order_acquire))
+                    trace->publish(first + count);
+                publish_dynamics_meters(mixer_.mix_input_position_frames());
                 ring_.write(output.data(), positions.data(), count);
             }
         } catch (const std::exception& error) {
@@ -231,12 +503,23 @@ class AssemblyPlaybackSession::Impl {
     }
     const std::size_t track_count_;
     const std::size_t bus_count_;
+    AssemblyMixControls applied_mix_;
+    const bool device_;
+    const bool short_blocks_;
     AssemblyMixer mixer_;
+    const std::size_t quantum_;
     const std::uint64_t frames_;
     PlaybackFrameRing ring_;
     OutputGuard guard_;
     LoudnessMeter meter_;
     bool use_guard_;
+    std::atomic<bool> standby_;
+    const std::shared_ptr<const std::atomic_bool> preparing_sources_;
+    std::size_t normal_device_queue_;
+    std::atomic<std::size_t> device_queue_limit_;
+    std::atomic<std::size_t> alignment_reserve_{0};
+    unsigned refilled_reads_ = 0;
+    bool under_buffer_pressure_ = false;
     std::atomic<bool> stopped_{false}, paused_{false}, ended_{false}, failed_{false};
     std::atomic<std::uint64_t> gate_{0}, position_{0}, requested_{0};
     std::atomic<std::size_t> seek_preroll_frames_{0};
@@ -246,6 +529,12 @@ class AssemblyPlaybackSession::Impl {
     bool has_seek_ = false;
     std::uint64_t pending_seek_ = 0;
     std::optional<AssemblyMixControls> pending_mix_;
+    std::vector<QueuedDynamics> pending_dynamics_;
+    std::unique_ptr<DynamicsMeterHistory> dynamics_history_;
+    std::unique_ptr<AssemblyDynamicsTrace> dynamics_trace_;
+    std::atomic<AssemblyDynamicsTrace*> active_dynamics_trace_{nullptr};
+    std::unique_ptr<AssemblyFaderTrace> fader_trace_;
+    std::atomic<AssemblyFaderTrace*> active_fader_trace_{nullptr};
     struct AtomicPeak {
         std::atomic<float> left{-70}, right{-70};
     };
@@ -256,8 +545,14 @@ class AssemblyPlaybackSession::Impl {
 AssemblyPlaybackSession::AssemblyPlaybackSession(
     AssemblyMixPlan plan,
     bool guard,
-    std::uint64_t start_millis
-) : impl_(std::make_unique<Impl>(std::move(plan), guard, start_millis)) {}
+    std::uint64_t start_millis,
+    Mode mode,
+    std::shared_ptr<const std::atomic_bool> preparing_sources
+) :
+    impl_(
+        std::make_unique<
+            Impl>(std::move(plan), guard, start_millis, mode, std::move(preparing_sources))
+    ) {}
 AssemblyPlaybackSession::~AssemblyPlaybackSession() = default;
 std::size_t AssemblyPlaybackSession::read(float* output, std::size_t budget) {
     return impl_->read(output, budget);
@@ -287,6 +582,25 @@ void AssemblyPlaybackSession::seek(std::uint64_t millis) {
 }
 bool AssemblyPlaybackSession::update_mix(const AssemblyMixControls& controls) {
     return impl_->update_mix(controls);
+}
+bool AssemblyPlaybackSession::update_dynamics(const AssemblyDynamicsEdit& edit) {
+    return impl_->update_dynamics(edit);
+}
+std::optional<float>
+AssemblyPlaybackSession::dynamics_gain_db(AssemblyInsertAddress address) const {
+    return impl_->dynamics_gain_db(address);
+}
+bool AssemblyPlaybackSession::begin_dynamics_observation() {
+    return impl_->begin_dynamics_observation();
+}
+std::vector<AssemblyDynamicsTiming> AssemblyPlaybackSession::finish_dynamics_observation() {
+    return impl_->finish_dynamics_observation();
+}
+bool AssemblyPlaybackSession::begin_fader_observation(std::size_t track, std::size_t bus) {
+    return impl_->begin_fader_observation(track, bus);
+}
+AssemblyFaderObservation AssemblyPlaybackSession::finish_fader_observation() {
+    return impl_->finish_fader_observation();
 }
 AssemblyTrackPeaks AssemblyPlaybackSession::track_peaks() const {
     AssemblyTrackPeaks result;

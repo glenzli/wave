@@ -10,6 +10,8 @@
 #include <algorithm>
 #include <cmath>
 
+#include "echo-desktop-bridge/src/lib.rs.h"
+
 AssemblyClipWaveform::AssemblyClipWaveform(QQuickItem* parent) : QQuickItem(parent) {
     setFlag(ItemHasContents);
     connect(this, &AssemblyClipWaveform::colorsChanged, this, [this] { update(); });
@@ -23,6 +25,15 @@ void AssemblyClipWaveform::setLevels(const QJSValue& levels) {
     if (levels_.strictlyEquals(levels))
         return;
     levels_ = levels;
+    polish();
+    emit levelsChanged();
+}
+
+void AssemblyClipWaveform::setSourceData(const QVariant& data) {
+    const auto waveform = data.value<SourceWaveformData>();
+    if (source_data_ == waveform)
+        return;
+    source_data_ = waveform;
     polish();
     emit levelsChanged();
 }
@@ -43,6 +54,22 @@ void AssemblyClipWaveform::setViewEndRatio(qreal ratio) {
     emit rangeChanged();
 }
 
+void AssemblyClipWaveform::setSourceDurationMillis(qreal millis) {
+    if (source_duration_millis_ == millis)
+        return;
+    source_duration_millis_ = millis;
+    polish();
+    emit rangeChanged();
+}
+
+void AssemblyClipWaveform::setNormalize(bool normalize) {
+    if (normalize_ == normalize)
+        return;
+    normalize_ = normalize;
+    polish();
+    emit normalizeChanged();
+}
+
 void AssemblyClipWaveform::geometryChange(const QRectF& next, const QRectF& previous) {
     QQuickItem::geometryChange(next, previous);
     if (next.size() != previous.size())
@@ -52,53 +79,90 @@ void AssemblyClipWaveform::geometryChange(const QRectF& next, const QRectF& prev
 void AssemblyClipWaveform::updatePolish() {
     vertices_.clear();
     update();
-    if (!levels_.isArray() || width() <= 0 || height() <= 0 || !std::isfinite(start_ratio_)
-        || !std::isfinite(end_ratio_) || end_ratio_ <= start_ratio_)
+    if ((!source_data_ && !levels_.isArray()) || width() <= 0 || height() <= 0
+        || !std::isfinite(start_ratio_) || !std::isfinite(end_ratio_) || end_ratio_ <= start_ratio_)
         return;
 
     const auto start = std::clamp(start_ratio_, 0.0, 1.0);
     const auto end = std::max(start + 0.000001, std::min(end_ratio_, 1.0));
     const auto visible = end - start;
     QJSValue mins, maxs;
+    const echo::desktop::WaveformLevelWire* native_level = nullptr;
     int buckets = 0;
+    qreal source_buckets = 0;
+    const bool has_source_time =
+        source_duration_millis_ > 0 && std::isfinite(source_duration_millis_);
     // Match the existing waveform pyramid selection. Keep the finest level
     // when the visible part of the source has fewer buckets than pixels.
-    for (int i = levels_.property(QStringLiteral("length")).toInt() - 1; i >= 0; --i) {
-        const auto level = levels_.property(static_cast<quint32>(i));
-        const auto lower = level.property(QStringLiteral("mins"));
-        const auto upper = level.property(QStringLiteral("maxs"));
-        const auto count = lower.property(QStringLiteral("length")).toInt();
-        if (count <= 0 || upper.property(QStringLiteral("length")).toInt() != count)
-            continue;
-        mins = lower;
-        maxs = upper;
-        buckets = count;
-        if (buckets * visible >= width())
-            break;
+    if (source_data_) {
+        const auto rate = source_data_->canonical_sample_rate;
+        for (auto i = source_data_->levels.size(); i > 0; --i) {
+            const auto& level = source_data_->levels[i - 1];
+            if (level.mins.empty() || level.mins.size() != level.maxs.size())
+                continue;
+            native_level = &level;
+            buckets = static_cast<int>(level.mins.size());
+            // Coarser levels can omit a partial final bucket. Their physical
+            // duration keeps peaks on the same ruler as the cut controls.
+            source_buckets =
+                has_source_time && level.samples_per_bucket > 0 && rate > 0
+                    ? source_duration_millis_ * rate / (1000.0 * level.samples_per_bucket)
+                    : buckets;
+            if (source_buckets * visible >= width())
+                break;
+        }
+    } else {
+        for (int i = levels_.property(QStringLiteral("length")).toInt() - 1; i >= 0; --i) {
+            const auto level = levels_.property(static_cast<quint32>(i));
+            const auto lower = level.property(QStringLiteral("mins"));
+            const auto upper = level.property(QStringLiteral("maxs"));
+            const auto count = lower.property(QStringLiteral("length")).toInt();
+            if (count <= 0 || upper.property(QStringLiteral("length")).toInt() != count)
+                continue;
+            mins = lower;
+            maxs = upper;
+            buckets = count;
+            source_buckets = count;
+            if (buckets * visible >= width())
+                break;
+        }
     }
     if (buckets == 0)
         return;
 
-    const auto first = std::min(buckets - 1, static_cast<int>(std::floor(start * buckets)));
-    const auto last =
-        std::clamp(static_cast<int>(std::ceil(end * buckets)) - 1, first, buckets - 1);
+    const auto visible_start_bucket = start * source_buckets;
+    const auto visible_end_bucket = end * source_buckets;
+    if (has_source_time && visible_start_bucket >= buckets)
+        return;
+    const auto first = static_cast<int>(std::min(visible_start_bucket, qreal(buckets - 1)));
+    const auto last = std::max(
+        first,
+        static_cast<int>(std::ceil(std::min(visible_end_bucket, qreal(buckets)))) - 1
+    );
     const auto points = std::max(2, last - first + 1);
     vertices_.resize(2 * points);
     float peak = 0;
     for (int i = 0; i < points; ++i) {
         const auto bucket = static_cast<quint32>(std::min(last, first + i));
-        const auto low = static_cast<float>(mins.property(bucket).toNumber());
-        const auto high = static_cast<float>(maxs.property(bucket).toNumber());
-        const auto x = static_cast<float>(width() * i / (points - 1));
-        vertices_[2 * i].set(x, low);
-        vertices_[2 * i + 1].set(x, high);
+        const auto low = native_level ? native_level->mins[bucket]
+                                      : static_cast<float>(mins.property(bucket).toNumber());
+        const auto high = native_level ? native_level->maxs[bucket]
+                                       : static_cast<float>(maxs.property(bucket).toNumber());
+        qreal x = width() * i / (points - 1);
+        if (has_source_time) {
+            const auto edge = i == 0 ? qreal(first) : i == points - 1 ? last + 1.0 : bucket + 0.5;
+            x = width()
+                * std::clamp((edge - visible_start_bucket) / (visible * source_buckets), 0.0, 1.0);
+        }
+        vertices_[2 * i].set(static_cast<float>(x), low);
+        vertices_[2 * i + 1].set(static_cast<float>(x), high);
         peak = std::max({peak, std::abs(low), std::abs(high)});
     }
-    const auto normalizer = std::max(0.05F, peak * 1.08F);
+    const auto normalizer = normalize_ ? std::max(0.05F, peak * 1.08F) : 1.0F;
     const auto center = static_cast<float>(height() / 2);
     const auto scale = std::max(1.0F, center - 4.0F);
     for (auto& vertex : vertices_) {
-        const auto amplitude = std::pow(std::abs(vertex.y) / normalizer, 0.8F);
+        const auto amplitude = std::pow(std::min(std::abs(vertex.y) / normalizer, 1.0F), 0.8F);
         vertex.y = center + std::copysign(amplitude * scale, vertex.y);
     }
 }

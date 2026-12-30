@@ -25,7 +25,7 @@ Rectangle {
     signal effectBypassRequested(string effectId, bool bypassed)
     signal effectDeleteRequested(string effectId)
     signal effectMoveRequested(string effectId, int direction)
-    signal addEffectRequested
+    signal addEffectRequested(Item anchor)
 
     implicitWidth: Theme.editorRailWidth
     implicitHeight: 320
@@ -73,33 +73,10 @@ Rectangle {
         id: chainProjection
     }
 
-    component ChainAction: Button {
-        id: action
-
-        property string accessibleName: ""
-
-        implicitWidth: 19
-        implicitHeight: 22
-        padding: 0
-        focusPolicy: Qt.NoFocus
-        Accessible.name: accessibleName
-
-        ToolTip.visible: hovered && accessibleName.length > 0
-        ToolTip.text: accessibleName
-        ToolTip.delay: 500
-
-        background: Rectangle {
-            radius: Theme.compactControlRadius
-            color: !action.enabled ? Theme.transparent : action.down ? Theme.buttonGhostPressed : action.hovered ? Theme.buttonGhostHover : Theme.transparent
-        }
-
-        contentItem: Text {
-            text: action.text
-            color: action.enabled ? Theme.textSecondary : Theme.textDisabled
-            font.pixelSize: 12
-            horizontalAlignment: Text.AlignHCenter
-            verticalAlignment: Text.AlignVCenter
-        }
+    component ChainAction: EchoIconButton {
+        buttonSize: 24
+        iconSize: 14
+        focusPolicy: Qt.TabFocus
     }
 
     component ParameterButton: EchoIconButton {
@@ -214,42 +191,28 @@ Rectangle {
             Layout.preferredHeight: Theme.editorPanelHeaderHeight
 
             AdjustmentPanelHeader {
-                anchors.fill: parent
+                anchors.left: parent.left
+                anchors.right: addEffectButton.left
+                anchors.verticalCenter: parent.verticalCenter
                 anchors.leftMargin: 10
                 title: qsTr("Signal chain")
                 iconSource: "qrc:/EchoDesktop/icons/equalizer.svg"
             }
 
-            Button {
+            EchoIconButton {
                 id: addEffectButton
-
+                objectName: "sourceChainAddEffect"
                 anchors.right: parent.right
-                anchors.rightMargin: 6
+                anchors.rightMargin: Theme.spaceSm
                 anchors.verticalCenter: parent.verticalCenter
-                width: 25
-                height: 23
-                padding: 0
-                focusPolicy: Qt.NoFocus
+                source: "qrc:/EchoDesktop/icons/plus.svg"
+                text: qsTr("Add effect")
+                accessibleName: text
+                showLabel: true
+                primary: true
+                focusPolicy: Qt.TabFocus
                 enabled: chain.editable
-                Accessible.name: qsTr("Add effect")
-                onClicked: chain.addEffectRequested()
-
-                ToolTip.visible: hovered
-                ToolTip.text: qsTr("Add effect")
-                ToolTip.delay: 500
-
-                background: Rectangle {
-                    radius: Theme.compactControlRadius
-                    color: addEffectButton.down ? Theme.buttonGhostPressed : addEffectButton.hovered ? Theme.buttonGhostHover : Theme.surfaceSubtle
-                }
-
-                contentItem: Text {
-                    text: "+"
-                    color: Theme.textSecondary
-                    font.pixelSize: 15
-                    horizontalAlignment: Text.AlignHCenter
-                    verticalAlignment: Text.AlignVCenter
-                }
+                onClicked: chain.addEffectRequested(addEffectButton)
             }
         }
 
@@ -389,22 +352,23 @@ Rectangle {
                         spacing: 0
 
                         ChainAction {
-                            text: "↑"
-                            accessibleName: qsTr("Move effect up")
+                            source: "qrc:/EchoDesktop/icons/chevron-down.svg"
+                            rotation: 180
+                            toolTipText: qsTr("Move effect up")
                             enabled: effectNode.canMoveUp
                             onClicked: chain.effectMoveRequested(effectNode.effectId, -1)
                         }
 
                         ChainAction {
-                            text: "↓"
-                            accessibleName: qsTr("Move effect down")
+                            source: "qrc:/EchoDesktop/icons/chevron-down.svg"
+                            toolTipText: qsTr("Move effect down")
                             enabled: effectNode.canMoveDown
                             onClicked: chain.effectMoveRequested(effectNode.effectId, 1)
                         }
 
                         ChainAction {
-                            text: "×"
-                            accessibleName: qsTr("Delete effect")
+                            source: "qrc:/EchoDesktop/icons/clear-selection.svg"
+                            toolTipText: qsTr("Delete effect")
                             onClicked: chain.effectDeleteRequested(effectNode.effectId)
                         }
                     }

@@ -1,190 +1,172 @@
-//! Searchable effect catalog. The caller owns the authoritative catalog and
-//! decides whether an add request is accepted.
-
+//! Search and selection for any effect chain. The caller supplies the available processing.
 pragma ComponentBehavior: Bound
 
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
-import EchoDesktop
 
 Rectangle {
     id: catalog
 
-    // Each entry has effectId, title, summary, categoryId, categoryTitle,
-    // iconSource, and an optional available flag. Replace the array or bump
-    // modelRevision after mutating an object in place.
     property var effectModel: []
     property int modelRevision: 0
+    property string targetTitle: ""
+    property string unavailableLabel: qsTr("Unavailable")
     property string selectedCategoryId: "all"
     property alias searchText: searchField.text
 
     signal effectAddRequested(string effectId)
 
-    implicitWidth: 340
-    implicitHeight: 420
-    radius: Theme.compactControlRadius
+    readonly property int modelCount: !effectModel ? 0 : (effectModel.count ?? effectModel.length ?? 0)
+    readonly property var entries: projectEntries(effectModel, modelCount, modelRevision)
+    readonly property var categories: indexCategories(entries)
+    readonly property var matches: filterEntries(entries, selectedCategoryId, searchText)
+
+    implicitWidth: 380
+    implicitHeight: 460
+    radius: Theme.dialogRadius
     color: Theme.panelRaised
     border.width: 1
     border.color: Theme.borderStrong
-    clip: true
 
-    function modelCount(): int {
-        if (!catalog.effectModel)
-            return 0
-        if (catalog.effectModel.count !== undefined)
-            return catalog.effectModel.count
-        return catalog.effectModel.length !== undefined
-            ? catalog.effectModel.length : 0
-    }
-
-    function modelEntry(index: int): var {
-        if (catalog.effectModel.get !== undefined)
-            return catalog.effectModel.get(index)
-        return catalog.effectModel[index]
-    }
-
-    function rebuildProjection(): void {
-        const query = searchField.text.trim().toLocaleLowerCase()
-        const categories = ({})
-        let selectedCategoryExists = catalog.selectedCategoryId === "all"
-
-        categoryProjection.clear()
-        categoryProjection.append({
-            categoryId: "all",
-            categoryTitle: qsTr("All")
-        })
-        effectProjection.clear()
-
-        for (let index = 0; index < catalog.modelCount(); ++index) {
-            const entry = catalog.modelEntry(index)
+    function projectEntries(model: var, count: int, revision: int): var {
+        const list = [];
+        for (let i = 0; i < count; ++i) {
+            const entry = model.get !== undefined ? model.get(i) : model[i];
             if (!entry)
-                continue
-
-            const categoryId = String(entry.categoryId || "other")
-            const categoryTitle = String(entry.categoryTitle || qsTr("Other"))
-            if (!categories[categoryId]) {
-                categories[categoryId] = true
-                categoryProjection.append({
-                    categoryId: categoryId,
-                    categoryTitle: categoryTitle
-                })
-            }
-            if (categoryId === catalog.selectedCategoryId)
-                selectedCategoryExists = true
-
-            const title = String(entry.title || "")
-            const summary = String(entry.summary || "")
-            const matchesCategory = catalog.selectedCategoryId === "all"
-                || categoryId === catalog.selectedCategoryId
-            const searchableText = (title + " " + summary + " "
-                + categoryTitle).toLocaleLowerCase()
-            if (matchesCategory && (query.length === 0
-                    || searchableText.indexOf(query) !== -1)) {
-                effectProjection.append({
-                    effectId: String(entry.effectId || ""),
-                    title: title,
-                    summary: summary,
-                    categoryTitle: categoryTitle,
-                    iconSource: String(entry.iconSource || ""),
-                    available: entry.available === undefined
-                        ? true : Boolean(entry.available)
-                })
-            }
+                continue;
+            const searchIndex = [entry.title, entry.summary, entry.categoryTitle, entry.effectId,
+                entry.keywords].join(" ").toLocaleLowerCase();
+            list.push({
+                effectId: entry.effectId,
+                title: entry.title,
+                summary: entry.summary || "",
+                categoryId: entry.categoryId || "other",
+                categoryTitle: entry.categoryTitle || qsTr("Other"),
+                iconSource: entry.iconSource || "",
+                available: entry.available !== false,
+                searchIndex,
+                words: searchIndex.split(/[^a-z0-9]+/)
+            });
         }
-
-        if (!selectedCategoryExists)
-            catalog.selectedCategoryId = "all"
+        return list;
     }
 
-    readonly property int observedModelCount: modelCount()
+    function indexCategories(items: var): var {
+        const list = [{id: "all", title: qsTr("All")}];
+        const seen = new Set();
+        for (const entry of items) {
+            if (seen.has(entry.categoryId))
+                continue;
+            seen.add(entry.categoryId);
+            list.push({id: entry.categoryId, title: entry.categoryTitle});
+        }
+        return list;
+    }
 
-    onEffectModelChanged: rebuildProjection()
-    onModelRevisionChanged: rebuildProjection()
-    onObservedModelCountChanged: rebuildProjection()
-    onSelectedCategoryIdChanged: rebuildProjection()
-    Component.onCompleted: rebuildProjection()
+    function filterEntries(items: var, category: string, query: string): var {
+        const terms = query.trim().toLocaleLowerCase().split(/\s+/);
+        return items.filter(entry => (category === "all" || entry.categoryId === category)
+            && terms.every(term => /^[a-z0-9]{1,2}$/.test(term)
+                ? entry.words.some(word => word.startsWith(term)) : entry.searchIndex.includes(term)));
+    }
 
-    ListModel { id: categoryProjection }
-    ListModel { id: effectProjection }
+    onCategoriesChanged: {
+        if (!categories.some(category => category.id === selectedCategoryId))
+            selectedCategoryId = "all";
+    }
+
+    onMatchesChanged: {
+        if (effectList)
+            effectList.currentIndex = matches.findIndex(entry => entry.available);
+    }
+
+    function startSearch(): void {
+        selectedCategoryId = "all";
+        searchField.clear();
+        effectList.currentIndex = matches.findIndex(entry => entry.available);
+        searchField.forceActiveFocus(Qt.PopupFocusReason);
+    }
+
+    function stepSelection(delta: int): void {
+        for (let index = effectList.currentIndex + delta; index >= 0 && index < matches.length; index += delta) {
+            if (!matches[index].available)
+                continue;
+            effectList.currentIndex = index;
+            effectList.positionViewAtIndex(index, ListView.Contain);
+            return;
+        }
+    }
+
+    function addAt(index: int): void {
+        const entry = matches[index];
+        if (entry?.available)
+            effectAddRequested(entry.effectId);
+    }
 
     ColumnLayout {
         anchors.fill: parent
-        spacing: 0
+        anchors.margins: Theme.spaceMd
+        spacing: Theme.spaceSm
 
-        AdjustmentPanelHeader {
+        RowLayout {
             Layout.fillWidth: true
-            title: qsTr("Add effect")
-            iconSource: "qrc:/EchoDesktop/icons/equalizer.svg"
-        }
-
-        Rectangle {
-            Layout.fillWidth: true
-            Layout.preferredHeight: 1
-            color: Theme.border
-        }
-
-        ColumnLayout {
-            Layout.fillWidth: true
-            Layout.leftMargin: 8
-            Layout.rightMargin: 8
-            Layout.topMargin: 8
-            Layout.bottomMargin: 7
-            spacing: 7
-
-            EchoTextField {
-                id: searchField
-
-                Layout.fillWidth: true
-                implicitHeight: Theme.compactControlHeight
-                placeholderText: qsTr("Search effects")
-                onTextChanged: catalog.rebuildProjection()
+            spacing: Theme.spaceSm
+            EchoIcon {
+                size: 17
+                source: "qrc:/EchoDesktop/icons/equalizer.svg"
+                color: Theme.controlIconInk
             }
-
-            ListView {
-                id: categoryList
-
+            Text {
+                text: qsTr("Add effect")
+                font.pixelSize: Theme.fontReading
+                font.weight: Font.DemiBold
+                color: Theme.textPrimary
+            }
+            Text {
                 Layout.fillWidth: true
-                Layout.preferredHeight: 26
-                orientation: ListView.Horizontal
-                model: categoryProjection
-                spacing: 5
-                clip: true
-                boundsBehavior: Flickable.StopAtBounds
+                text: catalog.targetTitle
+                font.pixelSize: Theme.fontSection
+                color: Theme.textSecondary
+                elide: Text.ElideRight
+                horizontalAlignment: Text.AlignRight
+            }
+        }
 
-                delegate: Rectangle {
-                    id: categoryChip
+        EchoTextField {
+            id: searchField
+            objectName: "effectCatalogSearch"
+            Layout.fillWidth: true
+            placeholderText: qsTr("Search effects")
+            Accessible.name: placeholderText
+            Keys.onPressed: event => {
+                if (searchField.inputMethodComposing)
+                    return;
+                if (event.key === Qt.Key_Down || event.key === Qt.Key_Up)
+                    catalog.stepSelection(event.key === Qt.Key_Down ? 1 : -1);
+                else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
+                    catalog.addAt(effectList.currentIndex);
+                else
+                    return;
+                event.accepted = true;
+            }
+        }
 
-                    required property string categoryId
-                    required property string categoryTitle
+        Flow {
+            Layout.fillWidth: true
+            Layout.preferredHeight: implicitHeight
+            spacing: Theme.spaceXs
 
-                    width: categoryLabel.implicitWidth + 18
-                    height: 24
-                    radius: Theme.compactControlRadius
-                    color: categoryChip.categoryId === catalog.selectedCategoryId
-                        ? Theme.accentSurfaceQuiet
-                        : categoryHover.hovered ? Theme.buttonGhostHover
-                                                : Theme.transparent
-                    border.width: categoryChip.categoryId
-                        === catalog.selectedCategoryId ? 1 : 0
-                    border.color: Theme.accent
-
-                    Text {
-                        id: categoryLabel
-
-                        anchors.centerIn: parent
-                        text: categoryChip.categoryTitle
-                        color: categoryChip.categoryId
-                            === catalog.selectedCategoryId
-                            ? Theme.accentSelectionText : Theme.textSecondary
-                        font.pixelSize: Theme.fontMeta
-                    }
-
-                    HoverHandler { id: categoryHover }
-                    TapHandler {
-                        onTapped: catalog.selectedCategoryId
-                            = categoryChip.categoryId
-                    }
+            Repeater {
+                model: catalog.categories
+                delegate: EchoButton {
+                    required property var modelData
+                    text: modelData.title
+                    compact: true
+                    ghost: true
+                    selected: catalog.selectedCategoryId === modelData.id
+                    implicitHeight: Theme.smallControlHeight
+                    onClicked: catalog.selectedCategoryId = modelData.id
                 }
             }
         }
@@ -197,93 +179,103 @@ Rectangle {
 
         ListView {
             id: effectList
-
+            objectName: "effectCatalogList"
             Layout.fillWidth: true
             Layout.fillHeight: true
-            Layout.margins: 7
-            model: effectProjection
-            spacing: 4
+            model: catalog.matches
+            spacing: Theme.spaceXs
             clip: true
             boundsBehavior: Flickable.StopAtBounds
             reuseItems: true
 
-            ScrollBar.vertical: ScrollBar {
-                policy: effectList.contentHeight > effectList.height
-                    ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff
-            }
+            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
-            delegate: Rectangle {
-                id: effectRow
+            delegate: ItemDelegate {
+                id: row
+                required property var modelData
+                required property int index
 
-                required property string effectId
-                required property string title
-                required property string summary
-                required property string categoryTitle
-                required property string iconSource
-                required property bool available
+                objectName: "effectChoice-" + modelData.effectId
+                width: effectList.width - Theme.spaceSm
+                implicitHeight: Math.max(47, implicitContentHeight + 2 * verticalPadding)
+                horizontalPadding: Theme.spaceSm
+                verticalPadding: Theme.spaceXs
+                hoverEnabled: true
+                enabled: modelData.available
+                highlighted: index === effectList.currentIndex
+                Accessible.name: modelData.title
+                Accessible.description: modelData.summary
+                onClicked: catalog.addAt(index)
 
-                width: effectList.width - 5
-                height: 58
-                radius: Theme.compactControlRadius
-                color: effectHover.hovered ? Theme.surfaceSubtle
-                                           : Theme.transparent
+                contentItem: RowLayout {
+                    spacing: Theme.spaceSm
 
-                RowLayout {
-                    anchors.fill: parent
-                    anchors.leftMargin: 9
-                    anchors.rightMargin: 7
-                    spacing: 8
-
-                    EchoIcon {
-                        source: effectRow.iconSource
-                        size: 17
-                        color: effectRow.available ? Theme.textSecondary
-                                                   : Theme.textDisabled
+                    Rectangle {
+                        Layout.preferredWidth: 29
+                        Layout.preferredHeight: 29
+                        radius: Theme.controlRadius
+                        color: Theme.surfaceSubtle
+                        EchoIcon {
+                            anchors.centerIn: parent
+                            source: row.modelData.iconSource
+                            size: 16
+                            color: row.enabled ? Theme.controlIconInk : Theme.textDisabled
+                        }
                     }
 
                     ColumnLayout {
                         Layout.fillWidth: true
-                        spacing: 1
-
+                        spacing: 2
                         Text {
                             Layout.fillWidth: true
-                            text: effectRow.title
-                            color: effectRow.available ? Theme.textPrimary
-                                                       : Theme.textDisabled
+                            text: row.modelData.title
+                            color: row.enabled ? Theme.textPrimary : Theme.textMuted
                             font.pixelSize: Theme.fontBody
                             font.weight: Font.DemiBold
                             elide: Text.ElideRight
                         }
-
                         Text {
                             Layout.fillWidth: true
-                            text: effectRow.summary.length > 0
-                                ? effectRow.summary : effectRow.categoryTitle
-                            color: Theme.textDisabled
-                            font.pixelSize: Theme.fontMeta
+                            text: row.modelData.summary || row.modelData.categoryTitle
+                            color: Theme.textSecondary
+                            font.pixelSize: Theme.fontSection
                             elide: Text.ElideRight
                         }
                     }
 
-                    EchoButton {
-                        implicitWidth: effectRow.available ? 56 : 82
-                        implicitHeight: 26
-                        text: effectRow.available ? qsTr("Add")
-                                                  : qsTr("Unavailable")
-                        ghost: true
-                        enabled: effectRow.available
-                        onClicked: catalog.effectAddRequested(effectRow.effectId)
+                    EchoIcon {
+                        visible: row.enabled
+                        size: 15
+                        source: "qrc:/EchoDesktop/icons/plus.svg"
+                        color: Theme.controlIconInk
+                    }
+
+                    Text {
+                        visible: !row.enabled
+                        text: catalog.unavailableLabel
+                        color: Theme.textMuted
+                        font.pixelSize: Theme.fontMeta
                     }
                 }
-
-                HoverHandler { id: effectHover }
+                background: Rectangle {
+                    radius: Theme.controlRadius
+                    color: row.down ? Theme.buttonGhostPressed
+                        : row.highlighted ? Theme.selectedControlSurface
+                        : row.hovered ? Theme.buttonGhostHover : Theme.transparent
+                    border.width: row.visualFocus ? 1 : 0
+                    border.color: Theme.focusRing
+                    Behavior on color {
+                        enabled: row.enabled && !row.down
+                        ColorAnimation { duration: Theme.controlHoverMillis; easing.type: Easing.OutCubic }
+                    }
+                }
             }
 
             Text {
                 anchors.centerIn: parent
                 visible: effectList.count === 0
                 text: qsTr("No effects found")
-                color: Theme.textDisabled
+                color: Theme.textMuted
                 font.pixelSize: Theme.fontBody
             }
         }

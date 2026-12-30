@@ -4,6 +4,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import QtQml.Models
 import EchoDesktop
 
 Rectangle {
@@ -147,13 +148,15 @@ Rectangle {
         }
     }
 
-    Menu {
+    EchoMenu {
         id: albumMenu
 
-        Repeater {
+        Instantiator {
             model: toolbar.userAlbums
+            onObjectAdded: (index, item) => albumMenu.insertItem(index, item)
+            onObjectRemoved: (_, item) => albumMenu.removeItem(item)
 
-            delegate: MenuItem {
+            delegate: EchoMenuItem {
                 required property var modelData
 
                 text: modelData.name
@@ -163,16 +166,17 @@ Rectangle {
             }
         }
 
-        MenuItem {
+        EchoMenuItem {
             visible: toolbar.userAlbums.length === 0
             enabled: false
             text: qsTr("No collections yet")
         }
 
-        MenuSeparator {}
+        EchoMenuSeparator {}
 
-        MenuItem {
+        EchoMenuItem {
             text: qsTr("New collection…")
+            icon.source: "qrc:/EchoDesktop/icons/album-add.svg"
             onTriggered: toolbar.createAlbumRequested()
         }
     }

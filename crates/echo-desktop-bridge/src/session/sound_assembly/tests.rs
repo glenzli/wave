@@ -54,6 +54,52 @@ fn historical_projection_keeps_exact_sources_and_does_not_publish() {
 }
 
 #[test]
+fn draft_audition_resolves_an_unsaved_clip_without_publishing() {
+    let root = fixture_root("audition-draft");
+    let session = open_session(
+        root.join("catalog.sqlite").to_str().unwrap(),
+        root.join("cache").to_str().unwrap(),
+    )
+    .unwrap();
+    let voice = register(&session.catalog, 0x79, "/sounds/dialogue.wav", 2000);
+    let bed = register(&session.catalog, 0x78, "/sounds/bed.wav", 2000);
+    let first = session
+        .create_sound_assembly("Before", &[voice.to_string()], 0)
+        .unwrap();
+    let mut changed: serde_json::Value = serde_json::from_str(&first.document_json).unwrap();
+    changed["revisionId"] = first.revision_id.into();
+    changed["name"] = "Draft mix".into();
+    let track = &mut changed["tracks"][0];
+    let mut extra = track["clips"][0].clone();
+    extra["id"] = uuid::Uuid::now_v7().to_string().into();
+    extra["assetId"] = bed.to_string().into();
+    extra["timelineStartMillis"] = 2000.into();
+    track["clips"].as_array_mut().unwrap().push(extra);
+
+    let preview = session
+        .resolve_sound_assembly_draft(&changed.to_string())
+        .unwrap();
+    assert_eq!(preview.revision_id, first.revision_id);
+    assert_eq!(preview.clip_sources[1].path, "/sounds/bed.wav");
+    let draft: SoundAssembly = serde_json::from_str(&preview.document_json).unwrap();
+    assert_eq!(draft.name(), "Draft mix");
+    let saved = session.sound_assembly(&first.assembly_id).unwrap();
+    assert_eq!(saved.document_json, first.document_json);
+    assert_eq!(
+        session
+            .sound_assembly_history(&first.assembly_id, 0)
+            .unwrap()
+            .len(),
+        1
+    );
+
+    session.save_sound_assembly(&changed.to_string()).unwrap();
+    let stale = session.resolve_sound_assembly_draft(&changed.to_string());
+    assert!(stale.is_err());
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
 fn library_selection_creates_and_reopens_a_revision_pinned_sequence() {
     let root = fixture_root("create");
     let session = open_session(

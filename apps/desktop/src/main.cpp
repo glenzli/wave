@@ -11,6 +11,7 @@
 #include "desktop_backend.hpp"
 #include "dialogue_analysis.hpp"
 #include "editor_stdio.hpp"
+#include "editor_waveform_controller.hpp"
 #include "generated_audio_controller.hpp"
 #include "impulse_response_controller.hpp"
 #include "independent_editor_controller.hpp"
@@ -35,6 +36,7 @@
 
 #if defined(Q_OS_MACOS)
 #include "mac_titlebar.hpp"
+#include "video_reference_controller.hpp"
 #include <QOperatingSystemVersion>
 #include <QQuickItem>
 #include <QSurfaceFormat>
@@ -141,6 +143,11 @@ int main(int argc, char* argv[]) {
         VoxDubbingController vox_dubbing(private_session);
         RhythmCueController rhythm_cue(private_session, backend);
         PlaybackController player;
+#if defined(Q_OS_MACOS)
+        std::unique_ptr<VideoReferenceController> video_reference;
+        if (QGuiApplication::platformName() == QStringLiteral("cocoa"))
+            video_reference = std::make_unique<VideoReferenceController>();
+#endif
         PlaybackController material_player;
         ClipSpeedController clip_speed(backend);
         PlaybackController candidate_player;
@@ -157,6 +164,10 @@ int main(int argc, char* argv[]) {
         AssemblyWaveformController assembly_waveforms(
             QString::fromStdString(catalog),
             QString::fromStdString(cache_root)
+        );
+        EditorWaveformController editor_waveform(
+            QDir::current().absoluteFilePath(backend.catalogPath()),
+            QDir::current().absoluteFilePath(backend.cacheRoot())
         );
         LoudnessAnalysisController loudness_analyzer;
         RenderExportController render_exporter(backend);
@@ -222,6 +233,17 @@ int main(int argc, char* argv[]) {
             &audio_stream_import
         );
         engine.rootContext()->setContextProperty(QStringLiteral("backend"), &backend);
+#if defined(Q_OS_MACOS)
+        engine.rootContext()->setContextProperty(
+            QStringLiteral("videoReference"),
+            video_reference.get()
+        );
+#else
+        engine.rootContext()->setContextProperty(
+            QStringLiteral("videoReference"),
+            static_cast<QObject*>(nullptr)
+        );
+#endif
         engine.rootContext()->setContextProperty(QStringLiteral("waveAssistant"), &wave_assistant);
         engine.rootContext()->setContextProperty(QStringLiteral("waveRecording"), &wave_recording);
         engine.rootContext()->setContextProperty(
@@ -284,6 +306,10 @@ int main(int argc, char* argv[]) {
         engine.rootContext()->setContextProperty(
             QStringLiteral("assemblyWaveforms"),
             &assembly_waveforms
+        );
+        engine.rootContext()->setContextProperty(
+            QStringLiteral("editorWaveform"),
+            &editor_waveform
         );
         engine.rootContext()->setContextProperty(QStringLiteral("player"), &player);
         engine.rootContext()->setContextProperty(

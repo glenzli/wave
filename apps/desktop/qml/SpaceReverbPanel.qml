@@ -340,7 +340,7 @@ Rectangle {
                 Layout.fillWidth: true
                 spacing: 8
 
-                ComboBox {
+                EchoComboBox {
                     id: impulseSelector
                     Layout.fillWidth: true
                     model: panel.impulseResponses
@@ -350,7 +350,8 @@ Rectangle {
                     onActivated: index => panel.draft.selectImpulseResponse(panel.impulseResponses[index])
                 }
 
-                Button {
+                EchoButton {
+                    ghost: true
                     text: qsTr("Import WAV…")
                     onClicked: importDialog.present()
                 }

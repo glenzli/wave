@@ -95,7 +95,7 @@ Rectangle {
                 if (row.suggested)
                     row.saveRequested();
                 else
-                    actionMenu.popup(actionButton, 0, actionButton.height);
+                    actionMenu.popupBelow(actionButton, true);
             }
 
             ToolTip.visible: hovered
@@ -115,16 +115,19 @@ Rectangle {
         }
     }
 
-    Menu {
+    EchoMenu {
         id: actionMenu
 
-        MenuItem {
+        EchoMenuItem {
             text: qsTr("Rename")
+            icon.source: "qrc:/EchoDesktop/icons/edit.svg"
             onTriggered: row.renameRequested()
         }
-        MenuSeparator {}
-        MenuItem {
+        EchoMenuSeparator {}
+        EchoMenuItem {
             text: qsTr("Delete collection")
+            icon.source: "qrc:/EchoDesktop/icons/clear-selection.svg"
+            destructive: true
             onTriggered: row.deleteRequested()
         }
     }

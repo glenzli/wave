@@ -191,6 +191,9 @@ qt_add_executable(
     src/semantic_search_controller.hpp
     src/assembly_waveform_controller.cpp
     src/assembly_waveform_controller.hpp
+    src/editor_waveform_controller.cpp
+    src/editor_waveform_controller.hpp
+    src/source_waveform_data.hpp
     src/prepared_assembly_source_cache.cpp
     src/prepared_assembly_source_cache.hpp
     src/assembly_render_space.cpp
@@ -224,10 +227,24 @@ qt_add_executable(
     src/mac_titlebar.hpp
 )
 if(APPLE)
-    target_sources(echo-desktop PRIVATE src/mac_titlebar.mm src/assembly_impact_activity_mac.mm)
-    set_source_files_properties(src/assembly_impact_activity_mac.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    target_sources(echo-desktop PRIVATE
+        src/mac_titlebar.mm
+        src/assembly_impact_activity_mac.mm
+        src/video_reference_controller.hpp
+        src/video_reference_controller_mac.mm
+    )
+    set_source_files_properties(
+        src/assembly_impact_activity_mac.mm
+        src/video_reference_controller_mac.mm
+        PROPERTIES COMPILE_OPTIONS "-fobjc-arc"
+    )
     find_library(WAVE_FOUNDATION_FRAMEWORK Foundation REQUIRED)
-    target_link_libraries(echo-desktop PRIVATE "${WAVE_FOUNDATION_FRAMEWORK}")
+    target_link_libraries(echo-desktop PRIVATE
+        "${WAVE_FOUNDATION_FRAMEWORK}"
+        "-framework AVFoundation"
+        "-framework CoreMedia"
+        "-framework CoreVideo"
+    )
 
     set(ECHO_APP_ICON_FILE "${CMAKE_CURRENT_SOURCE_DIR}/assets/app-icon.icns")
     set_source_files_properties(
@@ -258,6 +275,8 @@ qt_add_qml_module(
         qml/WaveSceneTransition.js
         qml/IndependentSceneSmoke.qml
         qml/WaveRecordingDialog.qml
+        qml/WaveVideoReferencePanel.qml
+        qml/IndependentVideoReferenceSmoke.qml
         qml/WaveAudioEditDialog.qml
         qml/ClipSpeedDialog.qml
         qml/WaveExternalReview.qml
@@ -273,7 +292,12 @@ qt_add_qml_module(
         qml/IndependentEditorHome.qml
         qml/IndependentAiSmoke.qml
         qml/IndependentEditorSmoke.qml
+        qml/IndependentWaveformLoadSmoke.qml
+        qml/IndependentSourceRealtimeSmoke.qml
+        qml/IndependentMixFaderSmoke.qml
         qml/AssemblyMixerSmoke.qml
+        qml/AssemblyDynamicsSmoke.qml
+        qml/AssemblyLiveDynamicsSmoke.qml
         qml/IndependentInterviewSmoke.qml
         qml/IndependentDialogueSmoke.qml
         qml/IndependentImpactReuseSmoke.qml
@@ -304,7 +328,11 @@ qt_add_qml_module(
         qml/DynamicsPanel.qml
         qml/SoundSignalChain.qml
         qml/EffectCatalog.qml
+        qml/EffectCatalogPopup.qml
         qml/EchoButton.qml
+        qml/EchoMenu.qml
+        qml/EchoMenuItem.qml
+        qml/EchoMenuSeparator.qml
         qml/EchoIcon.qml
         qml/EchoIconButton.qml
         qml/EchoToolTip.qml
@@ -399,6 +427,8 @@ qt_add_qml_module(
         icons/waveform.svg
         icons/waveform-height.svg
         icons/mic.svg
+        icons/speaker-muted.svg
+        icons/headphones.svg
         icons/folder.svg
         icons/circle-x.svg
         icons/save.svg
@@ -516,8 +546,12 @@ if(BUILD_TESTING)
             tests/qml_contract_runner.cpp
             src/assembly_clip_waveform.cpp
             src/assembly_clip_waveform.hpp)
-        target_include_directories(wave-qml-contract-runner PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
-        target_link_libraries(wave-qml-contract-runner PRIVATE Qt6::Quick Qt6::QuickTest)
+        target_include_directories(wave-qml-contract-runner PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/src" "${ECHO_CXXBRIDGE_INCLUDE_DIRECTORY}")
+        target_link_libraries(wave-qml-contract-runner PRIVATE
+            Qt6::Quick Qt6::QuickTest echo-desktop-rust PkgConfig::FFmpeg PkgConfig::WaveTempo
+            ${CMAKE_DL_LIBS} Iconv::Iconv)
+        add_dependencies(wave-qml-contract-runner echo-desktop-rust-build)
         target_compile_features(wave-qml-contract-runner PRIVATE cxx_std_20)
     endif()
     add_executable(echo-assembly-impact-cache-test tests/assembly_impact_cache_test.cpp src/assembly_impact_cache.cpp)

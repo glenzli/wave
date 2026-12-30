@@ -5,11 +5,29 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "echo/audio/adjustment.hpp"
 #include "echo/audio/playback_stream.hpp"
 
 namespace echo::audio {
+
+struct SourceGainTiming {
+    float gain_amplitude = 1.0F;
+    std::uint64_t source_frame = 0;
+    std::int64_t processing_micros = 0;
+    std::int64_t ready_micros = 0;
+    std::int64_t device_read_micros = 0;
+    std::size_t queued_frames = 0;
+    std::size_t device_frame_offset = 0;
+};
+
+struct SourceGainObservation {
+    std::vector<SourceGainTiming> changes;
+    float peak = 0.0F;
+    float max_sample_step = 0.0F;
+    std::size_t nonfinite_samples = 0;
+};
 
 /// Selects preview-only safety stages without changing the authored graph.
 /// Offline render disables these stages so the published file contains only
@@ -23,6 +41,9 @@ struct PlaybackPipelineOptions {
     // Off-device window preparation still processes this many output frames
     // through the authored graph before passing audio to the consumer.
     std::uint64_t offline_discard_frames = 0;
+    // Only for a source session feeding the device. Offline consumers keep
+    // their full queues even when they use the same source processing graph.
+    bool low_latency_device_buffering = false;
 };
 
 /// Streaming playback session over one source.
@@ -57,6 +78,8 @@ class PlaybackSession : public PlaybackStream {
     /// `output`, returning the number copied. Returns 0 when paused (after
     /// the ring drains), after stop, or at end of stream.
     std::size_t read(float* output, std::size_t max_frames) override;
+    /// Also returns the original frame at the start of this device read, if any.
+    std::size_t read(float* output, std::size_t max_frames, std::uint64_t* first_source_frame);
 
     /// Off-device consumer using the larger offline buffer. May wait briefly
     /// for input so the caller can check cancellation between chunks.
@@ -68,6 +91,13 @@ class PlaybackSession : public PlaybackStream {
     /// Seeks to `millis`; the producer performs the reposition at the next
     /// packet boundary and drains the ring first.
     void seek(std::uint64_t millis) override;
+    /// Queues the latest source cue without waiting for the decoder to reposition.
+    void request_seek(std::uint64_t millis);
+    /// Updates the preview's pre-effect gain with a short ramp on the producer.
+    bool update_source_gain(int centibels);
+    /// Opt-in observation for one live source session. No callback allocation.
+    bool begin_source_gain_observation();
+    SourceGainObservation finish_source_gain_observation();
     /// Publishes a new EQ target without replacing the decoder or playback
     /// session. The producer coalesces rapid updates and crossfades filter
     /// state before the audio reaches the realtime ring.

@@ -1169,16 +1169,35 @@ DesktopBackend::soundAssemblyAtRevision(const QString& assemblyId, qlonglong rev
     }
 }
 
-QVariantMap DesktopBackend::saveSoundAssembly(const QVariantMap& document) {
-    QVariantMap authored = document;
+static std::string soundAssemblyDraftJson(QVariantMap authored) {
     authored.remove(QStringLiteral("assemblyId"));
     // revisionId is the persisted base, checked atomically by the session.
     authored.remove(QStringLiteral("revisionNumber"));
     authored.remove(QStringLiteral("createdAtMillis"));
     authored.remove(QStringLiteral("clipSources"));
-    const QByteArray encoded = QJsonDocument::fromVariant(authored).toJson(QJsonDocument::Compact);
+    return QJsonDocument::fromVariant(authored).toJson(QJsonDocument::Compact).toStdString();
+}
+
+QVariantMap DesktopBackend::resolveSoundAssemblyDraft(const QVariantMap& document) const {
     try {
-        const auto revision = session_->session_save_sound_assembly(encoded.toStdString());
+        return soundAssemblyRevisionForQml(
+            session_->session_resolve_sound_assembly_draft(soundAssemblyDraftJson(document))
+        );
+    } catch (const rust::Error& error) {
+        if (QString::fromUtf8(error.what())
+                .startsWith(QStringLiteral("[assembly_revision_conflict]")))
+            return {
+                {QStringLiteral("error"),
+                 tr("This draft no longer matches the latest project version.")}
+            };
+        return {{QStringLiteral("error"), tr("Could not prepare the current mix for comparison.")}};
+    }
+}
+
+QVariantMap DesktopBackend::saveSoundAssembly(const QVariantMap& document) {
+    try {
+        const auto revision =
+            session_->session_save_sound_assembly(soundAssemblyDraftJson(document));
         emit soundAssembliesChanged();
         return soundAssemblyRevisionForQml(revision);
     } catch (const rust::Error& error) {
@@ -2323,11 +2342,14 @@ bool DesktopBackend::setAssetAdjustment(
 }
 
 QVariantList DesktopBackend::waveformForAsset(const QString& id) const {
-    QVariantList levels;
     const auto artifact = session_->session_waveform_artifact(id.toStdString());
+    QVariantList levels;
+    levels.reserve(static_cast<qsizetype>(artifact.levels.size()));
     for (const auto& level : artifact.levels) {
         QVariantList mins;
         QVariantList maxs;
+        mins.reserve(static_cast<qsizetype>(level.mins.size()));
+        maxs.reserve(static_cast<qsizetype>(level.maxs.size()));
         for (const float sample : level.mins) {
             mins.append(static_cast<double>(sample));
         }

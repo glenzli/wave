@@ -14,9 +14,26 @@ Item {
     property string reportJson: ""
     property var facts: ({})
     property var savedMix: null
+    property var mixerPanel: null
+    property var effectPicker: null
 
     function require(condition, message) {
         if (!condition) throw new Error(message);
+    }
+
+    function findControl(item, name, matches = () => true) {
+        if (!item) return null;
+        if (item.objectName === name && matches(item)) return item;
+        for (const child of [...(item.children || []), ...(item.resources || [])]) {
+            const found = findControl(child, name, matches);
+            if (found) return found;
+        }
+        return null;
+    }
+
+    function capture(name) {
+        shell.independentSmokeCaptureSucceeded = false;
+        shell.independentSmokeCapturePath = fixtureRoot + "/" + name + ".png";
     }
 
     function setUpMix() {
@@ -86,9 +103,11 @@ Item {
             require(assembly.hasDocument, "could not open the multitrack fixture");
             if (reopening) {
                 require(assembly.tracks.length === 12 && assembly.buses.length === 2, "routes did not reopen");
-                require(assembly.tracks[0].inserts.length === 2
+                require(assembly.tracks[0].inserts[2]?.kind === "de_esser"
+                    && assembly.buses[0].inserts[1]?.kind === "low_pass"
                     && assembly.tracks[0].sends[0].gainCentibels === -1800
                     && assembly.buses[1].inserts[0].mixPercent === 100, "mixer controls did not reopen");
+                facts.reopenedInsertKinds = [assembly.tracks[0].inserts[2].kind, assembly.buses[0].inserts[1].kind];
                 exportTo("reopened.wav", assembly.document);
                 stage = 7;
                 return;
@@ -97,10 +116,56 @@ Item {
             setUpMix();
             assembly.fitProject();
             assembly.openTrackMixer(0);
+            mixerPanel = findControl(assembly, "assemblyMixInspector");
+            effectPicker = findControl(mixerPanel, "effectCatalogPopup");
+            require(mixerPanel && effectPicker, "could not open the real mixer and effect catalog");
+            findControl(assembly, "trackActionsButton").clicked();
+            capture("Track actions");
+            stage = 11;
+            break;
+        case 11:
+            if (!shell.independentSmokeCaptureSucceeded) return;
+            findControl(assembly, "trackCommandMenu").close();
+            findControl(mixerPanel, "mixerAddInsert").clicked();
+            capture("Track effect library");
+            stage = 12;
+            break;
+        case 12:
+            if (!shell.independentSmokeCaptureSucceeded || !effectPicker.opened) return;
+            effectPicker.contentItem.searchText = "deesser";
+            stage = 13;
+            break;
+        case 13: {
+            const deEsser = findControl(effectPicker.contentItem, "effectChoice-de_esser");
+            if (!deEsser) return;
+            deEsser.clicked();
+            require(assembly.tracks[0].inserts[2]?.kind === "de_esser", "the track effect was not assigned");
+            mixerPanel.showBuses = true;
+            mixerPanel.busId = assembly.buses[0].id;
+            findControl(mixerPanel, "mixerAddInsert").clicked();
+            effectPicker.contentItem.searchText = "lpf";
+            stage = 14;
+            break;
+        }
+        case 14:
+            if (!effectPicker.opened) return;
+            effectPicker.contentItem.searchText = "lpf";
+            stage = 15;
+            break;
+        case 15: {
+            const lowPass = findControl(effectPicker.contentItem, "effectChoice-low_pass");
+            if (!lowPass) return;
+            lowPass.clicked();
+            require(assembly.buses[0].inserts[1]?.kind === "low_pass", "the effect was assigned to the wrong bus");
+            require(assembly.saveRevision(), "saving the selected effects failed");
+            facts.selectedInsertKinds = [assembly.tracks[0].inserts[2].kind, assembly.buses[0].inserts[1].kind];
+            assembly.openTrackMixer(0);
+            player.volume = 0.05;
             assembly.seekTo(1300);
             assembly.preview();
             stage = 1;
             break;
+        }
         case 1:
             if (soundAssemblyController.running || !player.playing || assembly.playheadMillis < 1550)
                 return;
@@ -161,7 +226,15 @@ Item {
             if (soundAssemblyController.running) return;
             require(soundAssemblyController.hasResult, "reopened mixer export failed");
             facts.reopenedExportPath = soundAssemblyController.outputPath;
-            reportJson = JSON.stringify({ok: true, facts: facts});
+            assembly.fitProject();
+            assembly.openTrackMixer(0);
+            assembly.setTrackValue(0, "solo", true);
+            assembly.setTrackValue(1, "muted", true);
+            require(findControl(assembly, "track-solo-0")?.primary
+                && findControl(assembly, "track-muted-1")?.primary, "the track toggles did not show the authored state");
+            facts.trackMuteAndSoloIcons = true;
+            capture("Track controls");
+            stage = 18;
             break;
         case 8:
             if (soundAssemblyController.running) return;
@@ -187,6 +260,30 @@ Item {
             if (soundAssemblyController.running) return;
             require(soundAssemblyController.hasResult, "exact range export failed");
             facts.tailSelectionPath = soundAssemblyController.outputPath;
+            assembly.mixerVisible = false;
+            assembly.inspectorVisible = true;
+            assembly.selectClip(0, assembly.tracks[0].clips[0].id, Qt.NoModifier, false);
+            stage = 16;
+            break;
+        case 16: {
+            const clipEffects = findControl(assembly, "clipEffectsButton", item => item.visible && item.enabled);
+            if (!clipEffects) return;
+            clipEffects.clicked();
+            stage = 17;
+            break;
+        }
+        case 17: {
+            const clipPicker = findControl(shell.contentItem, "effectCatalogPopup", item => item.opened);
+            if (!clipPicker) return;
+            require(shell.clipId === assembly.tracks[0].clips[0].id, "the clip effect catalog opened on the wrong source");
+            require(clipPicker.effectModel.length === 21, "the clip effect catalog is incomplete");
+            facts.clipEffectCatalogCount = clipPicker.effectModel.length;
+            capture("Clip effect library");
+            stage = 18;
+            break;
+        }
+        case 18:
+            if (!shell.independentSmokeCaptureSucceeded) return;
             reportJson = JSON.stringify({ok: true, facts: facts});
             break;
         }

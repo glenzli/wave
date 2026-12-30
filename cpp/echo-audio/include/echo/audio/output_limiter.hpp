@@ -18,6 +18,15 @@ class OutputLimiter {
 
     void update(LimiterAdjustment adjustment);
     void process_interleaved(float* samples, std::size_t frame_count, std::size_t channel_count);
+    // Limits only the requested range. Samples on either side supply the
+    // cubic interpolation context when the range is inside a larger block.
+    void process_interleaved_range(
+        float* samples,
+        std::size_t frame_count,
+        std::size_t channel_count,
+        std::size_t first_frame,
+        std::size_t range_frames
+    );
     void reset();
 
     [[nodiscard]] float gain_reduction_decibels() const;

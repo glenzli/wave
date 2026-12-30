@@ -4,6 +4,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Dialogs
 import QtQuick.Layouts
+import QtQml.Models
 import EchoDesktop
 import "SoundSourceSearch.js" as SourceSearch
 
@@ -155,7 +156,8 @@ Rectangle {
                 id: generationButton
                 objectName: "generateMaterialButton"
                 toolTipText: qsTr("Generate a sound")
-                onClicked: generationMenu.popup(generationButton, 0, generationButton.height)
+                focusPolicy: Qt.TabFocus
+                onClicked: generationMenu.popupBelow(generationButton, false)
             }
             EchoIconButton {
                 visible: browser.recordAvailable
@@ -358,20 +360,22 @@ Rectangle {
             font.pixelSize: Theme.fontMeta
         }
     }
-    Menu {
+    EchoMenu {
         id: sourceMenu
-        MenuItem {
+        EchoMenuItem {
             text: browser.selectedAsset && browser.selectedAsset.inMemory ? qsTr("Remove from memory library") : qsTr("Keep in memory library")
             onTriggered: browser.setMembership(!browser.selectedAsset.inMemory,browser.selectedAsset.inMaterials,browser.selectedAsset.materialCategory)
         }
-        MenuItem {
+        EchoMenuItem {
             text: browser.selectedAsset && browser.selectedAsset.inMaterials ? qsTr("Remove from global materials") : qsTr("Keep in global materials")
             onTriggered: browser.setMembership(browser.selectedAsset.inMemory,!browser.selectedAsset.inMaterials,browser.selectedAsset.materialCategory)
         }
-        MenuSeparator {}
-        Repeater {
+        EchoMenuSeparator {}
+        Instantiator {
             model: browser.categoryLabels
-            MenuItem {
+            onObjectAdded: (index, item) => sourceMenu.insertItem(index + 3, item)
+            onObjectRemoved: (_, item) => sourceMenu.removeItem(item)
+            delegate: EchoMenuItem {
                 required property int index
                 required property string modelData
                 text: index === 0 ? qsTr("Uncategorized") : modelData

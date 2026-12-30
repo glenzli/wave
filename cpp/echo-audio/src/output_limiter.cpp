@@ -48,12 +48,24 @@ void OutputLimiter::process_interleaved(
     std::size_t frame_count,
     std::size_t channel_count
 ) {
-    if (samples == nullptr || frame_count == 0 || channel_count == 0) {
+    process_interleaved_range(samples, frame_count, channel_count, 0, frame_count);
+}
+
+void OutputLimiter::process_interleaved_range(
+    float* samples,
+    std::size_t frame_count,
+    std::size_t channel_count,
+    std::size_t first_frame,
+    std::size_t range_frames
+) {
+    if (samples == nullptr || first_frame >= frame_count || range_frames == 0
+        || channel_count == 0) {
         return;
     }
+    const auto last_frame = first_frame + std::min(range_frames, frame_count - first_frame);
     if (!enabled_ && gain_ == 1.0F) {
-        const auto sample_count = frame_count * channel_count;
-        for (std::size_t index = 0; index < sample_count; ++index) {
+        const auto end = last_frame * channel_count;
+        for (auto index = first_frame * channel_count; index < end; ++index) {
             if (!std::isfinite(samples[index]))
                 samples[index] = 0.0F;
         }
@@ -62,8 +74,8 @@ void OutputLimiter::process_interleaved(
     // The cubic phases have a maximum absolute coefficient sum of 1.25.
     // Three quarters of the ceiling leaves room for both overshoot and rounding.
     const float interpolation_guard = ceiling_amplitude_ * 0.75F;
-    for (std::size_t first = 0; first < frame_count; first += kLookAheadFrames) {
-        const std::size_t end = std::min(first + kLookAheadFrames, frame_count);
+    for (auto first = first_frame; first < last_frame; first += kLookAheadFrames) {
+        const std::size_t end = std::min(first + kLookAheadFrames, last_frame);
         const std::size_t first_checked = first == 0 ? 0 : first - 1;
         const std::size_t end_checked = end + std::min<std::size_t>(2, frame_count - end);
         const bool below_ceiling = enabled_

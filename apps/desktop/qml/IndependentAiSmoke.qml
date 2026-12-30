@@ -47,11 +47,10 @@ Item {
             if(reopening) require(!shell.projectDirty, "AI project opened dirty");
             shell.chooseSource(0);editor.transcriptFocus=true;stage=1;break;
         case 1:
-            if(!editor.hasAsset) return;
-            const waveform=editor.waveformLevels;
-            require(waveform.length>0,"source waveform not loaded");
+            if(!editor.hasAsset || !editor.waveformReady || !editor.waveformDetailReady) return;
+            const waveform=editor.waveformData;
             for(let refresh=0;refresh<8;++refresh) editor.refreshAsset();
-            require(editor.waveformLevels===waveform,"metadata refresh replaced the immutable source waveform");
+            require(editor.waveformData===waveform,"metadata refresh replaced the immutable source waveform");
             facts.waveformReused=true;
             if(reopening) { stage=5;return; }
             const cleanBefore=editor.dirty;

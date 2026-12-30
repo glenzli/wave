@@ -340,6 +340,18 @@ bool mix_integer(const QVariant& value, int low, int high, std::int16_t& result)
     return true;
 }
 
+void retain_preview_inserts(
+    const echo::audio::AssemblyMixPlan& running,
+    echo::audio::AssemblyMixPlan& prepared
+) {
+    // Both plans are from the same preview generation. Source preparation
+    // only changes source readiness, not the insert controls edited meanwhile.
+    for (std::size_t i = 0; i < prepared.tracks.size(); ++i)
+        prepared.tracks[i].inserts = running.tracks[i].inserts;
+    for (std::size_t i = 0; i < prepared.buses.size(); ++i)
+        prepared.buses[i].inserts = running.buses[i].inserts;
+}
+
 bool same_file(const QString& source, const QString& destination) {
     const QFileInfo source_info(source);
     const QFileInfo destination_info(destination);
@@ -1024,10 +1036,12 @@ void SoundAssemblyController::start(
         });
     }
     std::optional<echo::audio::AssemblyMixPlan> early_plan, early_alternate;
+    std::shared_ptr<std::atomic_bool> source_preparation;
     if (firstPlayMillis >= 0) {
         attach_preparing_sources(*projected, static_cast<std::uint64_t>(firstPlayMillis));
         early_plan = projected->plan;
         early_alternate = projected->alternate;
+        source_preparation = std::make_shared<std::atomic_bool>(true);
     }
     running_ = true;
     delivering_ = !preview && !preserveMemory && !privateReference;
@@ -1058,7 +1072,7 @@ void SoundAssemblyController::start(
                             stems,
                             profile,
                             preparation_root,
-                            preparing_playback = early_plan.has_value(),
+                            source_preparation,
                             edited_ranges =
                                 alternate ? std::move(alternate->edited_ranges) : QVariantList{},
                             audition_end_frame =
@@ -1095,7 +1109,7 @@ void SoundAssemblyController::start(
                 );
             };
             const auto finish_preview = [&](QVariantMap mix_impact, int reused_sources) {
-                if (!preparing_playback)
+                if (!source_preparation)
                     QDir(preparation_root).removeRecursively();
                 QMetaObject::invokeMethod(
                     this,
@@ -1111,14 +1125,23 @@ void SoundAssemblyController::start(
                         if (generation_.load() != generation)
                             return;
                         if (!analysis_only) {
+                            if (preview_preparation_ && preview_plan_) {
+                                retain_preview_inserts(*preview_plan_, plan);
+                                if (alternate_preview_plan_ && alternate_plan)
+                                    retain_preview_inserts(
+                                        *alternate_preview_plan_,
+                                        *alternate_plan
+                                    );
+                            } else {
+                                preview_revision_ = revision;
+                            }
                             preview_plan_ = std::move(plan);
                             alternate_preview_plan_ = std::move(alternate_plan);
-                            preview_revision_ = revision;
                         }
                         if (impact_input
                             && !impact_cache_.remember(std::move(*impact_input), mix_impact))
                             mix_impact = {{QStringLiteral("unavailable"), true}};
-                        preparing_playback_ = false;
+                        preview_preparation_.reset();
                         running_ = false;
                         reused_source_count_ = reused_sources;
                         progress_ = 1.0;
@@ -1177,6 +1200,8 @@ void SoundAssemblyController::start(
                 [&](double value) { report_progress(preparation_share * value); },
                 [this] { return player_.firstDeviceReadWallMillis() > 0; }
             );
+            if (source_preparation)
+                source_preparation->store(false, std::memory_order_relaxed);
             preparing_sources = false;
             const auto preparation_end = std::chrono::steady_clock::now();
 
@@ -1422,7 +1447,7 @@ void SoundAssemblyController::start(
         preview_plan_ = std::move(early_plan);
         alternate_preview_plan_ = std::move(early_alternate);
         preview_revision_ = revision;
-        preparing_playback_ = true;
+        preview_preparation_ = std::move(source_preparation);
         emit stateChanged();
     }
 }
@@ -1458,9 +1483,9 @@ qreal SoundAssemblyController::progress() const {
     return progress_;
 }
 bool SoundAssemblyController::playPreview(qint64 startMillis) {
-    if ((running_ && !preparing_playback_) || !preview_plan_ || startMillis < 0)
+    if ((running_ && !preview_preparation_) || !preview_plan_ || startMillis < 0)
         return false;
-    if (!player_.playAssembly(*preview_plan_, startMillis)) {
+    if (!player_.playAssembly(*preview_plan_, startMillis, preview_preparation_)) {
         error_text_ = player_.errorText();
         emit stateChanged();
         return false;
@@ -1469,7 +1494,7 @@ bool SoundAssemblyController::playPreview(qint64 startMillis) {
 }
 bool SoundAssemblyController::switchHandoffPreview(bool alternate) {
     const auto& plan = alternate ? alternate_preview_plan_ : preview_plan_;
-    return plan && player_.switchAssembly(*plan);
+    return plan && player_.switchAssembly(*plan, preview_preparation_);
 }
 void SoundAssemblyController::closeHandoffPreview() {
     player_.stop();
@@ -1479,6 +1504,101 @@ void SoundAssemblyController::closeHandoffPreview() {
     alternate_preview_plan_.reset();
     preview_revision_.clear();
 }
+
+bool SoundAssemblyController::previewFaderGain(const QString& stripId, bool bus, int centibels) {
+    if (running_ || !preview_plan_ || centibels < -2400 || centibels > 1200)
+        return false;
+    auto controls = echo::audio::assembly_mix_controls(*preview_plan_);
+    const auto strips =
+        preview_revision_.value(bus ? QStringLiteral("buses") : QStringLiteral("tracks")).toList();
+    const auto count = bus ? controls.bus_count : controls.track_count;
+    if (static_cast<std::size_t>(strips.size()) != count)
+        return false;
+    for (std::size_t index = 0; index < count; ++index) {
+        if (strips[static_cast<qsizetype>(index)].toMap().value(QStringLiteral("id")).toString()
+            != stripId)
+            continue;
+        if (bus)
+            controls.buses[index].gain_centibels = static_cast<std::int16_t>(centibels);
+        else
+            controls.tracks[index].gain_centibels = static_cast<std::int16_t>(centibels);
+        return player_.updateAssemblyMix(controls);
+    }
+    return false;
+}
+
+bool SoundAssemblyController::editPreviewDynamics(
+    const QString& stripId,
+    bool bus,
+    int slot,
+    const QVariantMap& node,
+    bool alternate,
+    bool commit,
+    bool updatePlayback
+) {
+    auto& plan = alternate ? alternate_preview_plan_ : preview_plan_;
+    if ((running_ && !preview_preparation_) || !plan || slot < 0)
+        return false;
+    const auto strips_key = bus ? QStringLiteral("buses") : QStringLiteral("tracks");
+    auto strips = preview_revision_.value(strips_key).toList();
+    const auto index =
+        std::ranges::find_if(
+            strips,
+            [&](const auto& item) {
+                return item.toMap().value(QStringLiteral("id")).toString() == stripId;
+            }
+        )
+        - strips.begin();
+    const auto strip = static_cast<std::size_t>(index);
+    if (strip >= (bus ? plan->buses.size() : plan->tracks.size()) || index == strips.size())
+        return false;
+    auto& inserts = bus ? plan->buses[strip].inserts : plan->tracks[strip].inserts;
+    if (static_cast<std::size_t>(slot) >= inserts.size())
+        return false;
+    auto& insert = inserts[static_cast<std::size_t>(slot)];
+    if (insert.enabled != node.value(QStringLiteral("enabled")).toBool())
+        return false;
+    auto strip_values = strips[index].toMap();
+    auto authored = strip_values.value(QStringLiteral("inserts")).toList();
+    if (slot >= authored.size())
+        return false;
+    const auto* compressor =
+        std::get_if<echo::audio::AssemblySidechainCompressor>(&insert.settings);
+    const auto key_id = QStringLiteral("keyTrackId");
+    if (compressor
+        && authored[slot].toMap().value(key_id).toString() != node.value(key_id).toString())
+        return false;
+    const auto settings = projectAssemblyDynamicsInsert(
+        node,
+        compressor ? compressor->key_track_index : std::nullopt
+    );
+    if (!settings)
+        return false;
+    return std::visit(
+        [&](const auto& value) {
+            using Settings = std::decay_t<decltype(value)>;
+            if (!std::holds_alternative<Settings>(insert.settings))
+                return false;
+            if (updatePlayback && insert.enabled && (!compressor || compressor->key_track_index)
+                && !player_.updateAssemblyDynamics(
+                    {{bus, strip, static_cast<std::size_t>(slot)}, value}
+                ))
+                return false;
+            if (commit) {
+                insert.settings = value;
+                if (!alternate) {
+                    authored[slot] = node;
+                    strip_values.insert(QStringLiteral("inserts"), std::move(authored));
+                    strips[index] = std::move(strip_values);
+                    preview_revision_.insert(strips_key, std::move(strips));
+                }
+            }
+            return true;
+        },
+        *settings
+    );
+}
+
 bool SoundAssemblyController::updatePreviewMix(const QVariantMap& revision, bool updatePlayback) {
     if (running_ || !preview_plan_
         || mix_topology(revision, updatePlayback)
@@ -1629,9 +1749,9 @@ void SoundAssemblyController::stopWorker() {
 }
 
 void SoundAssemblyController::discardPreparingPlayback() {
-    if (!preparing_playback_)
+    if (!preview_preparation_)
         return;
-    preparing_playback_ = false;
+    preview_preparation_.reset();
     preview_plan_.reset();
     alternate_preview_plan_.reset();
     preview_revision_.clear();

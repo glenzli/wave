@@ -15,6 +15,10 @@ Wave uses the independent editing shell over the inherited Rust Catalog and C++ 
 
 Legacy projects open as private copies; saving requests a new .wave destination. The current Debug bundle is in `../.wave-local-build/current-debug/Wave.app`.
 
+## Edit audio against locked picture
+
+On macOS, opening a movie for audio editing gives you a **Video reference** button beside the source name. Click it to use that movie's picture. For a separate locked picture, choose **File → Open reference video…** and export the picture and audio from the same timeline start in your video editor. The muted picture sits above the inspector, mixer or AI conversation in Wave's right sidebar. It follows the waveform or multitrack playhead, including paused seeks. Collapse the picture to give the sidebar more room, or choose **Show reference video** to bring it back after closing the panel. The current editor window holds the reference. Export your audio or aligned stems from Wave for the video edit.
+
 ## Multitrack mixer
 
 Open **Mixer** in the multitrack toolbar or **Open track mixer** in a track menu. The Track tab controls the strip's output, ordered inserts and post-fader sends. The Buses tab creates and edits returns, including their inserts, gain, pan and mute. Each bus feeds the master output. For a reverb return, add a reverb insert to a bus with wet mix at 100%, then set the desired send level on a track.

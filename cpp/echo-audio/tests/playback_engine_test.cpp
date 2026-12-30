@@ -3,6 +3,7 @@
 
 #include <echo/audio/playback.hpp>
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -88,7 +89,8 @@ std::size_t pull_until(
     std::size_t total = 0;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(4);
     while (total < target && std::chrono::steady_clock::now() < deadline) {
-        const std::size_t pulled = session.read(buffer + total * session.channel_count(), chunk);
+        const std::size_t pulled =
+            session.read(buffer + total * session.channel_count(), std::min(chunk, target - total));
         total += pulled;
         if (pulled == 0) {
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
@@ -218,6 +220,124 @@ int main(int argc, char* argv[]) {
     session.seek(1000);
     pull_until(session, buffer.data(), 100, 100);
     expect(session.position_millis() >= 900, "seek lands near the target");
+
+    {
+        echo::audio::PlaybackSession latest(
+            path.string(),
+            {},
+            {.low_latency_device_buffering = true}
+        );
+        const auto prefill_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+        while (latest.buffered_frames() < 1536
+               && std::chrono::steady_clock::now() < prefill_deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        expect(
+            latest.buffered_frames() == 1536,
+            "source device prefill stays within its initial reserve"
+        );
+        expect(pull_until(latest, buffer.data(), 100, 100) == 100, "prime the old cue");
+        latest.request_seek(263);
+        latest.request_seek(1317);
+        constexpr std::uint64_t last_cue_millis = 1731;
+        latest.request_seek(last_cue_millis);
+
+        // A device can replace its usual block with a larger one after a seek.
+        // The producer must grow its queue so the first full read can settle.
+        constexpr std::size_t wide_device_block = 2048;
+        std::uint64_t first_source_frame = UINT64_MAX;
+        std::size_t first_read = 0;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+        while (std::chrono::steady_clock::now() < deadline) {
+            first_read = latest.read(buffer.data(), wide_device_block, &first_source_frame);
+            if (first_read != 0) {
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        expect(first_source_frame == last_cue_millis * 48, "first read lands at the latest cue");
+        expect(first_read == wide_device_block, "seek starts with a complete larger device block");
+    }
+
+    {
+        const echo::audio::PlaybackPipelineOptions options{
+            .apply_output_guard = false,
+            .collect_metering = false,
+        };
+        auto device_options = options;
+        device_options.low_latency_device_buffering = true;
+        echo::audio::PlaybackSession live(path.string(), {}, device_options);
+        echo::audio::PlaybackSession authored(path.string(), {.gain_centibels = -1200}, options);
+        constexpr std::size_t first_block = 1024;
+        constexpr std::size_t settled_frame = 8192;
+        constexpr std::size_t frame_count = 12288;
+        constexpr std::size_t channels = 2;
+        std::vector<float> live_samples(frame_count * channels);
+        std::vector<float> authored_samples(frame_count * channels);
+        expect(
+            pull_until(live, live_samples.data(), first_block, 256) == first_block,
+            "live gain starts from the original level"
+        );
+        expect(live.update_source_gain(-1200), "live gain accepts the authored target");
+        expect(
+            pull_until(
+                live,
+                live_samples.data() + first_block * channels,
+                frame_count - first_block,
+                256
+            ) == frame_count - first_block,
+            "live gain keeps the stream running"
+        );
+        expect(
+            pull_until(authored, authored_samples.data(), frame_count, 256) == frame_count,
+            "authored gain renders for comparison"
+        );
+        expect(live_samples[100] != authored_samples[100], "original gain is audible initially");
+        expect(
+            std::equal(
+                live_samples.begin() + settled_frame * channels,
+                live_samples.end(),
+                authored_samples.begin() + settled_frame * channels
+            ),
+            "settled live gain matches the authored render sample for sample"
+        );
+    }
+
+    {
+        echo::audio::PlaybackSession adaptive(
+            path.string(),
+            {},
+            {.low_latency_device_buffering = true}
+        );
+        constexpr std::size_t block = 512;
+        constexpr std::size_t normal_queue = block * 3;
+        const auto wait_for_buffer = [&](std::size_t frames) {
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(150);
+            while (adaptive.buffered_frames() < frames
+                   && std::chrono::steady_clock::now() < deadline)
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            return adaptive.buffered_frames() >= frames;
+        };
+        bool raised_reserve = false;
+        for (int attempt = 0; attempt < 4 && !raised_reserve; ++attempt) {
+            if (!wait_for_buffer(normal_queue))
+                break;
+            // Bursty device reads briefly consume the entire normal reserve.
+            for (int read = 0; read < 3; ++read)
+                adaptive.read(buffer.data(), block);
+            raised_reserve = wait_for_buffer(normal_queue + block);
+        }
+        expect(raised_reserve, "a late refill raises the reserve");
+        if (raised_reserve) {
+            const auto reserve = adaptive.buffered_frames();
+            for (int read = 0; read < 12 && wait_for_buffer(reserve); ++read)
+                adaptive.read(buffer.data(), block);
+            expect(
+                wait_for_buffer(normal_queue) && adaptive.buffered_frames() == normal_queue,
+                "healthy refills restore the low latency queue"
+            );
+        }
+    }
 
     // Regression: stop() while the producer is blocked on a full ring (a
     // paused or stalled consumer) must return promptly instead of joining a

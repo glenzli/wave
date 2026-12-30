@@ -511,7 +511,7 @@ Item {
     }
 
     function waveformDensityStep(): void {
-        if (!shell.ready || independentEditor.busy || !editor.hasAsset || !editor.waveformLevels.length) return;
+        if (!shell.ready || independentEditor.busy || !editor.hasAsset || !editor.waveformReady) return;
         const panel = itemNamed(editor, "waveBasicAdjustmentPanel");
         const filter = itemNamed(editor, "waveLowCutSwitch");
         const tabs = itemNamed(editor, "waveInspectorTabs");

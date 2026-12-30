@@ -938,7 +938,9 @@ QtObject {
         channelRepairMonoFoldDown = Boolean(value.channelRepairMonoFoldDown);
         channelRepairBalancePercent = Number(value.channelRepairBalancePercent);
         equalizerEnabled = Boolean(value.equalizerEnabled);
-        equalizerBands = copyEqualizerBands(value.equalizerBands);
+        const nextEqualizerBands = copyEqualizerBands(value.equalizerBands);
+        if (!sameEqualizer(equalizerBands, nextEqualizerBands))
+            equalizerBands = nextEqualizerBands;
         compressorEnabled = Boolean(value.compressorEnabled);
         compressorThresholdCentibels = Number(value.compressorThresholdCentibels);
         compressorRatioTenths = Number(value.compressorRatioTenths);
@@ -954,15 +956,28 @@ QtObject {
         reverbDampingPercent = Number(value.reverbDampingPercent);
         reverbLowCutHertz = Number(value.reverbLowCutHertz);
         reverbHighCutHertz = Number(value.reverbHighCutHertz);
-        space = copySpace(value.space);
+        const nextSpace = copySpace(value.space);
+        if (!sameSpace(space, nextSpace))
+            space = nextSpace;
         limiterEnabled = Boolean(value.limiterEnabled);
         limiterCeilingCentibels = Number(value.limiterCeilingCentibels);
         limiterReleaseMillis = Number(value.limiterReleaseMillis);
-        effectChain = copyEffectChain(value.effectChain);
-        editSegments = copyEditSegments(value.editSegments, trimStartMillis, trimEndMillis);
-        effectMasks = copyEffectMasks(value.effectMasks, effectChain, trimStartMillis, trimEndMillis);
-        creativeVfx = copyCreativeVfx(value.creativeVfx);
-        spectralRepair = copySpectralRepair(value.spectralRepair);
+        // Replacing an equal container still notifies the preview and can restart it.
+        const nextEffectChain = copyEffectChain(value.effectChain);
+        if (!sameEffectChain(effectChain, nextEffectChain))
+            effectChain = nextEffectChain;
+        const nextEditSegments = copyEditSegments(value.editSegments, trimStartMillis, trimEndMillis);
+        if (!sameEditSegments(editSegments, nextEditSegments))
+            editSegments = nextEditSegments;
+        const nextEffectMasks = copyEffectMasks(value.effectMasks, effectChain, trimStartMillis, trimEndMillis);
+        if (!sameEffectMasks(effectMasks, nextEffectMasks))
+            effectMasks = nextEffectMasks;
+        const nextCreativeVfx = copyCreativeVfx(value.creativeVfx);
+        if (!sameCreativeVfx(creativeVfx, nextCreativeVfx))
+            creativeVfx = nextCreativeVfx;
+        const nextSpectralRepair = copySpectralRepair(value.spectralRepair);
+        if (JSON.stringify(spectralRepair) !== JSON.stringify(nextSpectralRepair))
+            spectralRepair = nextSpectralRepair;
         _restoring = false;
     }
 

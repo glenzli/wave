@@ -50,6 +50,49 @@ pub struct WaveformArtifact {
     pub bucket_count: u64,
 }
 
+/// A decoded waveform that can be displayed before its derived cache is written.
+#[derive(Debug)]
+pub struct PreparedAssetWaveform {
+    payload: WaveformArtifactPayload,
+    unpublished_asset: Option<AssetId>,
+}
+
+impl PreparedAssetWaveform {
+    pub fn payload(&self) -> &WaveformArtifactPayload {
+        &self.payload
+    }
+
+    pub fn into_payload(self) -> WaveformArtifactPayload {
+        self.payload
+    }
+
+    /// Records a cold decode in the derived cache. Cached reads need no write.
+    ///
+    /// # Errors
+    ///
+    /// Returns a cache or catalog error if publication fails.
+    pub fn publish(&self, catalog: &Catalog, cache_root: &Path) -> Result<(), CoreError> {
+        let Some(asset_id) = self.unpublished_asset else {
+            return Ok(());
+        };
+        let (artifact, size_bytes) = store_waveform_payload(&self.payload, cache_root)?;
+        catalog.with_transaction(|transaction| {
+            upsert_derived_artifact(
+                transaction,
+                &DerivedArtifactRecord {
+                    asset_id,
+                    kind: DerivedArtifactKind::WaveformPyramid,
+                    schema_version: WAVEFORM_ARTIFACT_SCHEMA,
+                    content_hash: artifact.content_hash,
+                    size_bytes,
+                    created_at_millis: crate::util::now_millis(),
+                },
+            )
+        })?;
+        Ok(())
+    }
+}
+
 /// Builds the waveform pyramid for `source` and publishes it into the cache
 /// under its content hash. The original file is never modified.
 ///
@@ -84,6 +127,23 @@ pub fn load_or_build_waveform(
     cache_root: &Path,
     max_levels: u32,
 ) -> Result<WaveformArtifactPayload, CoreError> {
+    let prepared = prepare_asset_waveform(catalog, asset_id, source, cache_root, max_levels)?;
+    prepared.publish(catalog, cache_root)?;
+    Ok(prepared.into_payload())
+}
+
+/// Resolves the existing waveform or decodes the source without writing a new artifact yet.
+///
+/// # Errors
+///
+/// Returns an error when the catalog or source cannot be read.
+pub fn prepare_asset_waveform(
+    catalog: &Catalog,
+    asset_id: AssetId,
+    source: &Path,
+    cache_root: &Path,
+    max_levels: u32,
+) -> Result<PreparedAssetWaveform, CoreError> {
     let reference = catalog.with_transaction(|transaction| {
         find_derived_artifact(
             transaction,
@@ -96,7 +156,10 @@ pub fn load_or_build_waveform(
         if let Ok(payload) =
             read_waveform_payload(cache_root, reference.content_hash, reference.size_bytes)
         {
-            return Ok(payload);
+            return Ok(PreparedAssetWaveform {
+                payload,
+                unpublished_asset: None,
+            });
         }
         catalog.with_transaction(|transaction| {
             remove_derived_artifact(
@@ -108,21 +171,10 @@ pub fn load_or_build_waveform(
         })?;
     }
 
-    let built = build_waveform_artifact(source, cache_root, max_levels)?;
-    catalog.with_transaction(|transaction| {
-        upsert_derived_artifact(
-            transaction,
-            &DerivedArtifactRecord {
-                asset_id,
-                kind: DerivedArtifactKind::WaveformPyramid,
-                schema_version: WAVEFORM_ARTIFACT_SCHEMA,
-                content_hash: built.artifact.content_hash,
-                size_bytes: built.size_bytes,
-                created_at_millis: crate::util::now_millis(),
-            },
-        )
-    })?;
-    Ok(built.payload)
+    Ok(PreparedAssetWaveform {
+        payload: build_waveform_payload(source, max_levels)?,
+        unpublished_asset: Some(asset_id),
+    })
 }
 
 /// Reads a mix waveform by its accepted immutable export identity. Draft changes
@@ -180,9 +232,22 @@ fn build_waveform_artifact(
     cache_root: &Path,
     max_levels: u32,
 ) -> Result<BuiltWaveformArtifact, CoreError> {
+    let payload = build_waveform_payload(source, max_levels)?;
+    let (artifact, size_bytes) = store_waveform_payload(&payload, cache_root)?;
+    Ok(BuiltWaveformArtifact {
+        artifact,
+        payload,
+        size_bytes,
+    })
+}
+
+fn build_waveform_payload(
+    source: &Path,
+    max_levels: u32,
+) -> Result<WaveformArtifactPayload, CoreError> {
     let waveform = echo_bridge::waveform::build_waveform(source, max_levels)
         .map_err(|error| CoreError::new(CoreErrorKind::AudioEngineRejected, error.message))?;
-    let payload = WaveformArtifactPayload {
+    Ok(WaveformArtifactPayload {
         schema: WAVEFORM_ARTIFACT_SCHEMA,
         canonical_sample_rate: waveform.canonical_sample_rate,
         levels: waveform
@@ -194,8 +259,14 @@ fn build_waveform_artifact(
                 maxs: level.maxs,
             })
             .collect(),
-    };
-    let encoded = serde_json::to_vec(&payload).map_err(|error| {
+    })
+}
+
+fn store_waveform_payload(
+    payload: &WaveformArtifactPayload,
+    cache_root: &Path,
+) -> Result<(WaveformArtifact, u64), CoreError> {
+    let encoded = serde_json::to_vec(payload).map_err(|error| {
         CoreError::new(
             CoreErrorKind::Other,
             format!("cannot encode waveform artifact: {error}"),
@@ -216,16 +287,15 @@ fn build_waveform_artifact(
     let bucket_count = payload.levels.first().map_or(0, |level| {
         u64::try_from(level.mins.len()).expect("bucket count fits u64")
     });
-    Ok(BuiltWaveformArtifact {
-        artifact: WaveformArtifact {
+    Ok((
+        WaveformArtifact {
             content_hash: blob.content_hash,
             canonical_sample_rate: payload.canonical_sample_rate,
             level_count: payload.levels.len(),
             bucket_count,
         },
-        payload,
-        size_bytes: blob.size_bytes,
-    })
+        blob.size_bytes,
+    ))
 }
 
 fn read_waveform_payload(

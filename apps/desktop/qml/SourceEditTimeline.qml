@@ -335,6 +335,8 @@ Item {
             readonly property int fadeInCurve: Number(modelData.fadeInCurve)
             readonly property int fadeOutCurve: Number(modelData.fadeOutCurve)
             readonly property int gapAfterMillis: Number(modelData.gapAfterMillis)
+            readonly property real visibleLeft: Math.max(0, -x)
+            readonly property real visibleRight: Math.min(width, sourceEdit.width - x)
 
             x: sourceEdit.timeline.timeToX(sourceStartMillis) - sourceEdit.x
             y: sourceEdit.height - 36
@@ -351,16 +353,22 @@ Item {
 
             Canvas {
                 id: regionEnvelope
+                objectName: "sourceSegmentEnvelope" + segmentBand.index
 
-                anchors.fill: parent
-                anchors.margins: 2
-                visible: segmentBand.segmentState === 0 && segmentBand.width > 24
+                readonly property real segmentPixels: Math.max(0, segmentBand.width - 4)
+                x: Math.max(2, segmentBand.visibleLeft)
+                y: 2
+                width: Math.max(0, Math.min(segmentBand.width - 2, segmentBand.visibleRight) - x)
+                height: segmentBand.height - 4
+                visible: segmentBand.segmentState === 0 && segmentBand.width > 24 && width > 0
                 opacity: 0.8
                 antialiasing: true
                 renderStrategy: Canvas.Immediate
 
+                onXChanged: requestPaint()
                 onWidthChanged: requestPaint()
                 onHeightChanged: requestPaint()
+                onSegmentPixelsChanged: requestPaint()
                 onPaint: {
                     const context = getContext("2d");
                     context.reset();
@@ -370,50 +378,74 @@ Item {
                     const duration = Math.max(1, segmentBand.sourceEndMillis - segmentBand.sourceStartMillis);
                     const gainY = 3 + (1200 - Math.max(-2400, Math.min(1200, segmentBand.gainCentibels))) / 3600 * Math.max(1, height - 6);
                     const silenceY = height - 2;
-                    const fadeInX = width * Math.min(1, segmentBand.fadeInMillis / duration);
-                    const fadeOutX = width * (1 - Math.min(1, segmentBand.fadeOutMillis / duration));
+                    // Keep the fade in segment coordinates while bounding both the
+                    // backed texture and the rasterized path to the viewport.
+                    const fadeInX = segmentPixels * Math.min(1, segmentBand.fadeInMillis / duration);
+                    const fadeOutX = segmentPixels * (1 - Math.min(1, segmentBand.fadeOutMillis / duration));
+                    const offset = x - 2;
+                    let fromX = -offset;
+                    let fromY = segmentBand.fadeInMillis > 0 ? silenceY : gainY;
+                    let started = false;
+                    function lineTo(segmentX, y) {
+                        const nextX = segmentX - offset;
+                        const left = Math.max(0, fromX);
+                        const right = Math.min(width, nextX);
+                        if (left <= right) {
+                            const span = nextX - fromX;
+                            const slope = span > 0 ? (y - fromY) / span : 0;
+                            if (!started) {
+                                context.moveTo(left, fromY + (left - fromX) * slope);
+                                started = true;
+                            }
+                            context.lineTo(right, span > 0 ? fromY + (right - fromX) * slope : y);
+                        }
+                        fromX = nextX;
+                        fromY = y;
+                    }
                     context.strokeStyle = Theme.accent;
                     context.lineWidth = 1.5;
                     context.beginPath();
-                    context.moveTo(0, segmentBand.fadeInMillis > 0 ? silenceY : gainY);
                     if (segmentBand.fadeInMillis > 0) {
                         for (let step = 1; step <= 12; ++step) {
                             const progress = step / 12;
                             const amplitude = sourceEdit.timeline.curveValue(progress, segmentBand.fadeInCurve);
-                            context.lineTo(fadeInX * progress, silenceY + (gainY - silenceY) * amplitude);
+                            lineTo(fadeInX * progress, silenceY + (gainY - silenceY) * amplitude);
                         }
                     }
-                    context.lineTo(fadeOutX, gainY);
+                    lineTo(fadeOutX, gainY);
                     if (segmentBand.fadeOutMillis > 0) {
                         for (let step = 1; step <= 12; ++step) {
                             const progress = step / 12;
                             const amplitude = sourceEdit.timeline.curveValue(1 - progress, segmentBand.fadeOutCurve);
-                            context.lineTo(fadeOutX + (width - fadeOutX) * progress, silenceY + (gainY - silenceY) * amplitude);
+                            lineTo(fadeOutX + (segmentPixels - fadeOutX) * progress, silenceY + (gainY - silenceY) * amplitude);
                         }
-                    } else {
-                        context.lineTo(width, gainY);
                     }
                     context.stroke();
                 }
             }
 
             Canvas {
-                anchors.fill: parent
-                visible: segmentBand.segmentState === 2
+                objectName: "sourceHiddenSegmentHatch" + segmentBand.index
+                x: segmentBand.visibleLeft
+                width: Math.max(0, segmentBand.visibleRight - x)
+                height: segmentBand.height
+                visible: segmentBand.segmentState === 2 && width > 0
                 opacity: 0.45
+                onXChanged: requestPaint()
                 onWidthChanged: requestPaint()
                 onHeightChanged: requestPaint()
                 onPaint: {
                     const context = getContext("2d");
                     context.reset();
+                    context.clearRect(0, 0, width, height);
                     context.strokeStyle = Theme.textDisabled;
                     context.lineWidth = 1;
-                    for (let offset = -height; offset < width; offset += 8) {
-                        context.beginPath();
+                    context.beginPath();
+                    for (let offset = -height - x % 8; offset < width; offset += 8) {
                         context.moveTo(offset, height);
                         context.lineTo(offset + height, 0);
-                        context.stroke();
                     }
+                    context.stroke();
                 }
             }
 

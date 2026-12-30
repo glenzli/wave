@@ -11,7 +11,12 @@ Dialog {
 
     modal: true
     anchors.centerIn: Overlay.overlay
-    width: 520
+    width: Math.min(520, (Overlay.overlay?.width ?? 552) - 2 * Theme.spaceLg)
+    background: Rectangle {
+        color: Theme.panelRaised
+        radius: Theme.dialogRadius
+        border.color: Theme.borderStrong
+    }
     title: qsTr("Import impulse response")
     standardButtons: Dialog.Cancel
 
@@ -52,34 +57,34 @@ Dialog {
             wrapMode: Text.WordWrap
         }
 
-        TextField {
+        EchoTextField {
             id: sourcePath
             Layout.fillWidth: true
             readOnly: true
             placeholderText: qsTr("Local WAV file")
         }
-        TextField {
+        EchoTextField {
             id: displayName
             Layout.fillWidth: true
             placeholderText: qsTr("Display name")
         }
-        TextField {
+        EchoTextField {
             id: creator
             Layout.fillWidth: true
             placeholderText: qsTr("Creator (optional)")
         }
-        TextField {
+        EchoTextField {
             id: sourceUrl
             Layout.fillWidth: true
             placeholderText: qsTr("Source URL (optional)")
         }
-        TextField {
+        EchoTextField {
             id: attribution
             Layout.fillWidth: true
             placeholderText: qsTr("Attribution (optional)")
         }
 
-        ComboBox {
+        EchoComboBox {
             id: layout
             Layout.fillWidth: true
             model: [qsTr("Mono or stereo (parallel)"), qsTr("True stereo · LL / LR / RL / RR")]
@@ -94,13 +99,13 @@ Dialog {
             wrapMode: Text.WordWrap
         }
 
-        ComboBox {
+        EchoComboBox {
             id: rights
             Layout.fillWidth: true
             model: [qsTr("SPDX or public licence"), qsTr("My recording · no redistribution")]
         }
 
-        TextField {
+        EchoTextField {
             id: spdx
             Layout.fillWidth: true
             visible: rights.currentIndex === 0
@@ -119,12 +124,13 @@ Dialog {
         RowLayout {
             Layout.alignment: Qt.AlignRight
 
-            Button {
+            EchoButton {
                 text: qsTr("Choose another file")
+                ghost: true
                 enabled: !impulseResponseController.busy
                 onClicked: wavPicker.open()
             }
-            Button {
+            EchoButton {
                 text: impulseResponseController.busy ? qsTr("Importing…") : qsTr("Import")
                 enabled: !impulseResponseController.busy && sourcePath.text.length > 0 && displayName.text.trim().length > 0 && (rights.currentIndex === 1 || spdx.text.trim().length > 0)
                 onClicked: impulseResponseController.importLocalWavWithLayout(sourcePath.text, layout.currentIndex === 1 ? "true_stereo_ll_lr_rl_rr" : "mono_or_stereo", displayName.text, creator.text, sourceUrl.text, attribution.text, rights.currentIndex === 0 ? "spdx" : "user_owned_no_redistribution", spdx.text, "")

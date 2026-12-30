@@ -13,6 +13,7 @@ Item {
     required property var analyzer
     required property string sourcePath
     required property string analysisKey
+    property bool editingClip: false
     property bool hasTimeSelection: false
     property int selectionStartMillis: 0
     property int selectionEndMillis: 0
@@ -23,6 +24,10 @@ Item {
         effectsRack.runAnalysis();
     }
 
+    function openEffectCatalog(anchor: Item): void {
+        effectsRack.openEffectCatalog(anchor);
+    }
+
     AdvancedEffectsRack {
         id: effectsRack
         anchors.fill: parent
@@ -31,6 +36,7 @@ Item {
         analyzer: inspector.analyzer
         sourcePath: inspector.sourcePath
         analysisKey: inspector.analysisKey
+        editingClip: inspector.editingClip
         hasTimeSelection: inspector.hasTimeSelection
         selectionStartMillis: inspector.selectionStartMillis
         selectionEndMillis: inspector.selectionEndMillis

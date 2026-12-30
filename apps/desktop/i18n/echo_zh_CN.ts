@@ -286,6 +286,18 @@
             <source>Effects</source>
             <translation>效果</translation>
         </message>
+        <message>
+            <source>Clip effects</source>
+            <translation>片段效果</translation>
+        </message>
+        <message>
+            <source>In chain</source>
+            <translation>已添加</translation>
+        </message>
+        <message>
+            <source>Source effects</source>
+            <translation>源音频效果</translation>
+        </message>
     </context>
     <context>
         <name>AssemblyExportDialog</name>
@@ -2079,6 +2091,14 @@
     <context>
         <name>DesktopBackend</name>
         <message>
+            <source>This draft no longer matches the latest project version.</source>
+            <translation>这份草稿与最新工程版本已不一致。</translation>
+        </message>
+        <message>
+            <source>Could not prepare the current mix for comparison.</source>
+            <translation>无法准备当前混音的对比试听。</translation>
+        </message>
+        <message>
             <location filename="../src/desktop_backend.cpp" line="+2290" />
             <source>This sound changed elsewhere. Your edits are still here; reload the saved sound to continue.</source>
             <translation>这段声音已在别处修改。当前编辑仍保留在这里；重新载入已保存的声音后可继续。</translation>
@@ -2474,11 +2494,6 @@
             <location filename="../qml/EffectCatalog.qml" line="+117" />
             <source>Add effect</source>
             <translation>添加效果</translation>
-        </message>
-        <message>
-            <location line="+154" />
-            <source>Add</source>
-            <translation>添加</translation>
         </message>
         <message>
             <location line="-216" />
@@ -3267,6 +3282,22 @@
     </context>
     <context>
         <name>IndependentEditor</name>
+        <message>
+            <source>Open reference video…</source>
+            <translation>打开参考视频…</translation>
+        </message>
+        <message>
+            <source>Show reference video</source>
+            <translation>显示参考视频</translation>
+        </message>
+        <message>
+            <source>Open reference video</source>
+            <translation>打开参考视频</translation>
+        </message>
+        <message>
+            <source>Video files (*.mp4 *.mov *.m4v)</source>
+            <translation>视频文件 (*.mp4 *.mov *.m4v)</translation>
+        </message>
         <message>
             <source>Behind-wall voice</source>
             <translation>隔墙对白</translation>
@@ -5907,6 +5938,10 @@
             <source>Source audio</source>
             <translation>源音频</translation>
         </message>
+        <message>
+            <source>Clip effects…</source>
+            <translation>片段效果…</translation>
+        </message>
     </context>
     <context>
         <name>SoundAssemblyMarkerLane</name>
@@ -5997,17 +6032,7 @@
     <context>
         <name>SoundAssemblyTrack</name>
         <message>
-            <location filename="../qml/SoundAssemblyTrack.qml" line="+230" />
-            <source>M</source>
-            <translation>静</translation>
-        </message>
-        <message>
-            <location line="+5" />
-            <source>S</source>
-            <translation>独</translation>
-        </message>
-        <message>
-            <location line="+91" />
+            <location filename="../qml/SoundAssemblyTrack.qml" line="+326" />
             <source>Track pan</source>
             <translation>轨道声像</translation>
         </message>
@@ -6069,9 +6094,29 @@
             <source>Volume automation</source>
             <translation>音量自动化</translation>
         </message>
+        <message>
+            <source>Effects on %1</source>
+            <translation>%1 的效果</translation>
+        </message>
+        <message>
+            <source>FX</source>
+            <translation>效果</translation>
+        </message>
+        <message>
+            <source>FX %1</source>
+            <translation>效果 %1</translation>
+        </message>
+        <message>
+            <source>Track effects</source>
+            <translation>轨道效果</translation>
+        </message>
     </context>
     <context>
         <name>SoundAssemblyWorkspace</name>
+        <message>
+            <source>Stop comparison</source>
+            <translation>停止对比</translation>
+        </message>
         <message>
             <source>Export cancelled.</source>
             <translation>导出已取消。</translation>
@@ -6466,6 +6511,10 @@
         <message>
             <source>Rhythm cues…</source>
             <translation>Rhythm 配乐…</translation>
+        </message>
+        <message>
+            <source>Clip effects…</source>
+            <translation>片段效果…</translation>
         </message>
     </context>
     <context>
@@ -6949,6 +6998,11 @@
             <translation>导出</translation>
         </message>
         <message>
+            <location line="+0" />
+            <source>Export progress</source>
+            <translation>导出进度</translation>
+        </message>
+        <message>
             <location line="+218" />
             <source>Play</source>
             <translation>播放</translation>
@@ -7046,12 +7100,36 @@
             <translation>素材操作</translation>
         </message>
         <message>
+            <source>Video reference</source>
+            <translation>视频参照</translation>
+        </message>
+        <message>
+            <source>Hide video reference</source>
+            <translation>隐藏视频参照</translation>
+        </message>
+        <message>
+            <source>Use this video as reference</source>
+            <translation>用当前视频作参照</translation>
+        </message>
+        <message>
             <source>Waveform</source>
             <translation>波形</translation>
+        </message>
+        <message>
+            <source>Add effect</source>
+            <translation>添加效果</translation>
+        </message>
+        <message>
+            <source>Effects</source>
+            <translation>效果</translation>
         </message>
     </context>
     <context>
         <name>SoundEditorTimeline</name>
+        <message>
+            <source>Preparing waveform…</source>
+            <translation>正在准备波形…</translation>
+        </message>
         <message>
             <location filename="../qml/SoundEditorTimeline.qml" line="+355" />
             <source>Timeline</source>
@@ -7155,6 +7233,11 @@
         </message>
         <message>
             <location line="+16" />
+            <source>Continue in background</source>
+            <translation>在后台继续</translation>
+        </message>
+        <message>
+            <location line="+0" />
             <source>Close</source>
             <translation>关闭</translation>
         </message>
@@ -11019,12 +11102,80 @@ Role: %6</source>
     <context>
         <name>AssemblyMixInspector</name>
         <message>
-            <source>Add bus</source>
-            <translation>添加总线</translation>
+            <source>Gain change</source>
+            <translation>增益变化</translation>
         </message>
         <message>
-            <source>Add effect…</source>
-            <translation>添加效果…</translation>
+            <source>A · Bypassed</source>
+            <translation>A · 旁路</translation>
+        </message>
+        <message>
+            <source>B · Enabled</source>
+            <translation>B · 启用</translation>
+        </message>
+        <message>
+            <source>Band range (dB)</source>
+            <translation>频段增减上限 (dB)</translation>
+        </message>
+        <message>
+            <source>Bandwidth (Q)</source>
+            <translation>带宽（Q 值）</translation>
+        </message>
+        <message>
+            <source>Choose a key track</source>
+            <translation>选择触发轨道</translation>
+        </message>
+        <message>
+            <source>Choose a key track to start compression.</source>
+            <translation>选择触发轨道后，压缩才会生效。</translation>
+        </message>
+        <message>
+            <source>Cut or boost a band when it crosses the threshold.</source>
+            <translation>当频段电平超过阈值时，对该频段进行衰减或提升。</translation>
+        </message>
+        <message>
+            <source>Dynamic EQ</source>
+            <translation>动态均衡</translation>
+        </message>
+        <message>
+            <source>Hold (ms)</source>
+            <translation>保持 (ms)</translation>
+        </message>
+        <message>
+            <source>Key track</source>
+            <translation>触发轨道</translation>
+        </message>
+        <message>
+            <source>Make room for dialogue by ducking music from a key track.</source>
+            <translation>让配乐随触发轨道压低，为对白留出空间。</translation>
+        </message>
+        <message>
+            <source>Play the full mix with this effect bypassed</source>
+            <translation>试听旁路当前效果后的完整混音</translation>
+        </message>
+        <message>
+            <source>Play the full mix with this effect enabled</source>
+            <translation>试听启用当前效果的完整混音</translation>
+        </message>
+        <message>
+            <source>Preparing comparison…</source>
+            <translation>正在准备对比试听…</translation>
+        </message>
+        <message>
+            <source>Sidechain compressor</source>
+            <translation>侧链压缩</translation>
+        </message>
+        <message>
+            <source>Stop comparison</source>
+            <translation>停止对比</translation>
+        </message>
+        <message>
+            <source>Uses clip audio before the key track’s effects, fader and mute.</source>
+            <translation>触发取自轨道效果、推子和静音前的片段信号。</translation>
+        </message>
+        <message>
+            <source>Add bus</source>
+            <translation>添加总线</translation>
         </message>
         <message>
             <source>Add send…</source>
@@ -11193,6 +11344,106 @@ Role: %6</source>
         <message>
             <source>Volume automation</source>
             <translation>音量自动化</translation>
+        </message>
+        <message>
+            <source>%1 of %2 effect slots used</source>
+            <translation>已使用 %2 个效果插槽中的 %1 个</translation>
+        </message>
+        <message>
+            <source>Add effect</source>
+            <translation>添加效果</translation>
+        </message>
+        <message>
+            <source>Add timed repeats with adjustable feedback.</source>
+            <translation>添加重复回声，反馈量可调。</translation>
+        </message>
+        <message>
+            <source>Bus · %1</source>
+            <translation>总线 · %1</translation>
+        </message>
+        <message>
+            <source>Bypass effect</source>
+            <translation>旁路效果</translation>
+        </message>
+        <message>
+            <source>De-esser</source>
+            <translation>去齿音</translation>
+        </message>
+        <message>
+            <source>Dynamics</source>
+            <translation>动态处理</translation>
+        </message>
+        <message>
+            <source>Edit %1…</source>
+            <translation>编辑 %1…</translation>
+        </message>
+        <message>
+            <source>Effect actions</source>
+            <translation>效果操作</translation>
+        </message>
+        <message>
+            <source>Even out level changes in a track or bus.</source>
+            <translation>平滑轨道或总线的电平变化。</translation>
+        </message>
+        <message>
+            <source>Frequency (Hz)</source>
+            <translation>频率（Hz）</translation>
+        </message>
+        <message>
+            <source>Low-pass filter</source>
+            <translation>低通滤波</translation>
+        </message>
+        <message>
+            <source>Max reduction (dB)</source>
+            <translation>最大衰减（dB）</translation>
+        </message>
+        <message>
+            <source>Mute track</source>
+            <translation>静音轨道</translation>
+        </message>
+        <message>
+            <source>No insert effects.</source>
+            <translation>暂无插入效果。</translation>
+        </message>
+        <message>
+            <source>Place sound in a room or on a shared return.</source>
+            <translation>模拟房间声场，也可用作共享混响返回。</translation>
+        </message>
+        <message>
+            <source>Remove rumble and low-frequency buildup.</source>
+            <translation>去除低频隆隆声，减少低频堆积。</translation>
+        </message>
+        <message>
+            <source>Shape lows, mids and highs in the mix.</source>
+            <translation>调整混音的低频、中频和高频。</translation>
+        </message>
+        <message>
+            <source>Soften highs for distance, walls and muffled sound.</source>
+            <translation>衰减高频，模拟远距离、隔墙和闷声。</translation>
+        </message>
+        <message>
+            <source>Solo track</source>
+            <translation>独听轨道</translation>
+        </message>
+        <message>
+            <source>Space</source>
+            <translation>空间</translation>
+        </message>
+        <message>
+            <source>Tame sibilance while preserving the lower frequencies.</source>
+            <translation>抑制刺耳齿音，保留较低频段。</translation>
+        </message>
+        <message>
+            <source>Tone</source>
+            <translation>音色</translation>
+        </message>
+        <message>
+            <source>Track · %1</source>
+            <translation>轨道 · %1</translation>
+        </message>
+        <message>
+            <source>Unavailable effect</source>
+            <translation>效果不可用</translation>
         </message>
     </context>
     <context>
@@ -11626,6 +11877,55 @@ Role: %6</source>
         <message>
             <source>This mix could not be played.</source>
             <translation>无法播放这段混音。</translation>
+        </message>
+    </context>
+    <context>
+        <name>VideoReferenceController</name>
+        <message>
+            <source>Choose an available local video file.</source>
+            <translation>请选择可读取的本地视频文件。</translation>
+        </message>
+        <message>
+            <source>Wave could not open the reference video.</source>
+            <translation>Wave 无法打开参考视频。</translation>
+        </message>
+        <message>
+            <source>The selected file has no playable picture.</source>
+            <translation>所选文件没有可播放的画面。</translation>
+        </message>
+        <message>
+            <source>Wave could not seek in the reference video.</source>
+            <translation>Wave 无法定位参考视频。</translation>
+        </message>
+    </context>
+    <context>
+        <name>WaveVideoReferencePanel</name>
+        <message>
+            <source>Video reference</source>
+            <translation>视频参照</translation>
+        </message>
+        <message>
+            <source>Expand video reference</source>
+            <translation>展开视频参照</translation>
+        </message>
+        <message>
+            <source>Collapse video reference</source>
+            <translation>收起视频参照</translation>
+        </message>
+        <message>
+            <source>Close video reference</source>
+            <translation>关闭视频参照</translation>
+        </message>
+        <message>
+            <source>Loading reference video…</source>
+            <translation>正在加载参考视频…</translation>
+        </message>
+    </context>
+    <context>
+        <name>EchoParameterSlider</name>
+        <message>
+            <source>Edit %1</source>
+            <translation>编辑%1</translation>
         </message>
     </context>
 </TS>

@@ -6,13 +6,20 @@
 
 namespace echo::audio {
 
-/// Prepared second-order Butterworth high-pass filter for decoded PCM.
+/// Prepared second-order Butterworth cutoff filter for decoded PCM.
 ///
 /// State is channel-local and owned by the decode producer. A zero cutoff is
 /// an exact bypass. The realtime sink only consumes already filtered frames.
-class LowCutFilter {
+class ButterworthFilter {
   public:
-    LowCutFilter(std::uint16_t cutoff_hertz, std::uint32_t sample_rate, std::size_t channel_count);
+    enum class Pass { High, Low };
+
+    ButterworthFilter(
+        std::uint16_t cutoff_hertz,
+        std::uint32_t sample_rate,
+        std::size_t channel_count,
+        Pass pass = Pass::High
+    );
 
     [[nodiscard]] float process_sample(float input, std::size_t channel);
     void reset();
@@ -32,5 +39,7 @@ class LowCutFilter {
     bool enabled_ = false;
     std::vector<ChannelState> states_;
 };
+
+using LowCutFilter = ButterworthFilter;
 
 } // namespace echo::audio

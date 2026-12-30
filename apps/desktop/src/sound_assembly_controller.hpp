@@ -12,6 +12,7 @@
 #include "echo/audio/assembly.hpp"
 #include <atomic>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <thread>
 
@@ -118,6 +119,16 @@ class SoundAssemblyController : public QObject {
     Q_INVOKABLE bool switchHandoffPreview(bool alternate);
     Q_INVOKABLE void closeHandoffPreview();
     Q_INVOKABLE bool updatePreviewMix(const QVariantMap& revision, bool updatePlayback);
+    Q_INVOKABLE bool previewFaderGain(const QString& stripId, bool bus, int centibels);
+    Q_INVOKABLE bool editPreviewDynamics(
+        const QString& stripId,
+        bool bus,
+        int slot,
+        const QVariantMap& node,
+        bool alternate,
+        bool commit,
+        bool updatePlayback
+    );
 
     int reusedSourceCount() const {
         return reused_source_count_;
@@ -148,7 +159,7 @@ class SoundAssemblyController : public QObject {
         return export_cancelled_;
     }
     bool preparingPlayback() const {
-        return preparing_playback_;
+        return static_cast<bool>(preview_preparation_);
     }
     [[nodiscard]] bool hasPreview() const;
     [[nodiscard]] bool hasResult() const;
@@ -218,10 +229,11 @@ class SoundAssemblyController : public QObject {
     bool delivering_ = false;
     bool cancel_requested_ = false;
     bool export_cancelled_ = false;
-    bool preparing_playback_ = false;
     bool has_result_ = false;
     int stem_count_ = 0;
     qreal progress_ = 0.0;
+    // The job clears the flag when PCM is ready. The UI keeps its handle until publication.
+    std::shared_ptr<std::atomic_bool> preview_preparation_;
     std::optional<echo::audio::AssemblyMixPlan> preview_plan_;
     std::optional<echo::audio::AssemblyMixPlan> alternate_preview_plan_;
     QVariantMap preview_revision_;

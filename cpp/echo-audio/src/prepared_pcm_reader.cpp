@@ -25,6 +25,30 @@ std::uint32_t little(const unsigned char* value, unsigned size) {
         result |= static_cast<std::uint32_t>(value[i]) << (i * 8);
     return result;
 }
+
+std::FILE* open_binary(const std::string& path) {
+#ifdef _WIN32
+    return ::_wfopen(std::filesystem::u8path(path).c_str(), L"rb");
+#else
+    return std::fopen(path.c_str(), "rb");
+#endif
+}
+
+bool seek_file(std::FILE* file, std::uint64_t offset, int origin) {
+#ifdef _WIN32
+    return ::_fseeki64(file, static_cast<std::int64_t>(offset), origin) == 0;
+#else
+    return ::fseeko(file, static_cast<off_t>(offset), origin) == 0;
+#endif
+}
+
+std::int64_t file_offset(std::FILE* file) {
+#ifdef _WIN32
+    return ::_ftelli64(file);
+#else
+    return ::ftello(file);
+#endif
+}
 } // namespace
 
 PreparedPcmSource::PreparedPcmSource(std::string staging_path) :
@@ -165,17 +189,15 @@ std::unique_ptr<PreparedPcmReader> PreparedPcmReader::open(
     const auto resolved_path = preparing_source ? preparing_source->read_path(callbacks) : path;
     if (preparing_source && resolved_path != preparing_source->staging_path())
         preparing_source.reset();
-    std::ifstream input;
-    // Read only bytes cleared by the writer. Read-ahead could retain sparse
-    // bytes that were still unpublished when a preceding block was read.
-    if (preparing_source)
-        input.rdbuf()->pubsetbuf(nullptr, 0);
-    input.open(resolved_path, std::ios::binary);
+    Input input(open_binary(resolved_path), &std::fclose);
+    if (!input)
+        return nullptr;
+    // Request each published range in one bulk read. An unbuffered C++
+    // filebuf can issue tiny reads, and read-ahead can cache a sparse hole.
+    if (preparing_source && std::setvbuf(input.get(), nullptr, _IONBF, 0) != 0)
+        throw std::runtime_error("cannot configure progressive PCM reads");
     std::array<unsigned char, kHeaderBytes> header{};
-    if (!input.read(
-            reinterpret_cast<char*>(header.data()),
-            static_cast<std::streamsize>(header.size())
-        ))
+    if (std::fread(header.data(), 1, header.size(), input.get()) != header.size())
         return nullptr;
     const auto* h = header.data();
     if (std::memcmp(h, "RIFF", 4) || std::memcmp(h + 8, "WAVEfmt ", 8) || little(h + 16, 4) != 16
@@ -192,9 +214,8 @@ std::unique_ptr<PreparedPcmReader> PreparedPcmReader::open(
         || bytes % (2 * sample_bytes) || riff_bytes < 36ULL + bytes)
         throw std::runtime_error("invalid prepared PCM header");
     if (!preparing_source) {
-        input.seekg(0, std::ios::end);
-        if (!input
-            || input.tellg() < static_cast<std::streamoff>(kHeaderBytes + std::uint64_t{bytes}))
+        if (!seek_file(input.get(), 0, SEEK_END)
+            || file_offset(input.get()) < static_cast<std::int64_t>(kHeaderBytes) + bytes)
             throw std::runtime_error("truncated prepared PCM source");
     }
     // Valid delivery WAVs may carry metadata after PCM. Only our exact cache layout
@@ -207,7 +228,7 @@ std::unique_ptr<PreparedPcmReader> PreparedPcmReader::open(
 }
 
 PreparedPcmReader::PreparedPcmReader(
-    std::ifstream input,
+    Input input,
     std::uint32_t bytes,
     unsigned sample_bytes,
     std::shared_ptr<const PreparedPcmSource> preparing_source
@@ -220,9 +241,8 @@ void PreparedPcmReader::seek(std::uint64_t frame) {
 }
 
 void PreparedPcmReader::seek_input(std::uint64_t offset) {
-    input_.clear();
-    input_.seekg(static_cast<std::streamoff>(offset));
-    if (!input_)
+    std::clearerr(input_.get());
+    if (!seek_file(input_.get(), offset, SEEK_SET))
         throw std::runtime_error("cannot seek prepared PCM source");
 }
 
@@ -251,20 +271,21 @@ PreparedPcmReader::read(std::span<float> stereo, const OfflineRenderCallbacks& c
         const auto start = timing ? Clock::now() : Clock::time_point{};
         if (input_offset_ != offset)
             seek_input(offset);
-        auto* destination = reinterpret_cast<char*>(bytes_.data());
-        const auto requested = static_cast<std::streamsize>(count);
-        if (!input_.read(destination, requested) && preparing_source_) {
+        auto received = std::fread(bytes_.data(), 1, count, input_.get());
+        if (received != count && preparing_source_) {
             // Retry at the exact published offset if stdio retained an earlier EOF.
             seek_input(offset);
-            input_.read(destination, requested);
+            received = std::fread(bytes_.data(), 1, count, input_.get());
         }
-        if (timing)
+        if (timing) {
             timing->read_micros += micros_since(start);
-        if (!input_) {
+            timing->file_bytes += count;
+        }
+        if (received != count) {
             throw std::runtime_error(
                 "cannot read prepared PCM source at frame " + std::to_string(cursor_)
-                + " (expected " + std::to_string(count) + " bytes, read "
-                + std::to_string(input_.gcount()) + ")"
+                + " (expected " + std::to_string(count) + " bytes, read " + std::to_string(received)
+                + ")"
             );
         }
         input_offset_ = offset + count;

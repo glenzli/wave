@@ -77,7 +77,7 @@ class AssemblyPlaybackSession::Impl {
     };
     struct ColdTrace {
         // Probe only. Publication is append-only so snapshots can run during playback.
-        std::array<AssemblyColdBlock, 1536> blocks{};
+        std::array<AssemblyColdBlock, 4096> blocks{};
         std::atomic<std::size_t> published{0};
 
         void append(const AssemblyColdBlock& block) {

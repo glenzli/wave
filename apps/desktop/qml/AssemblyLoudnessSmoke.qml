@@ -8,11 +8,17 @@ Item {
     required property string fixtureRoot
     required property string phase
     readonly property bool longProject: phase.startsWith("mix-loudness-long")
+    readonly property bool sustained: longProject && phase.includes("-30s-")
     readonly property bool monitorEnabled: !phase.endsWith("-off")
     readonly property bool backgroundDelivery: phase.includes("-parallel")
     readonly property var delivery: assembly.deliveryDialog.exporter
-    readonly property int cue: longProject ? 1351200 : 10500
-    readonly property int end: longProject ? cue + 6500 : 17500
+    readonly property int cue: !longProject ? 10500 : phase.includes("-head-") ? 12000
+        : phase.includes("-tail-") ? 2650500 : 1351200
+    readonly property int end: longProject ? cue + (sustained ? 30000 : 6500) : 17500
+    readonly property int lastSeek: cue === 12000 ? 2664250 : cue === 2650500 ? 1356200 : 12580
+    readonly property var seekTargets: [450000, 2620000, 2100000, lastSeek]
+    property int seekIndex: 0
+    property double lastSeekAt: 0
     property int stage: 0
     property int ticks: 0
     property int busIndex: -1
@@ -44,6 +50,8 @@ Item {
         player.armFirstDeviceReadTiming(cue * 48);
         player.armAuditionContinuityCheck(cue * 48);
         player.armAssemblyColdTrace();
+        report.cueMillis = cue;
+        report.continuityMillis = end - cue;
         report.pressedMicros = player.sourceGainObservationMicros();
         pressedAt = Date.now();
         click(assembly, "assemblyPreviewButton");
@@ -81,6 +89,16 @@ Item {
         require(dialog.applyPreset("package"), "the aligned stem preset is unavailable");
         dialog.destination = "file://" + fixtureRoot + "/delivery";
         require(dialog.requestExport() && delivery.exporting, "stem delivery did not start");
+    }
+    function finishLongPlayback() {
+        assembly.stopTransport();
+        if (backgroundDelivery) {
+            report.exportProgressEnd = delivery.progress;
+            delivery.cancel();
+            stage = 22;
+            return;
+        }
+        reportJson = JSON.stringify({ok: true, facts: report});
     }
 
     function step() {
@@ -229,7 +247,6 @@ Item {
             if (!player.firstDeviceReadWallMillis() || player.position < end) return;
             require(player.firstDeviceReadStartFrame() === cue * 48, "long project started at the wrong frame");
             report.device = player.finishAuditionContinuityCheck();
-            require(report.device.max_frame_delta === 0, "the long playback cursor jumped");
             report.firstDeviceFrame = player.firstDeviceReadStartFrame();
             report.firstDeviceMillis = player.firstDeviceReadWallMillis() - pressedAt;
             report.monitor = copyReading(player.assemblyLoudness);
@@ -238,14 +255,15 @@ Item {
             report.blocks = player.assemblyColdPlaybackTrace();
             require(report.blocks.length > 0 && report.blocks[0].firstFrame === cue * 48,
                 "missing cold-play producer trace");
-            assembly.stopTransport();
-            if (backgroundDelivery) {
-                report.exportProgressEnd = delivery.progress;
-                delivery.cancel();
-                stage = 22;
+            require(report.device.max_frame_delta === 0 && report.device.first_assembly_frame === cue * 48
+                && report.device.assembly_end_frame >= end * 48, "the long playback cursor jumped");
+            if (sustained) {
+                report.exportProgressAfter30Seconds = backgroundDelivery ? delivery.progress : undefined;
+                report.seeks = [];
+                stage = 23;
                 return;
             }
-            reportJson = JSON.stringify({ok: true, facts: report});
+            finishLongPlayback();
             return;
         case 21:
             if (assembly.deliveryDialog.visible) return;
@@ -258,6 +276,35 @@ Item {
             require(!delivery.hasResult && !delivery.errorText,
                 delivery.errorText || "the timing probe published a cancelled stem package");
             reportJson = JSON.stringify({ok: true, facts: report});
+            return;
+        case 23: {
+            require(player.playing && (!backgroundDelivery || delivery.exporting), "the seek burst lost active playback or delivery");
+            const target = seekTargets[seekIndex++];
+            const last = seekIndex === seekTargets.length;
+            if (last) {
+                player.armFirstDeviceReadTiming(target * 48);
+                lastSeekAt = Date.now();
+            }
+            const submitted = player.sourceGainObservationMicros();
+            assembly.seekTo(target);
+            if (last)
+                player.armAuditionContinuityCheck(target * 48);
+            report.seeks.push({target, displayed: assembly.playheadMillis, submitted,
+                commandMicros: player.sourceGainObservationMicros() - submitted});
+            if (last)
+                stage = 24;
+            return;
+        }
+        case 24:
+            require(Date.now() - lastSeekAt < 15000, "the final seek did not reach the output device");
+            require(!backgroundDelivery || delivery.exporting, "delivery stopped during the seek burst");
+            if (!player.firstDeviceReadWallMillis() || player.position < lastSeek + 1000) return;
+            report.finalSeek = {frame: player.firstDeviceReadStartFrame(), millis: player.firstDeviceReadWallMillis() - lastSeekAt,
+                device: player.finishAuditionContinuityCheck()};
+            require(report.seeks.every(seek => seek.displayed === seek.target) && report.finalSeek.frame === lastSeek * 48
+                && report.finalSeek.device.first_assembly_frame === lastSeek * 48 && report.finalSeek.device.max_frame_delta === 0,
+                "the seek burst played a superseded destination or skipped frames");
+            finishLongPlayback();
             return;
         }
     }

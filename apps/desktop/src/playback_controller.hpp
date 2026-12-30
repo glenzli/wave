@@ -249,6 +249,9 @@ class PlaybackController : public QObject {
     std::atomic<qint64> audition_waiting_frames_{0};
     std::atomic<qint64> audition_last_callback_micros_{0};
     std::atomic<qint64> audition_max_callback_gap_micros_{0};
+    std::atomic<qint64> audition_first_assembly_frame_{-1};
+    std::atomic<qint64> audition_assembly_end_frame_{-1};
+    std::atomic<qint64> audition_assembly_frame_delta_{0};
     qint64 audition_max_frame_delta_ = 0;
     int audition_switches_ = 0;
     QTimer position_timer_;

@@ -4,7 +4,7 @@
 
 #include <array>
 #include <cstdint>
-#include <fstream>
+#include <cstdio>
 #include <limits>
 #include <memory>
 #include <span>
@@ -24,15 +24,16 @@ class PreparedPcmReader {
     std::size_t read(std::span<float> stereo, const OfflineRenderCallbacks& callbacks);
 
   private:
+    using Input = std::unique_ptr<std::FILE, decltype(&std::fclose)>;
     PreparedPcmReader(
-        std::ifstream input,
+        Input input,
         std::uint32_t bytes,
         unsigned sample_bytes,
         std::shared_ptr<const PreparedPcmSource> preparing_source
     );
     void seek_input(std::uint64_t offset);
     std::shared_ptr<const PreparedPcmSource> preparing_source_;
-    std::ifstream input_;
+    Input input_;
     std::uint64_t frames_;
     std::uint64_t cursor_ = 0;
     std::uint64_t input_offset_ = std::numeric_limits<std::uint64_t>::max();

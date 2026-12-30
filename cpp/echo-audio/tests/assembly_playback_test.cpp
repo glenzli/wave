@@ -682,6 +682,7 @@ void growing_pcm(const std::filesystem::path& root) {
             // The second block straddles the retained PCM boundary and must
             // read the exact current frame from the WAV, not the old file cursor.
             assert(timing.retained_bytes == (i == 0 ? actual.size() * 3 : 0));
+            assert(timing.file_bytes == (i == 0 ? 0 : actual.size() * 3));
         }
     }
     reference.seek(seek_target);

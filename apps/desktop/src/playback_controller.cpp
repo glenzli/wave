@@ -860,6 +860,7 @@ QVariantList PlaybackController::assemblyColdPlaybackTrace() const {
                 {QStringLiteral("waitedUntilByte"),
                  static_cast<qulonglong>(block.source.waited_until_byte)},
                 {QStringLiteral("readMicros"), static_cast<qulonglong>(block.source.read_micros)},
+                {QStringLiteral("fileBytes"), static_cast<qulonglong>(block.source.file_bytes)},
                 {QStringLiteral("retainedBytes"),
                  static_cast<qulonglong>(block.source.retained_bytes)},
                 {QStringLiteral("preparing"), block.preparing},
@@ -1001,23 +1002,35 @@ void PlaybackController::fillBuffer(QSpan<float> buffer) {
     auto* source = timing < 0 || awaiting_target
                        ? dynamic_cast<echo::audio::PlaybackSession*>(session)
                        : nullptr;
+    const auto* assembly = timing < 0 || probe_target >= 0
+                               ? dynamic_cast<const echo::audio::AssemblyPlaybackSession*>(session)
+                               : nullptr;
     const std::size_t frames =
         source ? source->read(buffer.data(), count / channels, &first_source_frame)
                : session->read(buffer.data(), count / channels);
     qint64 first_frame = -1;
-    if ((timing < 0 || awaiting_target) && frames != 0) {
+    if (frames != 0) {
         if (first_source_frame != unknown_frame) {
             first_frame = static_cast<qint64>(first_source_frame);
-        } else if (
-            const auto* assembly =
-                dynamic_cast<const echo::audio::AssemblyPlaybackSession*>(session)
-        ) {
+        } else if (assembly) {
             const auto end = assembly->position_frames();
             if (end >= frames)
                 first_frame = static_cast<qint64>(end - frames);
         }
     }
     if (check_continuity) {
+        if (probe_target >= 0 && assembly && first_frame >= 0) {
+            const auto previous_end = audition_assembly_end_frame_.exchange(
+                first_frame + static_cast<qint64>(frames),
+                std::memory_order_relaxed
+            );
+            if (previous_end < 0)
+                audition_first_assembly_frame_.store(first_frame, std::memory_order_relaxed);
+            const auto expected = previous_end < 0 ? probe_target : previous_end;
+            const auto delta = std::abs(first_frame - expected);
+            if (delta > audition_assembly_frame_delta_.load(std::memory_order_relaxed))
+                audition_assembly_frame_delta_.store(delta, std::memory_order_relaxed);
+        }
         const bool first_target_read = awaiting_target && first_frame == probe_target;
         if (first_target_read) {
             audition_first_buffer_.store(queued_frames, std::memory_order_relaxed);
@@ -1173,6 +1186,9 @@ void PlaybackController::armAuditionContinuityCheck(qint64 expectedFrame, bool c
     audition_waiting_frames_.store(0, std::memory_order_relaxed);
     audition_last_callback_micros_.store(0, std::memory_order_relaxed);
     audition_max_callback_gap_micros_.store(0, std::memory_order_relaxed);
+    audition_first_assembly_frame_.store(-1, std::memory_order_relaxed);
+    audition_assembly_end_frame_.store(-1, std::memory_order_relaxed);
+    audition_assembly_frame_delta_.store(0, std::memory_order_relaxed);
     audition_max_frame_delta_ = 0;
     audition_switches_ = 0;
     audition_device_peak_.store(-1.0F, std::memory_order_relaxed);
@@ -1205,7 +1221,15 @@ QVariantMap PlaybackController::finishAuditionContinuityCheck() {
          audition_first_read_frames_.load(std::memory_order_relaxed)},
         {QStringLiteral("max_callback_gap_micros"),
          audition_max_callback_gap_micros_.load(std::memory_order_relaxed)},
-        {QStringLiteral("max_frame_delta"), audition_max_frame_delta_},
+        {QStringLiteral("first_assembly_frame"),
+         audition_first_assembly_frame_.load(std::memory_order_relaxed)},
+        {QStringLiteral("assembly_end_frame"),
+         audition_assembly_end_frame_.load(std::memory_order_relaxed)},
+        {QStringLiteral("max_frame_delta"),
+         std::max(
+             audition_max_frame_delta_,
+             audition_assembly_frame_delta_.load(std::memory_order_relaxed)
+         )},
         {QStringLiteral("switches"), audition_switches_},
     };
 }

@@ -22,6 +22,7 @@ struct PreparedPcmTiming {
     std::uint64_t longest_wait_micros = 0;
     std::uint64_t waited_until_byte = 0;
     std::uint64_t read_micros = 0;
+    std::uint64_t file_bytes = 0;
     std::uint64_t retained_bytes = 0;
 };
 

@@ -512,7 +512,7 @@ checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 
 [[package]]
 name = "echo-ai"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -521,7 +521,7 @@ dependencies = [
 
 [[package]]
 name = "echo-bridge"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "cxx",
  "cxx-build",
@@ -531,7 +531,7 @@ dependencies = [
 
 [[package]]
 name = "echo-cache"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "blake3",
  "echo-domain",
@@ -540,7 +540,7 @@ dependencies = [
 
 [[package]]
 name = "echo-catalog"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "echo-domain",
  "rusqlite",
@@ -552,7 +552,7 @@ dependencies = [
 
 [[package]]
 name = "echo-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "blake3",
  "echo-ai",
@@ -571,7 +571,7 @@ dependencies = [
 
 [[package]]
 name = "echo-desktop-bridge"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "axum",
  "blake3",
@@ -599,7 +599,7 @@ dependencies = [
 
 [[package]]
 name = "echo-domain"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "blake3",
  "serde",
@@ -609,7 +609,7 @@ dependencies = [
 
 [[package]]
 name = "echo-ir"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "blake3",
  "echo-bridge",
@@ -2346,7 +2346,7 @@ dependencies = [
 
 [[package]]
 name = "wave-cli"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -2554,7 +2554,7 @@ checksum = "1ffae5123b2d3fc086436f8834ae3ab053a283cfac8fe0a0b8eaae044768a4c4"
 
 [[package]]
 name = "xtask"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "clap",

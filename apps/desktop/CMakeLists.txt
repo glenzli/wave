@@ -512,7 +512,7 @@ set_target_properties(
         MACOSX_BUNDLE_GUI_IDENTIFIER "dev.wave.audio"
         MACOSX_BUNDLE_ICON_FILE "app-icon.icns"
         MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"
-        MACOSX_BUNDLE_BUNDLE_VERSION "2"
+        MACOSX_BUNDLE_BUNDLE_VERSION "3"
         OUTPUT_NAME "Wave"
 )
 

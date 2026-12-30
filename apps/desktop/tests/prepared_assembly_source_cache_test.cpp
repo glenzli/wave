@@ -67,7 +67,7 @@ int main(int argc, char** argv) {
     auto originalKey = identity;
     originalKey.remove("clipId");
     QCryptographicHash publishedKey(QCryptographicHash::Sha256);
-    publishedKey.addData(QByteArrayLiteral("echo-prepared-assembly-pcm24-v1"));
+    publishedKey.addData(QByteArrayLiteral("echo-prepared-assembly-pcm24-v2"));
     publishedKey.addData(QCryptographicHash::hash(read(source), QCryptographicHash::Sha256));
     publishedKey.addData(QJsonDocument::fromVariant(originalKey).toJson(QJsonDocument::Compact));
     assert(

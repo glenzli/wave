@@ -12,8 +12,9 @@ Wave is a non-destructive audio editor. Edit a sound in the waveform or spectrog
 
 - **Waveform and spectrogram** support time selections, trims, mute, clip gain, fades, spectral repair and click removal.
 - **Multitrack arrangement** supports up to 32 tracks, 8 buses and 1,024 clips. Split and crossfade clips, add markers and edit gain envelopes. Select clips in the project overview and zoom in to see waveform and fade detail. Audition and apply pitch-preserving clip speed changes from 50% to 200%. When you drop a clip during playback, the mix resumes from the current playback position. You can seek while audio buffers, and the playhead shows the latest destination immediately. Shift-drag the ruler or enter exact times to select a range for looped audition, a marker or export.
-- **Mixing** supports ordered high-pass, EQ, compressor and reverb inserts on tracks and buses, plus post-fader sends. Preview and export share the mixer. Delivery formats include WAV, FLAC, MP3 and AAC.
-- **Delivery** includes presets for a WAV master, FLAC archive and AAC review copy. A complete package exports a master, bus and direct outputs, per-track WAVs and a manifest from the project revision and time range selected for export. The audio files share a start and frame count. Keep auditioning, editing, undoing and saving during export. Later edits take effect on the next export.
+- **Video reference** can use the video you opened. Its docked viewer follows the waveform or multitrack playhead for editing sound and aligning dialogue to picture.
+- **Mixing** supports EQ, dynamic EQ, sidechain compression, delay, reverb and other inserts on tracks and buses, plus post-fader sends. Monitor short-term and integrated LUFS and true peak while mixing, and level-match A/B auditions. Preview and export share the mixer. Delivery formats include WAV, FLAC, MP3 and AAC.
+- **Delivery** includes presets for a WAV master, FLAC archive and AAC review copy. A complete package renders a master, bus and direct outputs, per-track WAVs and a manifest in parallel in the background. Files share the start, frame count and project revision selected for export. The inspector shows the master's integrated loudness and true peak. Keep auditioning, editing, undoing and saving during export. Later edits take effect on the next export.
 - **Recording** offers input selection, metering and pause. Audition a take, then keep it as a source or place it on the selected track.
 
 ![Wave's single-source waveform editor with a source rail and trim, fade and gain controls](docs/screenshots/waveform.png)
@@ -39,7 +40,7 @@ A compatible local Infer Runtime with a Wave grant enables transcription, speech
 
 ## Try Wave or build from source
 
-Download the DMG for Apple silicon on macOS 26 or later from the [Wave 0.2.0 release](https://github.com/glenzli/wave/releases/tag/v0.2.0). Check the download against the published SHA-256 checksum, open the disk image and drag Wave into Applications. The app is ad hoc signed and the package has no Apple notarization. The source build commands below produce a Debug build for local use.
+Download the DMG for Apple silicon on macOS 26 or later from the [Wave 0.3.0 release](https://github.com/glenzli/wave/releases/tag/v0.3.0). Check the download against the published SHA-256 checksum, open the disk image and drag Wave into Applications. The app is ad hoc signed and the package has no Apple notarization. The source build commands below produce a Debug build for local use.
 
 To get started, import audio, switch to the multitrack workspace and save a `.wave` project. Choose a master or complete delivery in the export dialog. The progress display identifies the revision being rendered. Editing, mixing and export run locally in Wave. Optional AI features use the local tools and permissions you configure.
 

@@ -421,7 +421,7 @@ OfflineRenderResult AudioExporter::render_assembly(
     profile.validate();
     AssemblyMixer mixer(plan);
     return encode(
-        [&] { return mixer.next(callbacks); },
+        [&] { return mixer.next(callbacks, false); },
         mixer.frame_count(),
         sink,
         profile,

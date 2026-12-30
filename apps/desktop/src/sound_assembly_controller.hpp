@@ -31,6 +31,7 @@ class SoundAssemblyController : public QObject {
     Q_PROPERTY(bool preparingPlayback READ preparingPlayback NOTIFY stateChanged)
     Q_PROPERTY(bool hasPreview READ hasPreview NOTIFY stateChanged)
     Q_PROPERTY(bool hasResult READ hasResult NOTIFY stateChanged)
+    Q_PROPERTY(bool hasMixLoudness READ hasMixLoudness NOTIFY stateChanged)
     Q_PROPERTY(qreal progress READ progress NOTIFY progressChanged)
     Q_PROPERTY(QString outputPath READ outputPath NOTIFY stateChanged)
     Q_PROPERTY(int stemCount READ stemCount NOTIFY stateChanged)
@@ -170,6 +171,9 @@ class SoundAssemblyController : public QObject {
     }
     [[nodiscard]] bool hasPreview() const;
     [[nodiscard]] bool hasResult() const;
+    [[nodiscard]] bool hasMixLoudness() const {
+        return has_result_ && mix_loudness_.has_value();
+    }
     [[nodiscard]] qreal progress() const;
     [[nodiscard]] QString outputPath() const;
     int stemCount() const {
@@ -246,8 +250,7 @@ class SoundAssemblyController : public QObject {
     std::optional<echo::audio::AssemblyMixPlan> alternate_preview_plan_;
     QVariantMap preview_revision_;
     QString output_path_;
-    qreal integrated_lufs_ = -70.0;
-    qreal true_peak_dbtp_ = -70.0;
+    std::optional<echo::audio::OfflineLoudnessResult> mix_loudness_;
     QString error_text_;
     std::unique_ptr<AssemblyAuditionLoudness> audition_loudness_;
 };

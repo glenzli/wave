@@ -2,6 +2,7 @@
 #include "assembly_render_space.hpp"
 #include "qt_render_byte_sink.hpp"
 
+#include <QDebug>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -13,7 +14,12 @@
 #include <QUuid>
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <exception>
+#include <mutex>
 #include <stdexcept>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -23,6 +29,11 @@ struct Stem {
     QString name;
     std::size_t index;
     OutputKind kind;
+};
+
+struct StemFile {
+    QString name;
+    echo::audio::OfflineRenderResult audio;
 };
 
 const char* outputType(OutputKind kind) {
@@ -130,46 +141,102 @@ AssemblyStemDelivery exportAssemblyStems(
     QTemporaryDir staging(destination.filePath(QStringLiteral(".wave-stems-XXXXXX")));
     if (!staging.isValid())
         throw std::runtime_error(staging.errorString().toStdString());
+    const auto staging_path = staging.path();
+    const auto extension = QString::fromStdString(profile.extension());
+    const auto disclosure = sourceDisclosure.toStdString();
+    const bool trace = qEnvironmentVariableIsSet("WAVE_DEBUG_DELIVERY_TIMING");
     const double count = static_cast<double>(targets.size());
-    QJsonArray files;
-    qint64 frameCount = 0;
-    for (std::size_t index = 0; index < targets.size(); ++index) {
-        if (callbacks.cancelled && callbacks.cancelled())
-            throw echo::audio::OfflineRenderCancelled();
+    std::vector<StemFile> rendered(targets.size());
+    std::atomic<std::size_t> next{0};
+    std::atomic<bool> failed{false};
+    std::exception_ptr failure;
+    std::mutex progress_mutex;
+    double total_progress = 0;
+    const auto cancelled = [&] {
+        return failed.load(std::memory_order_relaxed)
+               || (callbacks.cancelled && callbacks.cancelled());
+    };
+    const auto render = [&](std::size_t index) {
+        const auto started =
+            trace ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
         const auto& target = targets[index];
-        const QString name =
-            QStringLiteral("%1 %2.%3")
-                .arg(index + 1, 2, 10, QChar('0'))
-                .arg(safeName(target.name), QString::fromStdString(profile.extension()));
-        QFile output(staging.filePath(name));
+        const QString name = QStringLiteral("%1 %2.%3")
+                                 .arg(index + 1, 2, 10, QChar('0'))
+                                 .arg(safeName(target.name), extension);
+        QFile output(QDir(staging_path).filePath(name));
         if (!output.open(QIODevice::WriteOnly | QIODevice::NewOnly))
             throw std::runtime_error(output.errorString().toStdString());
+        double file_progress = 0;
+        const auto report = [&](double value) {
+            if (!callbacks.progress)
+                return;
+            const std::lock_guard lock(progress_mutex);
+            total_progress += value - file_progress;
+            file_progress = value;
+            callbacks.progress(std::min(1.0, total_progress / count));
+        };
         QtRenderByteSink sink(output);
-        const auto evidence = echo::audio::AudioExporter::render_assembly(
+        const auto audio = echo::audio::AudioExporter::render_assembly(
             planFor(mix, target),
             sink,
             profile,
-            {.cancelled = callbacks.cancelled,
-             .progress =
-                 [&](double value) {
-                     if (callbacks.progress)
-                         callbacks.progress((static_cast<double>(index) + value) / count);
-                 }},
-            sourceDisclosure.toStdString()
+            {.cancelled = cancelled,
+             .progress = [&](double value) { report(std::min(0.99, value)); }},
+            disclosure
         );
         if (!output.flush())
             throw std::runtime_error(output.errorString().toStdString());
-        if (index == 0)
-            frameCount = static_cast<qint64>(evidence.frame_count);
-        else if (static_cast<qint64>(evidence.frame_count) != frameCount)
+        output.close();
+        rendered[index] = {name, audio};
+        report(1.0);
+        if (trace)
+            qInfo() << "Wave delivery stem" << index + 1 << "wall ms"
+                    << std::chrono::duration_cast<std::chrono::milliseconds>(
+                           std::chrono::steady_clock::now() - started
+                       )
+                           .count();
+    };
+    const auto render_available = [&] {
+        try {
+            while (!cancelled()) {
+                const auto index = next.fetch_add(1, std::memory_order_relaxed);
+                if (index >= targets.size())
+                    return;
+                render(index);
+            }
+        } catch (...) {
+            // The first worker to fail owns the error. The publisher reads
+            // it after both workers have stopped using the staging directory.
+            if (!failed.exchange(true, std::memory_order_relaxed))
+                failure = std::current_exception();
+        }
+    };
+    // Bound concurrent encoders and disk writers so transport can keep playing.
+    std::jthread additional_renderer;
+    if (targets.size() > 1 && std::thread::hardware_concurrency() >= 4)
+        additional_renderer = std::jthread(render_available);
+    render_available();
+    if (additional_renderer.joinable())
+        additional_renderer.join();
+    if (failure)
+        std::rethrow_exception(failure);
+    if (cancelled())
+        throw echo::audio::OfflineRenderCancelled();
+
+    QJsonArray files;
+    const auto frameCount = static_cast<qint64>(rendered.front().audio.frame_count);
+    for (std::size_t index = 0; index < targets.size(); ++index) {
+        const auto& file = rendered[index];
+        const auto& target = targets[index];
+        if (static_cast<qint64>(file.audio.frame_count) != frameCount)
             throw std::runtime_error("stem frames are not aligned");
         files.append(
             QJsonObject{
-                {"file", name},
+                {"file", file.name},
                 {"name", target.name},
                 {"type", QString::fromLatin1(outputType(target.kind))},
-                {"integratedLufs", evidence.integrated_lufs},
-                {"truePeakDbtp", evidence.true_peak_dbtp}
+                {"integratedLufs", file.audio.integrated_lufs},
+                {"truePeakDbtp", file.audio.true_peak_dbtp}
             }
         );
     }
@@ -213,5 +280,14 @@ AssemblyStemDelivery exportAssemblyStems(
             : base;
     if (!destination.rename(QFileInfo(staging.path()).fileName(), name))
         throw std::runtime_error("could not publish the complete stems directory");
-    return {destination.filePath(name), static_cast<int>(targets.size())};
+    AssemblyStemDelivery delivery{
+        .directory = destination.filePath(name),
+        .count = static_cast<int>(targets.size()),
+        .master_loudness = std::nullopt
+    };
+    if (package) {
+        const auto& master = rendered.front().audio;
+        delivery.master_loudness = {master.integrated_lufs, master.true_peak_dbtp};
+    }
+    return delivery;
 }

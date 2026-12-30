@@ -10,6 +10,7 @@ Item {
     readonly property bool baselineBuild: phase.endsWith("-baseline")
     readonly property bool backgroundDelivery: phase.includes("-background")
     readonly property bool probeDelivery: phase.endsWith("-probe")
+    readonly property bool tracksOnly: phase.endsWith("-tracks")
     readonly property bool exportOnly: phase.includes("-reference") || phase.includes("-section")
     readonly property int cue: 1351200
     readonly property int pacedSteps: 10
@@ -60,6 +61,12 @@ Item {
             "the normal delivery dialog did not open");
         const dialog = assembly.deliveryDialog;
         require(dialog.applyPreset("package"), "the aligned stem preset is unavailable");
+        if (tracksOnly) {
+            const output = findItem(dialog.contentItem, "assemblyExportMode");
+            require(output, "the normal output control is unavailable");
+            output.currentIndex = output.indexOfValue("tracks");
+            require(dialog.outputMode === "tracks", "the separate tracks mode is unavailable");
+        }
         facts.pinnedRevision = dialog.revision.revisionId;
         dialog.destination = "file://" + fixtureRoot + "/delivery";
         require(dialog.requestExport() && delivery.exporting, "stem delivery did not start");
@@ -243,6 +250,9 @@ Item {
             require(delivery.hasResult, "the complete stem delivery did not publish");
             facts.packagePath = delivery.outputPath;
             facts.packageRevision = assembly.deliveryDialog.revision.revisionId;
+            require(delivery.hasMixLoudness === !tracksOnly, "the delivery reported the wrong mix loudness state");
+            facts.mixLoudness = delivery.hasMixLoudness
+                ? {integratedLufs: delivery.integratedLufs, truePeakDbtp: delivery.truePeakDbtp} : null;
             finish();
             return;
         case 9:

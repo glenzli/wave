@@ -1,23 +1,22 @@
-#include "assembly_impact_activity.hpp"
+#include "assembly_render_activity.hpp"
 
 #import <Foundation/Foundation.h>
 
-AssemblyImpactActivity::AssemblyImpactActivity(bool requested) {
+AssemblyRenderActivity::AssemblyRenderActivity(bool requested) {
     if (!requested) {
         return;
     }
     @autoreleasepool {
-        // The scan is still user-requested after the audition reaches its end.
         const NSActivityOptions options =
             NSActivityUserInitiatedAllowingIdleSystemSleep & ~NSActivitySuddenTerminationDisabled;
         id activity =
             [NSProcessInfo.processInfo beginActivityWithOptions:options
-                                                         reason:@"Wave mix impact measurement"];
+                                                         reason:@"Wave offline mix rendering"];
         token_ = (__bridge_retained void*)activity;
     }
 }
 
-AssemblyImpactActivity::~AssemblyImpactActivity() {
+AssemblyRenderActivity::~AssemblyRenderActivity() {
     if (token_ == nullptr) {
         return;
     }

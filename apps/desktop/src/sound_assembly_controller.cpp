@@ -1,7 +1,7 @@
 #include "sound_assembly_controller.hpp"
 #include "assembly_audition_loudness.hpp"
-#include "assembly_impact_activity.hpp"
 #include "assembly_mix_projection.hpp"
+#include "assembly_render_activity.hpp"
 #include "assembly_render_space.hpp"
 #include "audio_export_file.hpp"
 #include "audio_export_options.hpp"
@@ -13,6 +13,7 @@
 #include "qt_render_byte_sink.hpp"
 
 #include <QCoreApplication>
+#include <QDebug>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -1083,6 +1084,7 @@ void SoundAssemblyController::start(
     cancel_requested_ = false;
     export_cancelled_ = false;
     has_result_ = false;
+    mix_loudness_.reset();
     reused_source_count_ = 0;
     stem_count_ = 0;
     progress_ = 0.0;
@@ -1116,7 +1118,9 @@ void SoundAssemblyController::start(
                             portable_impact = std::move(portable_impact),
                             pinned_sources,
                             job = std::move(*projected)](std::stop_token stop_token) mutable {
-        [[maybe_unused]] const AssemblyImpactActivity activity(audition_end_frame.has_value());
+        [[maybe_unused]] const AssemblyRenderActivity activity(
+            stems.has_value() || audition_end_frame.has_value()
+        );
         PreparedAssemblySourceCache source_cache(
             QDir(preview_directory_.path()).filePath(QStringLiteral("sources")),
             peer_source_cache_
@@ -1336,6 +1340,12 @@ void SoundAssemblyController::start(
                     }
             };
             if (stems) {
+                if (qEnvironmentVariableIsSet("WAVE_DEBUG_DELIVERY_TIMING"))
+                    qInfo() << "Wave delivery source preparation ms"
+                            << std::chrono::duration_cast<std::chrono::milliseconds>(
+                                   preparation_end - preparation_begin
+                               )
+                                   .count();
                 const auto delivery = exportAssemblyStems(
                     job.plan,
                     revision,
@@ -1358,6 +1368,7 @@ void SoundAssemblyController::start(
                         has_result_ = true;
                         output_path_ = delivery.directory;
                         stem_count_ = delivery.count;
+                        mix_loudness_ = delivery.master_loudness;
                         progress_ = 1.0;
                         emit progressChanged();
                         emit stateChanged();
@@ -1430,8 +1441,7 @@ void SoundAssemblyController::start(
                     reused_source_count_ = reused_sources;
                     has_result_ = !preview && publication_error.isEmpty();
                     progress_ = 1.0;
-                    integrated_lufs_ = result.integrated_lufs;
-                    true_peak_dbtp_ = result.true_peak_dbtp;
+                    mix_loudness_ = {result.integrated_lufs, result.true_peak_dbtp};
                     error_text_ = publication_error;
                     output_path_ = destination;
                     if (preserveMemory && publication_error.isEmpty()) {
@@ -1797,10 +1807,10 @@ QString SoundAssemblyController::outputPath() const {
     return output_path_;
 }
 qreal SoundAssemblyController::integratedLufs() const {
-    return integrated_lufs_;
+    return mix_loudness_.value_or(echo::audio::OfflineLoudnessResult{}).integrated_lufs;
 }
 qreal SoundAssemblyController::truePeakDbtp() const {
-    return true_peak_dbtp_;
+    return mix_loudness_.value_or(echo::audio::OfflineLoudnessResult{}).true_peak_dbtp;
 }
 QString SoundAssemblyController::errorText() const {
     return error_text_;

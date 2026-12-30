@@ -198,7 +198,7 @@ qt_add_executable(
     src/prepared_assembly_source_cache.hpp
     src/assembly_render_space.cpp
     src/assembly_render_space.hpp
-    src/assembly_impact_activity.hpp
+    src/assembly_render_activity.hpp
     src/assembly_impact_cache.cpp
     src/assembly_impact_cache.hpp
     src/assembly_audition_loudness.cpp
@@ -231,12 +231,12 @@ qt_add_executable(
 if(APPLE)
     target_sources(echo-desktop PRIVATE
         src/mac_titlebar.mm
-        src/assembly_impact_activity_mac.mm
+        src/assembly_render_activity_mac.mm
         src/video_reference_controller.hpp
         src/video_reference_controller_mac.mm
     )
     set_source_files_properties(
-        src/assembly_impact_activity_mac.mm
+        src/assembly_render_activity_mac.mm
         src/video_reference_controller_mac.mm
         PROPERTIES COMPILE_OPTIONS "-fobjc-arc"
     )

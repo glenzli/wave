@@ -388,7 +388,14 @@ Rectangle {
                         Accessible.name: qsTr("Limiter ceiling")
                     }
                 }
-                Text { Layout.fillWidth: true; visible: renderController.hasResult; text: qsTr("Last mix: %1 LUFS · %2 dBTP").arg(renderController.integratedLufs.toFixed(1)).arg(renderController.truePeakDbtp.toFixed(1)); color: Theme.textMuted; font.pixelSize: Theme.fontMeta; wrapMode: Text.WordWrap }
+                Text {
+                    Layout.fillWidth: true
+                    visible: renderController.hasMixLoudness
+                    text: qsTr("Last mix: %1 LUFS · %2 dBTP").arg(renderController.integratedLufs.toFixed(1)).arg(renderController.truePeakDbtp.toFixed(1))
+                    color: Theme.textMuted
+                    font.pixelSize: Theme.fontMeta
+                    wrapMode: Text.WordWrap
+                }
             }
         }
     }

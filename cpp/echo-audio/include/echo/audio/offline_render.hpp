@@ -17,11 +17,21 @@ class RenderByteSink {
     virtual void seek(std::uint64_t offset) = 0;
 };
 
+struct PreparedPcmTiming {
+    std::uint64_t wait_micros = 0;
+    std::uint64_t longest_wait_micros = 0;
+    std::uint64_t waited_until_byte = 0;
+    std::uint64_t read_micros = 0;
+    std::uint64_t retained_bytes = 0;
+};
+
 struct OfflineRenderCallbacks {
     std::function<bool()> cancelled;
     std::function<void(double)> progress;
     // Called before writing a prepared PCM file whose size is known.
     std::function<void(std::uint64_t)> reserve_output = {};
+    // Optional producer-thread timing. Playback probes supply a per-block accumulator.
+    PreparedPcmTiming* prepared_pcm_timing = nullptr;
 };
 
 struct OfflineRenderResult {

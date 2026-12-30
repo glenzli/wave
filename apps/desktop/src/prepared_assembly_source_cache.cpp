@@ -20,22 +20,31 @@ namespace {
 
 class PublishingPcmSink final : public echo::audio::RenderByteSink {
   public:
-    PublishingPcmSink(QFile& file, echo::audio::PreparedPcmSource& source) :
-        file_(file), sink_(file), source_(source) {}
+    PublishingPcmSink(QFile& file, echo::audio::PreparedPcmSource& source, bool sequential = true) :
+        file_(file), sink_(file), source_(source), sequential_(sequential) {}
 
     void write(std::span<const std::byte> bytes) override {
         sink_.write(bytes);
-        source_.publish_bytes(static_cast<std::uint64_t>(file_.pos()));
+        const auto end = static_cast<std::uint64_t>(file_.pos());
+        source_.retain_bytes(end - bytes.size(), bytes);
+        if (sequential_)
+            source_.publish_bytes(end);
+        else if (window_begin_ != 0)
+            source_.publish_window(window_begin_, end);
     }
 
     void seek(std::uint64_t offset) override {
         sink_.seek(offset);
+        if (!sequential_)
+            window_begin_ = offset;
     }
 
   private:
     QFile& file_;
     QtRenderByteSink sink_;
     echo::audio::PreparedPcmSource& source_;
+    bool sequential_;
+    std::uint64_t window_begin_ = 0;
 };
 
 } // namespace
@@ -185,7 +194,7 @@ PreparedAssemblySourceCache::Result PreparedAssemblySourceCache::prepare(
         if (startupSourceFrame >= 30 * 48000) {
             const bool original =
                 identity.value(QStringLiteral("adjustmentRevisionId"), -1).toLongLong() == 0;
-            QtRenderByteSink first(output);
+            PublishingPcmSink first(output, *preparingSource, false);
             const auto window = echo::audio::OfflineWavRenderer::prepare_mix_window(
                 source.toStdString(),
                 original ? nullptr : &adjustment,
@@ -194,10 +203,8 @@ PreparedAssemblySourceCache::Result PreparedAssemblySourceCache::prepare(
                 maximumFrames,
                 render_callbacks
             );
-            if (window) {
-                preparingSource->publish_window(window->begin_byte, window->end_byte);
+            if (window)
                 first.seek(0);
-            }
         }
         PublishingPcmSink sink(output, *preparingSource);
         render(sink);

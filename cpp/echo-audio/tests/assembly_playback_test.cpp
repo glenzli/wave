@@ -572,6 +572,8 @@ void growing_pcm(const std::filesystem::path& root) {
 
     const auto staging_path = root / "growing.wav";
     auto source = std::make_shared<PreparedPcmSource>(staging_path.string());
+    constexpr auto seek_target = 400;
+    source->retain_startup_frames(seek_target * 48, 3 * AssemblyMixer::block_frames / 2);
     auto growing = complete;
     auto& clip = growing.tracks[0].clips[0];
     clip.path = staging_path.string();
@@ -586,6 +588,7 @@ void growing_pcm(const std::filesystem::path& root) {
         );
         out.flush();
         assert(out.good());
+        source->retain_bytes(written, std::span(pcm.bytes_).subspan(written, end - written));
         written = end;
         source->publish_bytes(end);
     };
@@ -632,7 +635,6 @@ void growing_pcm(const std::filesystem::path& root) {
     };
     publish(8192);
     compare(0);
-    constexpr auto seek_target = 400;
     playback.seek(seek_target);
     until([&] { return playback.position_millis() == seek_target; });
     assert(!playback.is_ended() && playback.buffered_frames() == 0);
@@ -648,6 +650,10 @@ void growing_pcm(const std::filesystem::path& root) {
         );
         out.flush();
         assert(out.good());
+        source->retain_bytes(
+            window_end,
+            std::span(pcm.bytes_).subspan(window_end, end - window_end)
+        );
         source->publish_window(window_begin, end);
         window_end = end;
         out.seekp(static_cast<std::streamoff>(written));
@@ -664,6 +670,20 @@ void growing_pcm(const std::filesystem::path& root) {
     constexpr auto capacity = AssemblyPlaybackSession::capacity_frames;
     extend_window(seek_target * 48 + capacity);
     until([&] { return playback.buffered_frames() == capacity; });
+    {
+        AssemblyMixer cached(growing);
+        cached.seek(seek_target);
+        reference.seek(seek_target);
+        for (int i = 0; i < 2; ++i) {
+            PreparedPcmTiming timing;
+            const auto actual = cached.next({.prepared_pcm_timing = &timing});
+            const auto expected = reference.next();
+            assert(std::equal(actual.begin(), actual.end(), expected.begin()));
+            // The second block straddles the retained PCM boundary and must
+            // read the exact current frame from the WAV, not the old file cursor.
+            assert(timing.retained_bytes == (i == 0 ? actual.size() * 3 : 0));
+        }
+    }
     reference.seek(seek_target);
     std::array<float, AssemblyMixer::block_frames * 2> block{};
     for (std::size_t remaining = 320 * 48; remaining > 0;) {

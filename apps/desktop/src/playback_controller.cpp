@@ -723,7 +723,8 @@ bool PlaybackController::playAssembly(
                 echo::audio::AssemblyPlaybackSession::Mode::Device,
                 std::move(preparingSources),
                 assembly_loudness_target_,
-                assembly_audition_gains_[0]
+                assembly_audition_gains_[0],
+                std::exchange(trace_next_assembly_, false)
             ),
             0
         );
@@ -832,6 +833,40 @@ const echo::audio::AssemblyPlaybackSession* PlaybackController::meteredAssembly(
     return assembly_transition_
                ? assembly_transition_->active().get()
                : dynamic_cast<const echo::audio::AssemblyPlaybackSession*>(current_session_.get());
+}
+
+void PlaybackController::armAssemblyColdTrace() {
+    trace_next_assembly_ = true;
+}
+
+QVariantList PlaybackController::assemblyColdPlaybackTrace() const {
+    const auto* session = meteredAssembly();
+    if (!session)
+        return {};
+    QVariantList trace;
+    for (const auto& block : session->cold_playback_trace()) {
+        trace.push_back(
+            QVariantMap{
+                {QStringLiteral("beginMicros"), static_cast<qint64>(block.begin_micros)},
+                {QStringLiteral("mixMicros"), static_cast<qint64>(block.mix_micros)},
+                {QStringLiteral("mixedMicros"), static_cast<qint64>(block.mixed_micros)},
+                {QStringLiteral("readyMicros"), static_cast<qint64>(block.ready_micros)},
+                {QStringLiteral("firstFrame"), static_cast<qulonglong>(block.first_frame)},
+                {QStringLiteral("frames"), static_cast<qulonglong>(block.frames)},
+                {QStringLiteral("queuedFrames"), static_cast<qulonglong>(block.queued_frames)},
+                {QStringLiteral("waitMicros"), static_cast<qulonglong>(block.source.wait_micros)},
+                {QStringLiteral("longestWaitMicros"),
+                 static_cast<qulonglong>(block.source.longest_wait_micros)},
+                {QStringLiteral("waitedUntilByte"),
+                 static_cast<qulonglong>(block.source.waited_until_byte)},
+                {QStringLiteral("readMicros"), static_cast<qulonglong>(block.source.read_micros)},
+                {QStringLiteral("retainedBytes"),
+                 static_cast<qulonglong>(block.source.retained_bytes)},
+                {QStringLiteral("preparing"), block.preparing},
+            }
+        );
+    }
+    return trace;
 }
 
 void PlaybackController::setAssemblyAuditionGains(float first, float alternate) {

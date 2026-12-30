@@ -188,6 +188,8 @@ class PlaybackController : public QObject {
     Q_INVOKABLE QVariantMap finishAssemblyFaderObservation();
     Q_INVOKABLE bool beginAssemblyDynamicsObservation();
     Q_INVOKABLE QVariantList finishAssemblyDynamicsObservation();
+    Q_INVOKABLE void armAssemblyColdTrace();
+    Q_INVOKABLE QVariantList assemblyColdPlaybackTrace() const;
 
     bool isPlaying() const;
     bool isPaused() const;
@@ -263,4 +265,5 @@ class PlaybackController : public QObject {
     int assembly_loudness_target_ = -2;
     bool assembly_playing_alternate_ = false;
     std::array<float, 2> assembly_audition_gains_{1.0F, 1.0F};
+    bool trace_next_assembly_ = false;
 };

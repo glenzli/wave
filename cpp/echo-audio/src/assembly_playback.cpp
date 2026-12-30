@@ -17,6 +17,10 @@
 #include <thread>
 #include <utility>
 
+#if defined(__APPLE__)
+#include <pthread.h>
+#endif
+
 namespace echo::audio {
 namespace {
 constexpr std::uint64_t kClosed = std::uint64_t{1} << 63;
@@ -71,6 +75,19 @@ class AssemblyPlaybackSession::Impl {
         std::size_t count = 0;
         std::mutex mutex;
     };
+    struct ColdTrace {
+        // Probe only. Publication is append-only so snapshots can run during playback.
+        std::array<AssemblyColdBlock, 1536> blocks{};
+        std::atomic<std::size_t> published{0};
+
+        void append(const AssemblyColdBlock& block) {
+            const auto i = published.load(std::memory_order_relaxed);
+            if (i < blocks.size()) {
+                blocks[i] = block;
+                published.store(i + 1, std::memory_order_release);
+            }
+        }
+    };
 
   public:
     Impl(
@@ -80,7 +97,8 @@ class AssemblyPlaybackSession::Impl {
         Mode mode,
         std::shared_ptr<const std::atomic_bool> preparing_sources,
         int loudness_target,
-        float audition_gain
+        float audition_gain,
+        bool trace_cold_start
     ) :
         track_count_(plan.tracks.size()), bus_count_(plan.buses.size()),
         applied_mix_(assembly_mix_controls(plan)), device_(mode != Mode::Buffered),
@@ -93,7 +111,8 @@ class AssemblyPlaybackSession::Impl {
         audition_gain_(audition_gain), use_guard_(guard), standby_(mode == Mode::StandbyDevice),
         preparing_sources_(std::move(preparing_sources)),
         normal_device_queue_(preferred_device_queue(quantum_, kNominalDeviceBlock)),
-        device_queue_limit_(normal_device_queue_) {
+        device_queue_limit_(normal_device_queue_),
+        cold_trace_(trace_cold_start ? std::make_unique<ColdTrace>() : nullptr) {
         if (mixer_.has_dynamics())
             dynamics_history_ = std::make_unique<DynamicsMeterHistory>();
         if (start_millis > 0) {
@@ -460,11 +479,20 @@ class AssemblyPlaybackSession::Impl {
         return true;
     }
     void produce() {
+#if defined(__APPLE__)
+        // The device drains this queue on a fixed deadline. File preparation
+        // and offline export keep their ordinary scheduling priority.
+        if (device_)
+            pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+#endif
         try {
             std::array<float, AssemblyMixer::block_frames * 2> output{};
             std::array<std::uint64_t, AssemblyMixer::block_frames> positions{};
             std::vector<QueuedDynamics> dynamics;
             while (!stopped_.load()) {
+                AssemblyColdBlock timing;
+                if (cold_trace_)
+                    timing.begin_micros = AssemblyDynamicsTrace::micros();
                 apply_mix();
                 // A seek can arrive between reposition() and a source read.
                 // Keep that read tied to the position it actually represents.
@@ -538,9 +566,22 @@ class AssemblyPlaybackSession::Impl {
                     );
                 std::span<const float> block;
                 try {
-                    block = mixer_.next({.cancelled = [this, generation] {
-                        return stopped_.load() || requested_.load() != generation;
-                    }});
+                    if (cold_trace_) {
+                        timing.first_frame = first;
+                        timing.queued_frames = ring_.available();
+                        timing.preparing = preparing_sources_
+                                           && preparing_sources_->load(std::memory_order_relaxed);
+                        timing.mix_micros = AssemblyDynamicsTrace::micros();
+                    }
+                    block = mixer_.next({
+                        .cancelled =
+                            [this, generation] {
+                                return stopped_.load() || requested_.load() != generation;
+                            },
+                        .prepared_pcm_timing = cold_trace_ ? &timing.source : nullptr,
+                    });
+                    if (cold_trace_)
+                        timing.mixed_micros = AssemblyDynamicsTrace::micros();
                 } catch (const OfflineRenderCancelled&) {
                     continue;
                 }
@@ -580,6 +621,11 @@ class AssemblyPlaybackSession::Impl {
                     trace->publish(first + count);
                 publish_dynamics_meters(mixer_.mix_input_position_frames());
                 ring_.write(output.data(), positions.data(), count);
+                if (cold_trace_) {
+                    timing.ready_micros = AssemblyDynamicsTrace::micros();
+                    timing.frames = count;
+                    cold_trace_->append(timing);
+                }
             }
         } catch (const std::exception& error) {
             std::lock_guard lock(control_);
@@ -628,6 +674,7 @@ class AssemblyPlaybackSession::Impl {
     std::atomic<AssemblyDynamicsTrace*> active_dynamics_trace_{nullptr};
     std::unique_ptr<AssemblyFaderTrace> fader_trace_;
     std::atomic<AssemblyFaderTrace*> active_fader_trace_{nullptr};
+    const std::unique_ptr<ColdTrace> cold_trace_;
     struct AtomicPeak {
         std::atomic<float> left{-70}, right{-70};
     };
@@ -642,7 +689,8 @@ AssemblyPlaybackSession::AssemblyPlaybackSession(
     Mode mode,
     std::shared_ptr<const std::atomic_bool> preparing_sources,
     int loudness_target,
-    float audition_gain
+    float audition_gain,
+    bool trace_cold_start
 ) :
     impl_(
         std::make_unique<Impl>(
@@ -652,7 +700,8 @@ AssemblyPlaybackSession::AssemblyPlaybackSession(
             mode,
             std::move(preparing_sources),
             loudness_target,
-            std::isfinite(audition_gain) ? std::clamp(audition_gain, 0.0F, 1.0F) : 1.0F
+            std::isfinite(audition_gain) ? std::clamp(audition_gain, 0.0F, 1.0F) : 1.0F,
+            trace_cold_start
         )
     ) {}
 AssemblyPlaybackSession::~AssemblyPlaybackSession() = default;
@@ -661,6 +710,13 @@ void AssemblyPlaybackSession::monitor_loudness(int target, bool reset) {
 }
 std::optional<AssemblyLoudnessSnapshot> AssemblyPlaybackSession::program_loudness() const {
     return impl_->program_loudness();
+}
+std::vector<AssemblyColdBlock> AssemblyPlaybackSession::cold_playback_trace() const {
+    const auto& trace = impl_->cold_trace_;
+    if (!trace)
+        return {};
+    const auto end = trace->published.load(std::memory_order_acquire);
+    return {trace->blocks.begin(), trace->blocks.begin() + end};
 }
 void AssemblyPlaybackSession::set_audition_gain(float amplitude) {
     impl_->set_audition_gain(amplitude);

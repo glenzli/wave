@@ -1,5 +1,6 @@
 #pragma once
 #include "echo/audio/assembly.hpp"
+#include "echo/audio/offline_render.hpp"
 #include "echo/audio/playback.hpp"
 #include "echo/audio/playback_stream.hpp"
 #include <atomic>
@@ -16,6 +17,14 @@ struct AssemblyLoudnessSnapshot {
     std::optional<float> short_term_lufs;
     float integrated_lufs = -70.0F;
     float true_peak_dbtp = -70.0F;
+};
+
+struct AssemblyColdBlock {
+    std::int64_t begin_micros = 0, mix_micros = 0, mixed_micros = 0, ready_micros = 0;
+    std::uint64_t first_frame = 0;
+    std::size_t frames = 0, queued_frames = 0;
+    PreparedPcmTiming source;
+    bool preparing = false;
 };
 
 bool use_short_assembly_device_blocks(const AssemblyMixPlan& plan, bool output_guard);
@@ -48,7 +57,8 @@ class AssemblyPlaybackSession final : public PlaybackStream {
         Mode mode = Mode::Buffered,
         std::shared_ptr<const std::atomic_bool> preparing_sources = {},
         int loudness_target = kAssemblyLoudnessOff,
-        float audition_gain = 1.0F
+        float audition_gain = 1.0F,
+        bool trace_cold_start = false
     );
     ~AssemblyPlaybackSession() override;
     AssemblyPlaybackSession(const AssemblyPlaybackSession&) = delete;
@@ -72,6 +82,7 @@ class AssemblyPlaybackSession final : public PlaybackStream {
     [[nodiscard]] std::optional<float> dynamics_gain_db(AssemblyInsertAddress address) const;
     void monitor_loudness(int target, bool reset = false);
     [[nodiscard]] std::optional<AssemblyLoudnessSnapshot> program_loudness() const;
+    std::vector<AssemblyColdBlock> cold_playback_trace() const;
     void set_audition_gain(float amplitude);
     bool begin_dynamics_observation();
     std::vector<AssemblyDynamicsTiming> finish_dynamics_observation();

@@ -5,6 +5,7 @@
 #include <condition_variable>
 #include <mutex>
 #include <string>
+#include <vector>
 
 namespace echo::audio {
 
@@ -17,6 +18,11 @@ class PreparedPcmSource {
 
     void publish_bytes(std::uint64_t size);
     void publish_window(std::uint64_t begin, std::uint64_t end);
+    // Configure before handing the source to the decoder and mixer workers.
+    // Only encoded bytes in this range are retained as the writer emits them.
+    void retain_startup_frames(std::uint64_t first, std::uint64_t count);
+    void retain_bytes(std::uint64_t offset, std::span<const std::byte> bytes);
+    bool copy_retained_bytes(std::uint64_t offset, std::span<std::byte> output) const;
     void finish(std::string cached_path = {});
     void fail();
 
@@ -38,6 +44,9 @@ class PreparedPcmSource {
     std::uint64_t available_bytes_ = 0;
     std::uint64_t window_begin_ = 0;
     std::uint64_t window_end_ = 0;
+    std::uint64_t retained_begin_ = 0;
+    std::uint64_t retained_end_ = 0;
+    std::vector<std::byte> retained_;
     mutable std::uint64_t next_notification_byte_ = 0;
     bool finished_ = false;
     bool failed_ = false;

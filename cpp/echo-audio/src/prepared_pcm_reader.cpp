@@ -10,6 +10,14 @@
 namespace echo::audio {
 namespace {
 constexpr unsigned kHeaderBytes = 44;
+constexpr unsigned kPcm24FrameBytes = 6;
+using Clock = std::chrono::steady_clock;
+
+std::uint64_t micros_since(Clock::time_point start) {
+    return static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - start).count()
+    );
+}
 
 std::uint32_t little(const unsigned char* value, unsigned size) {
     std::uint32_t result = 0;
@@ -25,6 +33,41 @@ PreparedPcmSource::PreparedPcmSource(std::string staging_path) :
 PreparedPcmSource::~PreparedPcmSource() {
     std::error_code ignored;
     std::filesystem::remove(staging_path_, ignored);
+}
+
+void PreparedPcmSource::retain_startup_frames(std::uint64_t first, std::uint64_t count) {
+    retained_begin_ = kHeaderBytes + first * kPcm24FrameBytes;
+    retained_end_ = retained_begin_ + count * kPcm24FrameBytes;
+}
+
+void PreparedPcmSource::retain_bytes(std::uint64_t offset, std::span<const std::byte> bytes) {
+    const auto end = std::min(offset + bytes.size(), retained_end_);
+    if (offset >= retained_end_ || end <= retained_begin_)
+        return;
+    const std::lock_guard lock(mutex_);
+    const auto next = retained_begin_ + retained_.size();
+    if (offset > next || end <= next)
+        return;
+    // The near-cue window and sequential spool may write the same PCM.
+    // A later write only extends the contiguous retained bytes.
+    const auto slice = bytes.subspan(next - offset, end - next);
+    if (retained_.empty())
+        retained_.reserve(retained_end_ - retained_begin_);
+    retained_.insert(retained_.end(), slice.begin(), slice.end());
+}
+
+bool PreparedPcmSource::copy_retained_bytes(
+    std::uint64_t offset,
+    std::span<std::byte> output
+) const {
+    if (offset < retained_begin_ || offset + output.size() > retained_end_)
+        return false;
+    const std::lock_guard lock(mutex_);
+    const auto index = offset - retained_begin_;
+    if (index + output.size() > retained_.size())
+        return false;
+    std::copy_n(retained_.data() + index, output.size(), output.data());
+    return true;
 }
 
 void PreparedPcmSource::publish_bytes(std::uint64_t size) {
@@ -90,12 +133,23 @@ void PreparedPcmSource::wait_for_bytes(
     const auto ready = [&] {
         return end <= available_bytes_ || (begin >= window_begin_ && end <= window_end_);
     };
+    const auto timing = callbacks.prepared_pcm_timing;
+    const auto waiting = timing && !ready() && !finished_;
+    const auto start = waiting ? Clock::now() : Clock::time_point{};
     while (!ready() && !finished_ && !cancelled()) {
         // A far seek may wait through thousands of writes. Wake readers when
         // the earliest requested byte arrives, while still checking cancellation.
         if (next_notification_byte_ == 0 || end < next_notification_byte_)
             next_notification_byte_ = end;
         changed_.wait_for(lock, std::chrono::milliseconds(10));
+    }
+    if (waiting) {
+        const auto elapsed = micros_since(start);
+        timing->wait_micros += elapsed;
+        if (elapsed > timing->longest_wait_micros) {
+            timing->longest_wait_micros = elapsed;
+            timing->waited_until_byte = end;
+        }
     }
     if (cancelled())
         throw OfflineRenderCancelled();
@@ -159,14 +213,15 @@ PreparedPcmReader::PreparedPcmReader(
     std::shared_ptr<const PreparedPcmSource> preparing_source
 ) :
     preparing_source_(std::move(preparing_source)), input_(std::move(input)),
-    frames_(bytes / (2 * sample_bytes)), sample_bytes_(sample_bytes) {
-    seek(0);
-}
+    frames_(bytes / (2 * sample_bytes)), sample_bytes_(sample_bytes) {}
 
 void PreparedPcmReader::seek(std::uint64_t frame) {
     cursor_ = std::min(frame, frames_);
+}
+
+void PreparedPcmReader::seek_input(std::uint64_t offset) {
     input_.clear();
-    input_.seekg(static_cast<std::streamoff>(kHeaderBytes + cursor_ * 2 * sample_bytes_));
+    input_.seekg(static_cast<std::streamoff>(offset));
     if (!input_)
         throw std::runtime_error("cannot seek prepared PCM source");
 }
@@ -179,31 +234,40 @@ PreparedPcmReader::read(std::span<float> stereo, const OfflineRenderCallbacks& c
     if (frames == 0)
         return 0;
     const auto count = frames * 2 * sample_bytes_;
-    if (preparing_source_)
-        preparing_source_->wait_for_bytes(
-            kHeaderBytes + cursor_ * 2 * sample_bytes_,
-            kHeaderBytes + (cursor_ + frames) * 2 * sample_bytes_,
-            callbacks
+    const auto offset = kHeaderBytes + cursor_ * 2 * sample_bytes_;
+    const auto timing = callbacks.prepared_pcm_timing;
+    bool retained = false;
+    if (preparing_source_) {
+        preparing_source_->wait_for_bytes(offset, offset + count, callbacks);
+        retained = preparing_source_->copy_retained_bytes(
+            offset,
+            std::as_writable_bytes(std::span(bytes_).first(count))
         );
-    auto* destination = reinterpret_cast<char*>(bytes_.data());
-    const auto requested = static_cast<std::streamsize>(count);
-    if (!input_.read(destination, requested) && preparing_source_) {
-        // stdio can retain an EOF from read-ahead before the writer published
-        // this block. Reposition on the same inode and retry the exact range.
-        seek(cursor_);
-        input_.read(destination, requested);
     }
-    if (!input_) {
-        std::string message = "cannot read prepared PCM source at frame " + std::to_string(cursor_)
-                              + " (expected " + std::to_string(count) + " bytes, read "
-                              + std::to_string(input_.gcount()) + ")";
-        if (preparing_source_) {
-            std::error_code error;
-            const auto size = std::filesystem::file_size(preparing_source_->staging_path(), error);
-            if (!error)
-                message += "; growing source has " + std::to_string(size) + " bytes";
+    if (retained) {
+        if (timing)
+            timing->retained_bytes += count;
+    } else {
+        const auto start = timing ? Clock::now() : Clock::time_point{};
+        if (input_offset_ != offset)
+            seek_input(offset);
+        auto* destination = reinterpret_cast<char*>(bytes_.data());
+        const auto requested = static_cast<std::streamsize>(count);
+        if (!input_.read(destination, requested) && preparing_source_) {
+            // Retry at the exact published offset if stdio retained an earlier EOF.
+            seek_input(offset);
+            input_.read(destination, requested);
         }
-        throw std::runtime_error(message);
+        if (timing)
+            timing->read_micros += micros_since(start);
+        if (!input_) {
+            throw std::runtime_error(
+                "cannot read prepared PCM source at frame " + std::to_string(cursor_)
+                + " (expected " + std::to_string(count) + " bytes, read "
+                + std::to_string(input_.gcount()) + ")"
+            );
+        }
+        input_offset_ = offset + count;
     }
     const std::uint32_t sign = 1U << (sample_bytes_ * 8 - 1);
     const float scale = 1.0F / static_cast<float>(sign);

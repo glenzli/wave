@@ -70,6 +70,8 @@ struct AssemblyJob {
 
 constexpr std::uint64_t first_buffer_millis = 250;
 constexpr std::uint64_t startup_lookahead_millis = 8000;
+// 24 MiB per cold mix at 48 kHz stereo PCM24, spent in playback-deadline order.
+constexpr std::uint64_t startup_resident_frames = (24 * 1024 * 1024) / 6;
 
 std::uint64_t
 preparation_context_start(const echo::audio::AssemblyMixPlan& plan, std::uint64_t play_millis) {
@@ -89,6 +91,7 @@ void attach_preparing_sources(AssemblyJob& job, std::uint64_t first_play_millis)
     // can reach while longer sources are still being prepared.
     QSet<QString> primary_sources, initial_sources;
     QHash<QString, std::uint64_t> source_deadlines, startup_source_frames;
+    QHash<QString, std::pair<std::uint64_t, std::uint64_t>> resident_ranges;
     job.for_each_plan([&](auto& plan) {
         const auto context = preparation_context_start(plan, first_play_millis);
         for (auto& track : plan.tracks) {
@@ -100,6 +103,19 @@ void attach_preparing_sources(AssemblyJob& job, std::uint64_t first_play_millis)
                 if (end <= context)
                     continue;
                 const auto deadline = std::max(first_play_millis, clip.timeline_start_millis);
+                const auto audible_end =
+                    std::min(end, first_play_millis + startup_lookahead_millis);
+                if (!job.alternate && deadline < audible_end) {
+                    const auto first =
+                        clip.source_start_millis + deadline - clip.timeline_start_millis;
+                    const auto last = first + audible_end - deadline;
+                    if (auto range = resident_ranges.find(path); range != resident_ranges.end()) {
+                        range->first = std::min(range->first, first);
+                        range->second = std::max(range->second, last);
+                    } else {
+                        resident_ranges.insert(path, {first, last});
+                    }
+                }
                 const auto existing = source_deadlines.constFind(path);
                 if (existing == source_deadlines.cend() || deadline < *existing)
                     source_deadlines.insert(path, deadline);
@@ -147,6 +163,16 @@ void attach_preparing_sources(AssemblyJob& job, std::uint64_t first_play_millis)
         return deadline(a) < deadline(b);
     });
     job.initial_source_count = static_cast<std::size_t>(first_nonurgent - job.sources.begin());
+    auto remaining = startup_resident_frames;
+    for (auto it = job.sources.begin(); it != first_nonurgent && remaining > 0; ++it) {
+        const auto range = resident_ranges.constFind(it->prepared_path);
+        if (range == resident_ranges.cend())
+            continue;
+        const auto length = std::min(startup_lookahead_millis, range->second - range->first);
+        const auto frames = std::min(remaining, length * 48);
+        it->preparing_source->retain_startup_frames(range->first * 48, frames);
+        remaining -= frames;
+    }
 }
 
 void discard_source_preparation(const AssemblyJob& job, const QString& preparation_root) {

@@ -9,6 +9,8 @@ Item {
     required property string phase
     readonly property bool longProject: phase.startsWith("mix-loudness-long")
     readonly property bool monitorEnabled: !phase.endsWith("-off")
+    readonly property bool backgroundDelivery: phase.includes("-parallel")
+    readonly property var delivery: assembly.deliveryDialog.exporter
     readonly property int cue: longProject ? 1351200 : 10500
     readonly property int end: longProject ? cue + 6500 : 17500
     property int stage: 0
@@ -41,6 +43,8 @@ Item {
     function play() {
         player.armFirstDeviceReadTiming(cue * 48);
         player.armAuditionContinuityCheck(cue * 48);
+        player.armAssemblyColdTrace();
+        report.pressedMicros = player.sourceGainObservationMicros();
         pressedAt = Date.now();
         click(assembly, "assemblyPreviewButton");
     }
@@ -71,6 +75,13 @@ Item {
     function deliver(revision, name) {
         soundAssemblyController.exportAssembly(revision, "file://" + fixtureRoot + "/" + name, cue, end);
     }
+    function startBackgroundDelivery() {
+        require(shell.exportAudio(), "the normal delivery dialog did not open");
+        const dialog = assembly.deliveryDialog;
+        require(dialog.applyPreset("package"), "the aligned stem preset is unavailable");
+        dialog.destination = "file://" + fixtureRoot + "/delivery";
+        require(dialog.requestExport() && delivery.exporting, "stem delivery did not start");
+    }
 
     function step() {
         require(!independentEditor.errorText && !assembly.errorText && !player.errorText
@@ -93,6 +104,11 @@ Item {
             if (monitorEnabled) click(panel, "mixerLoudnessToggle");
             if (longProject) {
                 assembly.seekTo(cue);
+                if (backgroundDelivery) {
+                    startBackgroundDelivery();
+                    stage = 21;
+                    return;
+                }
                 play();
                 stage = 20;
                 return;
@@ -206,15 +222,41 @@ Item {
             reportJson = JSON.stringify({ok: true, facts: report});
             return;
         case 20:
+            require(!backgroundDelivery || delivery.exporting,
+                delivery.errorText || "the parallel stem delivery stopped before playback completed");
+            if (backgroundDelivery && player.firstDeviceReadWallMillis() && report.exportProgressAtDevice === undefined)
+                report.exportProgressAtDevice = delivery.progress;
             if (!player.firstDeviceReadWallMillis() || player.position < end) return;
             require(player.firstDeviceReadStartFrame() === cue * 48, "long project started at the wrong frame");
             report.device = player.finishAuditionContinuityCheck();
             require(report.device.max_frame_delta === 0, "the long playback cursor jumped");
+            report.firstDeviceFrame = player.firstDeviceReadStartFrame();
             report.firstDeviceMillis = player.firstDeviceReadWallMillis() - pressedAt;
             report.monitor = copyReading(player.assemblyLoudness);
             require(monitorEnabled ? Number.isFinite(report.monitor.shortTermLufs)
                 : !report.monitor.measuredFrames, "wrong long-project metering state");
+            report.blocks = player.assemblyColdPlaybackTrace();
+            require(report.blocks.length > 0 && report.blocks[0].firstFrame === cue * 48,
+                "missing cold-play producer trace");
             assembly.stopTransport();
+            if (backgroundDelivery) {
+                report.exportProgressEnd = delivery.progress;
+                delivery.cancel();
+                stage = 22;
+                return;
+            }
+            reportJson = JSON.stringify({ok: true, facts: report});
+            return;
+        case 21:
+            if (assembly.deliveryDialog.visible) return;
+            report.exportProgressStart = delivery.progress;
+            play();
+            stage = 20;
+            return;
+        case 22:
+            if (delivery.exporting || delivery.running) return;
+            require(!delivery.hasResult && !delivery.errorText,
+                delivery.errorText || "the timing probe published a cancelled stem package");
             reportJson = JSON.stringify({ok: true, facts: report});
             return;
         }

@@ -7,6 +7,18 @@
 #include <optional>
 
 namespace echo::audio {
+
+inline constexpr int kAssemblyLoudnessOff = -2;
+inline constexpr int kAssemblyLoudnessMaster = -1;
+
+struct AssemblyLoudnessSnapshot {
+    std::uint64_t measured_frames = 0;
+    std::optional<float> short_term_lufs;
+    float integrated_lufs = -70.0F;
+    float true_peak_dbtp = -70.0F;
+};
+
+bool use_short_assembly_device_blocks(const AssemblyMixPlan& plan, bool output_guard);
 struct AssemblyFaderObservation {
     SourceGainObservation track;
     SourceGainObservation bus;
@@ -34,7 +46,9 @@ class AssemblyPlaybackSession final : public PlaybackStream {
         bool apply_output_guard = true,
         std::uint64_t start_millis = 0,
         Mode mode = Mode::Buffered,
-        std::shared_ptr<const std::atomic_bool> preparing_sources = {}
+        std::shared_ptr<const std::atomic_bool> preparing_sources = {},
+        int loudness_target = kAssemblyLoudnessOff,
+        float audition_gain = 1.0F
     );
     ~AssemblyPlaybackSession() override;
     AssemblyPlaybackSession(const AssemblyPlaybackSession&) = delete;
@@ -56,6 +70,9 @@ class AssemblyPlaybackSession final : public PlaybackStream {
     bool update_mix(const AssemblyMixControls& controls);
     bool update_dynamics(const AssemblyDynamicsEdit& edit);
     [[nodiscard]] std::optional<float> dynamics_gain_db(AssemblyInsertAddress address) const;
+    void monitor_loudness(int target, bool reset = false);
+    [[nodiscard]] std::optional<AssemblyLoudnessSnapshot> program_loudness() const;
+    void set_audition_gain(float amplitude);
     bool begin_dynamics_observation();
     std::vector<AssemblyDynamicsTiming> finish_dynamics_observation();
     bool begin_fader_observation(std::size_t track, std::size_t bus);

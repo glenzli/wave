@@ -27,6 +27,9 @@ class AssemblyMixer {
     bool update_dynamics(const AssemblyDynamicsEdit& edit);
     [[nodiscard]] bool has_dynamics() const;
     [[nodiscard]] AssemblyDynamicsMeters dynamics_meters() const;
+    // Optional post-fader bus tap for the same frames returned by next().
+    void set_monitor_bus(std::optional<std::size_t> bus);
+    std::span<const float> monitored_bus_samples() const;
     AssemblyTrackPeaks track_peaks() const;
     std::uint64_t frame_count() const;
     std::uint64_t position_frames() const;

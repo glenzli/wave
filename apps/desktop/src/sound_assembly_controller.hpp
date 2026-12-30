@@ -18,6 +18,7 @@
 
 class DesktopBackend;
 class PlaybackController;
+class AssemblyAuditionLoudness;
 
 class SoundAssemblyController : public QObject {
     Q_OBJECT
@@ -35,6 +36,8 @@ class SoundAssemblyController : public QObject {
     Q_PROPERTY(int stemCount READ stemCount NOTIFY stateChanged)
     Q_PROPERTY(qreal integratedLufs READ integratedLufs NOTIFY stateChanged)
     Q_PROPERTY(qreal truePeakDbtp READ truePeakDbtp NOTIFY stateChanged)
+    Q_PROPERTY(bool canMatchAuditionLoudness READ canMatchAuditionLoudness NOTIFY stateChanged)
+    Q_PROPERTY(QVariantMap auditionLoudness READ auditionLoudness NOTIFY auditionLoudnessChanged)
     Q_PROPERTY(QString errorText READ errorText NOTIFY stateChanged)
     Q_PROPERTY(int trackLimit READ trackLimit CONSTANT)
     Q_PROPERTY(int clipLimit READ clipLimit CONSTANT)
@@ -118,6 +121,10 @@ class SoundAssemblyController : public QObject {
     Q_INVOKABLE bool playPreview(qint64 startMillis = 0);
     Q_INVOKABLE bool switchHandoffPreview(bool alternate);
     Q_INVOKABLE void closeHandoffPreview();
+    Q_INVOKABLE void matchAuditionLoudness();
+    Q_INVOKABLE void clearAuditionLoudness();
+    bool canMatchAuditionLoudness() const;
+    QVariantMap auditionLoudness() const;
     Q_INVOKABLE bool updatePreviewMix(const QVariantMap& revision, bool updatePlayback);
     Q_INVOKABLE bool previewFaderGain(const QString& stripId, bool bus, int centibels);
     Q_INVOKABLE bool editPreviewDynamics(
@@ -175,6 +182,7 @@ class SoundAssemblyController : public QObject {
   signals:
     void stateChanged();
     void progressChanged();
+    void auditionLoudnessChanged();
     void previewImpactMeasured(const QVariantMap& impact);
     void memorySaved(const QString& assemblyId);
 
@@ -241,4 +249,5 @@ class SoundAssemblyController : public QObject {
     qreal integrated_lufs_ = -70.0;
     qreal true_peak_dbtp_ = -70.0;
     QString error_text_;
+    std::unique_ptr<AssemblyAuditionLoudness> audition_loudness_;
 };

@@ -78,6 +78,22 @@ TestCase {
     function cleanup() {
         findChild(mixer, "effectCatalogPopup").close();
         modelWorkspace.stopInsertAudition();
+        mixer.loudnessOpen = false;
+    }
+
+    function test_loudness_source_follows_the_mixer_bus_or_master() {
+        compare(mixer.loudnessTarget, -2);
+        const toggle = findChild(mixer, "mixerLoudnessToggle");
+        mouseClick(toggle);
+        compare(mixer.loudnessTarget, -1);
+        mixer.showBuses = true;
+        compare(mixer.loudnessTarget, 0);
+        const picker = findChild(mixer, "mixerLoudnessTarget");
+        picker.activated(1);
+        compare(mixer.loudnessTarget, -1);
+        mouseClick(toggle);
+        compare(mixer.loudnessTarget, -2);
+        picker.activated(0);
     }
 
     function searchFor(text) {

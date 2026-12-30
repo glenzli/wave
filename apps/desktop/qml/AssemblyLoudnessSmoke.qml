@@ -1,0 +1,236 @@
+//! Native bus loudness, matched comparison and long-project continuity.
+import QtQuick
+
+Item {
+    id: smoke
+    required property var shell
+    required property var assembly
+    required property string fixtureRoot
+    required property string phase
+    readonly property bool longProject: phase.startsWith("mix-loudness-long")
+    readonly property bool monitorEnabled: !phase.endsWith("-off")
+    readonly property int cue: longProject ? 1351200 : 10500
+    readonly property int end: longProject ? cue + 6500 : 17500
+    property int stage: 0
+    property int ticks: 0
+    property int busIndex: -1
+    property int slot: -1
+    property double pressedAt: 0
+    property double matchRequestedAt: 0
+    property var panel: null
+    property var wetRevision: null
+    property var report: ({switches: []})
+    property string reportJson: ""
+
+    function require(condition, message) {
+        if (!condition) throw new Error(message);
+    }
+    function find(item, name) {
+        if (item.objectName === name) return item;
+        for (const child of item.children || []) {
+            const found = find(child, name);
+            if (found) return found;
+        }
+        return null;
+    }
+    function click(parent, name) {
+        const control = find(parent, name);
+        require(control?.visible && control.enabled, "missing action " + name);
+        control.clicked();
+    }
+    function play() {
+        player.armFirstDeviceReadTiming(cue * 48);
+        player.armAuditionContinuityCheck(cue * 48);
+        pressedAt = Date.now();
+        click(assembly, "assemblyPreviewButton");
+    }
+    function playSelection() {
+        assembly.selectTimeRange(cue, end);
+        player.armFirstDeviceReadTiming(0);
+        player.armAuditionContinuityCheck(0);
+        click(assembly, "assemblyPreviewButton");
+    }
+    function deviceContinuity(transport) {
+        const detail = transport.finishAuditionContinuityCheck();
+        require(detail.missing_frames === 0 && detail.max_frame_delta === 0, "device audio lost or skipped frames");
+        return detail;
+    }
+    function completeLoudness() {
+        const meter = player.assemblyLoudness;
+        if (meter.measuredFrames !== (end - cue) * 48)
+            return null;
+        require(player.firstDeviceReadStartFrame() === 0 && Number.isFinite(meter.shortTermLufs),
+            "the full selection was not measured");
+        deviceContinuity(player);
+        return copyReading(meter);
+    }
+    function copyReading(reading) {
+        return {measuredFrames: reading.measuredFrames, shortTermLufs: reading.shortTermLufs,
+            integratedLufs: reading.integratedLufs, truePeakDbtp: reading.truePeakDbtp};
+    }
+    function deliver(revision, name) {
+        soundAssemblyController.exportAssembly(revision, "file://" + fixtureRoot + "/" + name, cue, end);
+    }
+
+    function step() {
+        require(!independentEditor.errorText && !assembly.errorText && !player.errorText
+            && !materialPlayer.errorText && !soundAssemblyController.errorText,
+            independentEditor.errorText || assembly.errorText || player.errorText
+            || materialPlayer.errorText || soundAssemblyController.errorText);
+        switch (stage) {
+        case 0:
+            if (independentEditor.busy || !shell.ready || shell.assets.length < 2) return;
+            shell.showMultitrack();
+            require(assembly.durationMillis === (longProject ? 2700000 : 19000)
+                && assembly.tracks.length === (longProject ? 12 : 2)
+                && assembly.totalClipCount() === (longProject ? 344 : 2), "incorrect fixture");
+            report.geometry = {millis: assembly.durationMillis, tracks: assembly.tracks.length,
+                clips: assembly.totalClipCount()};
+            assembly.openTrackMixer(0);
+            panel = find(assembly, "assemblyMixInspector");
+            require(panel, "mix inspector unavailable");
+            player.volume = materialPlayer.volume = 0.12;
+            if (monitorEnabled) click(panel, "mixerLoudnessToggle");
+            if (longProject) {
+                assembly.seekTo(cue);
+                play();
+                stage = 20;
+                return;
+            }
+            panel.showBuses = true;
+            busIndex = assembly.buses.findIndex(bus => bus.name === "Music bus");
+            require(busIndex >= 0, "the music bus was not found");
+            panel.busId = assembly.buses[busIndex].id;
+            slot = assembly.buses[busIndex].inserts.length;
+            // A clearly louder effect makes the gain bias measurable in this fixture.
+            panel.addInsert("compressor");
+            panel.editInsert(slot, "makeupCentibels", 900);
+            require(panel.loudnessTarget === busIndex, "the mixer did not arm the selected bus");
+            playSelection();
+            stage = 1;
+            return;
+        case 1: {
+            const value = completeLoudness();
+            if (!value) return;
+            report.bus = value;
+            find(panel, "mixerLoudnessTarget").activated(1);
+            require(panel.loudnessTarget === -1, "the master meter did not arm");
+            playSelection();
+            stage = 2;
+            return;
+        }
+        case 2: {
+            const value = completeLoudness();
+            if (!value) return;
+            report.master = value;
+            wetRevision = assembly.saveRevision();
+            require(wetRevision, "could not pin the mix revision");
+            soundAssemblyController.exportOptions = {format: "wav_pcm24", sampleRate: 48000, channels: 2};
+            deliver(wetRevision, "Wet mix.wav");
+            stage = 3;
+            return;
+        }
+        case 3:
+            if (soundAssemblyController.running) return;
+            require(soundAssemblyController.hasResult, "wet mix export failed");
+            report.wet = {lufs: soundAssemblyController.integratedLufs, dbtp: soundAssemblyController.truePeakDbtp};
+            soundAssemblyController.exportStems(wetRevision, "file://" + fixtureRoot, true, cue, end);
+            stage = 4;
+            return;
+        case 4:
+            if (soundAssemblyController.running) return;
+            require(soundAssemblyController.hasResult, "bus delivery failed");
+            report.stemPath = soundAssemblyController.outputPath;
+            assembly.seekTo(cue);
+            panel.openInsert = slot;
+            click(panel, "mixerInsertAuditionA-" + slot);
+            stage = 5;
+            return;
+        case 5:
+            if (assembly.insertAuditionRole !== "original" || materialPlayer.firstDeviceReadStartFrame() < 0
+                || !assembly.canMatchInsertLoudness) return;
+            require(materialPlayer.firstDeviceReadStartFrame() === 0, "comparison started at the wrong frame");
+            matchRequestedAt = Date.now();
+            click(panel, "mixerMatchLoudness-" + slot);
+            stage = 6;
+            return;
+        case 6: {
+            const match = assembly.insertLoudnessMatch;
+            if (match.measuring) return;
+            require(match.available && match.startMillis === cue && match.endMillis === end
+                && match.firstTrimDb === 0 && match.alternateTrimDb < -0.5
+                && Math.abs((match.firstLufs + match.firstTrimDb) - (match.alternateLufs + match.alternateTrimDb)) <= 0.1,
+                "the comparison was not measured and matched");
+            report.match = match;
+            report.matchMillis = Date.now() - matchRequestedAt;
+            materialPlayer.armAuditionContinuityCheck();
+            click(panel, "mixerInsertAuditionB-" + slot);
+            stage = 7;
+            return;
+        }
+        case 7:
+            if (assembly.insertAuditionRole !== "candidate") return;
+            report.switches.push(deviceContinuity(materialPlayer));
+            stage = 14;
+            return;
+        case 14:
+            require(materialPlayer.position < end - cue - 1200, "the live meter stopped updating after the handoff");
+            if (!Number.isFinite(materialPlayer.assemblyLoudness.shortTermLufs)) return;
+            report.candidateMeter = copyReading(materialPlayer.assemblyLoudness);
+            shell.independentSmokeCapturePath = fixtureRoot + "/Loudness.png";
+            stage = 8;
+            return;
+        case 8:
+            if (!shell.independentSmokeCaptureSucceeded) return;
+            materialPlayer.armAuditionContinuityCheck();
+            click(panel, "mixerInsertAuditionA-" + slot);
+            stage = 9;
+            return;
+        case 9: {
+            if (assembly.insertAuditionRole !== "original") return;
+            report.switches.push(deviceContinuity(materialPlayer));
+            require(report.switches.every(item => item.switches === 1), "comparison restarted instead of switching");
+            assembly.stopInsertAudition();
+            require(!assembly.insertLoudnessMatch.available, "stale match after stopping");
+            const bus = wetRevision.buses[busIndex];
+            const dry = assembly.documentWithInsert(wetRevision, {bus: true, stripId: bus.id, slot},
+                Object.assign({}, bus.inserts[slot], {enabled: false}));
+            deliver(dry, "Dry mix.wav");
+            stage = 10;
+            return;
+        }
+        case 10:
+            if (soundAssemblyController.running) return;
+            require(soundAssemblyController.hasResult, "dry mix export failed");
+            report.dry = {lufs: soundAssemblyController.integratedLufs, dbtp: soundAssemblyController.truePeakDbtp};
+            reportJson = JSON.stringify({ok: true, facts: report});
+            return;
+        case 20:
+            if (!player.firstDeviceReadWallMillis() || player.position < end) return;
+            require(player.firstDeviceReadStartFrame() === cue * 48, "long project started at the wrong frame");
+            report.device = player.finishAuditionContinuityCheck();
+            require(report.device.max_frame_delta === 0, "the long playback cursor jumped");
+            report.firstDeviceMillis = player.firstDeviceReadWallMillis() - pressedAt;
+            report.monitor = copyReading(player.assemblyLoudness);
+            require(monitorEnabled ? Number.isFinite(report.monitor.shortTermLufs)
+                : !report.monitor.measuredFrames, "wrong long-project metering state");
+            assembly.stopTransport();
+            reportJson = JSON.stringify({ok: true, facts: report});
+            return;
+        }
+    }
+
+    Timer {
+        interval: 24
+        repeat: true
+        running: smoke.fixtureRoot.length > 0 && !smoke.reportJson
+        onTriggered: {
+            try {
+                if (++smoke.ticks > 7500) throw new Error("Mix loudness validation timed out");
+                smoke.step();
+            } catch (error) {
+                smoke.reportJson = JSON.stringify({ok: false, stage: smoke.stage, error: String(error), facts: smoke.report});
+            }
+        }
+    }
+}

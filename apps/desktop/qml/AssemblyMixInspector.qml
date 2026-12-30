@@ -13,6 +13,8 @@ Rectangle {
     property string trackId: ""
     property string busId: ""
     property int openInsert: -1
+    property bool loudnessOpen: false
+    readonly property int loudnessTarget: loudness.target
     readonly property int trackIndex: Math.max(0, workspace.tracks.findIndex(track => track.id === trackId))
     readonly property int busIndex: Math.max(0, workspace.buses.findIndex(bus => bus.id === busId))
     readonly property var track: workspace.tracks[trackIndex] || null
@@ -294,6 +296,14 @@ Rectangle {
             Layout.leftMargin: Theme.spaceMd
             Layout.rightMargin: Theme.spaceSm
             Heading { text: qsTr("Mixer") }
+            EchoButton {
+                objectName: "mixerLoudnessToggle"
+                compact: true
+                ghost: true
+                text: qsTr("Loudness")
+                selected: panel.loudnessOpen
+                onClicked: panel.loudnessOpen = !panel.loudnessOpen
+            }
             EchoSegmentedControl {
                 model: [qsTr("Track"), qsTr("Buses")]
                 currentIndex: panel.showBuses ? 1 : 0
@@ -356,6 +366,17 @@ Rectangle {
         }
 
         Divider {}
+
+        AssemblyLoudnessPanel {
+            id: loudness
+            visible: panel.visible && panel.loudnessOpen
+            Layout.fillWidth: true
+            Layout.margins: Theme.spaceSm
+            reading: panel.workspace.mixMeterPlayer?.assemblyLoudness
+            busIndex: panel.showBuses && panel.strip ? panel.busIndex : -1
+            busName: panel.strip?.name || ""
+            onResetRequested: panel.workspace.syncMixLoudness(true)
+        }
 
         ScrollView {
             id: scroll
@@ -646,6 +667,37 @@ Rectangle {
                                     text: qsTr("Preparing comparison…")
                                     font.pixelSize: Theme.fontMeta
                                     color: Theme.textSecondary
+                                }
+
+                                RowLayout {
+                                    visible: insertRow.expanded && insertRow.comparing
+                                    Layout.fillWidth: true
+                                    readonly property var match: panel.workspace.insertLoudnessMatch || ({})
+                                    id: matchRow
+                                    EchoButton {
+                                        objectName: "mixerMatchLoudness-" + insertRow.index
+                                        compact: true
+                                        ghost: true
+                                        text: qsTr("Match loudness")
+                                        selected: !!matchRow.match.measuring || !!matchRow.match.available
+                                        enabled: selected || !!panel.workspace.canMatchInsertLoudness
+                                        onClicked: panel.workspace.toggleInsertLoudnessMatch()
+                                    }
+                                    Text {
+                                        Layout.fillWidth: true
+                                        color: Theme.textSecondary
+                                        font.pixelSize: Theme.fontMeta
+                                        wrapMode: Text.WordWrap
+                                        text: {
+                                            const match = matchRow.match;
+                                            if (match.measuring) return qsTr("Measuring the same interval…");
+                                            if (match.available === false) return qsTr("This interval could not be matched.");
+                                            if (!match.available) return "";
+                                            const a = panel.workspace.insertAuditionFirstIsA ? match.firstTrimDb : match.alternateTrimDb;
+                                            const b = panel.workspace.insertAuditionFirstIsA ? match.alternateTrimDb : match.firstTrimDb;
+                                            return qsTr("Audition trim · A %1 dB · B %2 dB").arg(a.toFixed(1)).arg(b.toFixed(1));
+                                        }
+                                    }
                                 }
 
                                 RowLayout {

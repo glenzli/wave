@@ -1,6 +1,7 @@
 #include "echo/audio/assembly_playback.hpp"
 #include "assembly_dynamics_trace.hpp"
 #include "assembly_fader_trace.hpp"
+#include "assembly_loudness_monitor.hpp"
 #include "echo/audio/assembly_mixer.hpp"
 #include "echo/audio/loudness_meter.hpp"
 #include "echo/audio/output_guard.hpp"
@@ -9,6 +10,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <mutex>
 #include <optional>
@@ -23,6 +25,8 @@ constexpr std::size_t kMinDeviceReserve = 2048;
 constexpr std::size_t kInitialDeviceReserve = 4096;
 constexpr std::size_t kPreparingDeviceReserve = 10240;
 constexpr std::size_t kNominalDeviceBlock = 512;
+// The ring can stay below its refill limit after a handoff at a partial block.
+constexpr std::size_t kProgramMeterReserve = 2 * kNominalDeviceBlock;
 constexpr unsigned kRecoveredReads = 6;
 
 std::size_t preferred_device_queue(std::size_t quantum, std::size_t device_block) {
@@ -32,9 +36,9 @@ std::size_t preferred_device_queue(std::size_t quantum, std::size_t device_block
     );
 }
 
-bool use_short_blocks(const AssemblyMixPlan& plan, bool guard, AssemblyPlaybackSession::Mode mode) {
-    if (mode == AssemblyPlaybackSession::Mode::Buffered)
-        return false;
+} // namespace
+
+bool use_short_assembly_device_blocks(const AssemblyMixPlan& plan, bool guard) {
     if (!guard || (plan.limiter_enabled && plan.limiter_ceiling_centibels <= -5))
         return true;
     // Live inserts must respond on device blocks even when the project limiter
@@ -52,7 +56,6 @@ bool use_short_blocks(const AssemblyMixPlan& plan, bool guard, AssemblyPlaybackS
     return std::ranges::any_of(plan.tracks, has_live_dynamics)
            || std::ranges::any_of(plan.buses, has_live_dynamics);
 }
-} // namespace
 class AssemblyPlaybackSession::Impl {
     struct QueuedDynamics {
         AssemblyDynamicsEdit edit;
@@ -75,14 +78,20 @@ class AssemblyPlaybackSession::Impl {
         bool guard,
         std::uint64_t start_millis,
         Mode mode,
-        std::shared_ptr<const std::atomic_bool> preparing_sources
+        std::shared_ptr<const std::atomic_bool> preparing_sources,
+        int loudness_target,
+        float audition_gain
     ) :
         track_count_(plan.tracks.size()), bus_count_(plan.buses.size()),
         applied_mix_(assembly_mix_controls(plan)), device_(mode != Mode::Buffered),
-        short_blocks_(use_short_blocks(plan, guard, mode)), mixer_(std::move(plan), short_blocks_),
-        quantum_(mixer_.output_block_frames()), frames_(mixer_.frame_count()),
-        ring_(capacity_frames, 2), guard_(48000), meter_(48000, 2), use_guard_(guard),
-        standby_(mode == Mode::StandbyDevice), preparing_sources_(std::move(preparing_sources)),
+        short_blocks_(device_ && use_short_assembly_device_blocks(plan, guard)),
+        mixer_(std::move(plan), short_blocks_), quantum_(mixer_.output_block_frames()),
+        frames_(mixer_.frame_count()), ring_(capacity_frames, 2), guard_(48000), meter_(48000, 2),
+        program_meter_(
+            valid_loudness_target(loudness_target) ? loudness_target : kAssemblyLoudnessOff
+        ),
+        audition_gain_(audition_gain), use_guard_(guard), standby_(mode == Mode::StandbyDevice),
+        preparing_sources_(std::move(preparing_sources)),
         normal_device_queue_(preferred_device_queue(quantum_, kNominalDeviceBlock)),
         device_queue_limit_(normal_device_queue_) {
         if (mixer_.has_dynamics())
@@ -174,8 +183,13 @@ class AssemblyPlaybackSession::Impl {
             observe_device_reserve(ring_.available(), device_block);
         std::uint64_t last = kNoSourceFrame;
         const auto count = ring_.read(output, budget, &last);
-        if (last != kNoSourceFrame)
+        const bool first_read =
+            first_played_frame_.load(std::memory_order_relaxed) == kNoSourceFrame;
+        if (last != kNoSourceFrame) {
+            if (first_read)
+                first_played_frame_.store(last + 1 - count, std::memory_order_relaxed);
             position_.store(last + 1);
+        }
         if (gate_.fetch_sub(1) & kClosed) {
             std::fill_n(output, count * 2, 0.0F);
             return 0;
@@ -183,12 +197,61 @@ class AssemblyPlaybackSession::Impl {
         if (count != 0) {
             if (first_frame)
                 standby_.store(false, std::memory_order_relaxed);
+            apply_audition_gain(output, count, first_read);
             if (auto* trace = active_fader_trace_.load(std::memory_order_acquire))
                 trace->device_read(output, count, last);
             if (auto* trace = active_dynamics_trace_.load(std::memory_order_acquire))
                 trace->read(last + 1 - count, last);
         }
         return count;
+    }
+    void apply_audition_gain(float* audio, std::size_t frames, bool first_read) {
+        const float target = audition_gain_.load(std::memory_order_relaxed);
+        if (first_read) {
+            current_audition_gain_ = goal_audition_gain_ = target;
+            audition_ramp_frames_ = 0;
+        } else if (target != goal_audition_gain_) {
+            goal_audition_gain_ = target;
+            audition_ramp_frames_ = 480;
+            audition_gain_step_ =
+                (target - current_audition_gain_) / static_cast<float>(audition_ramp_frames_);
+        }
+        if (target == 1.0F && audition_ramp_frames_ == 0)
+            return;
+        for (std::size_t frame = 0; frame < frames; ++frame) {
+            if (audition_ramp_frames_)
+                current_audition_gain_ =
+                    --audition_ramp_frames_ ? current_audition_gain_ + audition_gain_step_ : target;
+            audio[frame * 2] *= current_audition_gain_;
+            audio[frame * 2 + 1] *= current_audition_gain_;
+        }
+    }
+    bool valid_loudness_target(int target) const {
+        return target >= kAssemblyLoudnessOff && target < static_cast<int>(bus_count_);
+    }
+    void monitor_loudness(int target, bool reset) {
+        program_meter_.request(
+            valid_loudness_target(target) ? target : kAssemblyLoudnessOff,
+            reset
+        );
+    }
+    void set_audition_gain(float amplitude) {
+        audition_gain_.store(
+            std::isfinite(amplitude) ? std::clamp(amplitude, 0.0F, 1.0F) : 1.0F,
+            std::memory_order_relaxed
+        );
+    }
+    std::optional<AssemblyLoudnessSnapshot> program_loudness() const {
+        if (gate_.load(std::memory_order_relaxed) & kClosed)
+            return std::nullopt;
+        return program_meter_.snapshot(requested_.load(std::memory_order_relaxed));
+    }
+    void configure_program_meter(std::uint64_t epoch) {
+        program_target_ = program_meter_.configure(epoch);
+        mixer_.set_monitor_bus(
+            program_target_ < 0 ? std::nullopt
+                                : std::optional{static_cast<std::size_t>(program_target_)}
+        );
     }
     void stop() {
         {
@@ -366,6 +429,8 @@ class AssemblyPlaybackSession::Impl {
         if (stopped_.load())
             return true;
         ring_.reset();
+        first_played_frame_.store(kNoSourceFrame, std::memory_order_relaxed);
+        configure_program_meter(generation);
         if (dynamics_history_) {
             std::lock_guard history_lock(dynamics_history_->mutex);
             dynamics_history_->count = 0;
@@ -406,8 +471,24 @@ class AssemblyPlaybackSession::Impl {
                 const auto generation = requested_.load();
                 if (reposition())
                     continue;
+                if (program_meter_.changed())
+                    configure_program_meter(generation);
+                if (program_target_ != kAssemblyLoudnessOff) {
+                    const auto played = position_.load(std::memory_order_acquire);
+                    program_meter_.consume(
+                        first_played_frame_.load(std::memory_order_relaxed),
+                        played,
+                        frames_,
+                        !device_ || ended_.load() || paused_.load()
+                            || ring_.available() >= kProgramMeterReserve
+                    );
+                }
                 if (paused_.load() || ended_.load()) {
                     std::unique_lock lock(control_);
+                    if (ended_.load() && program_meter_.awaiting_read()) {
+                        wake_.wait_for(lock, std::chrono::milliseconds(5));
+                        continue;
+                    }
                     wake_.wait(lock, [this] {
                         return stopped_.load() || has_seek_ || pending_mix_.has_value()
                                || (!paused_.load() && !ended_.load());
@@ -470,6 +551,12 @@ class AssemblyPlaybackSession::Impl {
                     continue;
                 }
                 const auto count = block.size() / 2;
+                if (program_target_ != kAssemblyLoudnessOff) {
+                    const auto tap = program_target_ == kAssemblyLoudnessMaster
+                                         ? block
+                                         : mixer_.monitored_bus_samples();
+                    program_meter_.append(first + count - tap.size() / 2, tap);
+                }
                 std::copy(block.begin(), block.end(), output.begin());
                 if (use_guard_)
                     guard_.process_interleaved(output.data(), count, 2);
@@ -512,6 +599,12 @@ class AssemblyPlaybackSession::Impl {
     PlaybackFrameRing ring_;
     OutputGuard guard_;
     LoudnessMeter meter_;
+    AssemblyLoudnessMonitor program_meter_;
+    int program_target_ = kAssemblyLoudnessOff;
+    std::atomic<std::uint64_t> first_played_frame_{kNoSourceFrame};
+    std::atomic<float> audition_gain_;
+    float current_audition_gain_ = 1.0F, goal_audition_gain_ = 1.0F, audition_gain_step_ = 0.0F;
+    unsigned audition_ramp_frames_ = 0;
     bool use_guard_;
     std::atomic<bool> standby_;
     const std::shared_ptr<const std::atomic_bool> preparing_sources_;
@@ -547,13 +640,31 @@ AssemblyPlaybackSession::AssemblyPlaybackSession(
     bool guard,
     std::uint64_t start_millis,
     Mode mode,
-    std::shared_ptr<const std::atomic_bool> preparing_sources
+    std::shared_ptr<const std::atomic_bool> preparing_sources,
+    int loudness_target,
+    float audition_gain
 ) :
     impl_(
-        std::make_unique<
-            Impl>(std::move(plan), guard, start_millis, mode, std::move(preparing_sources))
+        std::make_unique<Impl>(
+            std::move(plan),
+            guard,
+            start_millis,
+            mode,
+            std::move(preparing_sources),
+            loudness_target,
+            std::isfinite(audition_gain) ? std::clamp(audition_gain, 0.0F, 1.0F) : 1.0F
+        )
     ) {}
 AssemblyPlaybackSession::~AssemblyPlaybackSession() = default;
+void AssemblyPlaybackSession::monitor_loudness(int target, bool reset) {
+    impl_->monitor_loudness(target, reset);
+}
+std::optional<AssemblyLoudnessSnapshot> AssemblyPlaybackSession::program_loudness() const {
+    return impl_->program_loudness();
+}
+void AssemblyPlaybackSession::set_audition_gain(float amplitude) {
+    impl_->set_audition_gain(amplitude);
+}
 std::size_t AssemblyPlaybackSession::read(float* output, std::size_t budget) {
     return impl_->read(output, budget);
 }

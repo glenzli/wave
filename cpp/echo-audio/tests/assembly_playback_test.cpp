@@ -2,6 +2,7 @@
 #include "echo/audio/assembly_playback.hpp"
 #include "echo/audio/audio_export.hpp"
 #include "echo/audio/offline_assembly_wav_renderer.hpp"
+#include "echo/audio/offline_loudness_analyzer.hpp"
 #include "echo/audio/offline_wav_renderer.hpp"
 #include "echo/audio/prepared_pcm_source.hpp"
 #include <algorithm>
@@ -379,6 +380,43 @@ void live_dynamics_meter_follows_device(const AssemblyClipSource& clip) {
         return wider_handoff.read_aligned(audio.data(), quantum, handoff, 4200) == quantum;
     });
     assert(wider_handoff.position_frames() == handoff + quantum);
+}
+
+void program_loudness_uses_the_played_bus(const AssemblyClipSource& clip) {
+    AssemblyMixPlan plan;
+    plan.limiter_enabled = false;
+    plan.tracks = {
+        AssemblyTrackMix{.clips = {clip}, .output_bus_index = 0},
+        AssemblyTrackMix{.clips = {clip}}
+    };
+    plan.buses = {AssemblyBusMix{.gain_centibels = -600}};
+    auto bus_plan = plan;
+    bus_plan.render_bus_index = 0;
+    AssemblyMixer bus(bus_plan);
+    OfflineLoudnessAnalyzer analyzer(48'000, 2);
+    for (auto frames = bus.next(); !frames.empty(); frames = bus.next())
+        analyzer.process_interleaved(frames.data(), frames.size() / 2, 2);
+    const auto expected = analyzer.result();
+    AssemblyPlaybackSession
+        device(plan, false, 0, AssemblyPlaybackSession::Mode::Device, {}, 0, 0.5F);
+    AssemblyMixer full(plan, true);
+    std::array<float, AssemblyMixer::device_block_frames * 2> output{};
+    assert(!device.program_loudness());
+    for (auto reference = full.next(); !reference.empty(); reference = full.next()) {
+        const auto count = reference.size() / 2;
+        until([&] { return device.read(output.data(), count) == count; });
+        for (std::size_t i = 0; i < reference.size(); ++i)
+            assert(output[i] == reference[i] * 0.5F);
+    }
+    until([&] {
+        return device.program_loudness().value_or(AssemblyLoudnessSnapshot{}).measured_frames
+               == 48'000;
+    });
+    const auto measured = *device.program_loudness();
+    assert(std::abs(measured.integrated_lufs - expected.integrated_lufs) < 0.001F);
+    assert(std::abs(measured.true_peak_dbtp - expected.true_peak_dbtp) < 0.001F);
+    device.monitor_loudness(kAssemblyLoudnessMaster);
+    assert(!device.program_loudness());
 }
 
 void short_device_blocks(const AssemblyClipSource& clip, const std::filesystem::path& root) {
@@ -1021,6 +1059,7 @@ int main() {
     dialogue_and_scene_inserts(clip, root);
     same_frame_sidechain(clip);
     live_dynamics_meter_follows_device(clip);
+    program_loudness_uses_the_played_bus(clip);
     short_device_blocks(clip, root);
     live_device_faders(clip);
     bus_routing(clip);

@@ -13,6 +13,7 @@
 #include <QVariantList>
 #include <QVariantMap>
 
+#include <array>
 #include <atomic>
 #include <memory>
 #include <optional>
@@ -40,6 +41,7 @@ class PlaybackController : public QObject {
     Q_PROPERTY(qreal gainReductionDb READ gainReductionDb NOTIFY meterChanged)
     Q_PROPERTY(qreal limiterReductionDb READ limiterReductionDb NOTIFY meterChanged)
     Q_PROPERTY(QVariantList assemblyTrackPeaks READ assemblyTrackPeaks NOTIFY meterChanged)
+    Q_PROPERTY(QVariantMap assemblyLoudness READ assemblyLoudness NOTIFY meterChanged)
 
   public:
     explicit PlaybackController(QObject* parent = nullptr);
@@ -53,8 +55,14 @@ class PlaybackController : public QObject {
     );
     bool switchAssembly(
         const echo::audio::AssemblyMixPlan& plan,
-        std::shared_ptr<const std::atomic_bool> preparingSources
+        std::shared_ptr<const std::atomic_bool> preparingSources,
+        bool alternate
     );
+    void setAssemblyAuditionGains(float first, float alternate);
+    Q_INVOKABLE void monitorAssemblyLoudness(int target, bool reset = false);
+    QVariantMap assemblyLoudness() const {
+        return assembly_loudness_;
+    }
     Q_INVOKABLE void cancelAssemblySwitch();
     bool updateAssemblyMix(const echo::audio::AssemblyMixControls& controls);
     bool updateAssemblyDynamics(const echo::audio::AssemblyDynamicsEdit& edit);
@@ -251,4 +259,8 @@ class PlaybackController : public QObject {
     qreal limiter_reduction_db_ = 0.0;
     bool ended_ = false;
     QVariantList assembly_track_peaks_;
+    QVariantMap assembly_loudness_;
+    int assembly_loudness_target_ = -2;
+    bool assembly_playing_alternate_ = false;
+    std::array<float, 2> assembly_audition_gains_{1.0F, 1.0F};
 };

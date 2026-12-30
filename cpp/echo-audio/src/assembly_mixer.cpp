@@ -557,6 +557,7 @@ class AssemblyMixer::Impl {
     }
     template <bool CollectTrackPeaks>
     std::span<const float> next(const OfflineRenderCallbacks& callbacks) {
+        bus_monitor_frames_ = 0;
         if (cancelled(callbacks))
             throw OfflineRenderCancelled();
         if (cursor_ == end_ && device_carry_frames_ == 0)
@@ -581,7 +582,10 @@ class AssemblyMixer::Impl {
         const auto frames = static_cast<std::size_t>(
             std::min<std::uint64_t>(AssemblyMixer::block_frames, end_ - cursor_)
         );
-        mix_block<CollectTrackPeaks>(frames, callbacks);
+        auto tap = monitor_bus_ ? std::span(bus_monitor_samples_).first(frames * kChannels)
+                                : std::span<float>{};
+        mix_block<CollectTrackPeaks>(frames, callbacks, false, tap);
+        bus_monitor_frames_ = tap.size() / kChannels;
         limiter_.process_interleaved(mix_.data(), frames, kChannels);
         return mix_;
     }
@@ -600,9 +604,16 @@ class AssemblyMixer::Impl {
             std::copy_n(device_previous_.data(), kChannels, device_samples_.data());
         std::copy_n(device_carry_.data(), device_carry_frames_ * kChannels, samples);
 
+        const auto skipped_tap = bus_monitor_carry_valid_ ? 0 : device_carry_frames_;
+        const auto monitor_prefix = device_carry_frames_ * kChannels;
+        if (monitor_bus_ && bus_monitor_carry_valid_)
+            std::copy_n(bus_monitor_carry_.data(), monitor_prefix, bus_monitor_samples_.data());
         const auto new_frames = frames + lookahead - device_carry_frames_;
         if (new_frames != 0) {
-            mix_block<CollectTrackPeaks>(new_frames, callbacks, prefix != 0);
+            auto tap = monitor_bus_ ? std::span(bus_monitor_samples_)
+                                          .subspan(monitor_prefix, new_frames * kChannels)
+                                    : std::span<float>{};
+            mix_block<CollectTrackPeaks>(new_frames, callbacks, prefix != 0, tap);
             std::copy_n(
                 mix_.data(),
                 new_frames * kChannels,
@@ -613,6 +624,15 @@ class AssemblyMixer::Impl {
         // frames inside each canonical block. The limiter uses that context
         // even when the produced playback block is shorter.
         std::copy_n(samples + frames * kChannels, lookahead * kChannels, device_carry_.data());
+        if (monitor_bus_)
+            std::copy_n(
+                bus_monitor_samples_.data() + frames * kChannels,
+                lookahead * kChannels,
+                bus_monitor_carry_.data()
+            );
+        bus_monitor_carry_valid_ = monitor_bus_.has_value();
+        bus_monitor_skip_ = std::min(frames, skipped_tap);
+        bus_monitor_frames_ = monitor_bus_ ? frames - bus_monitor_skip_ : 0;
         device_carry_frames_ = lookahead;
         limiter_.process_interleaved_range(
             device_samples_.data(),
@@ -661,7 +681,8 @@ class AssemblyMixer::Impl {
     void mix_block(
         std::size_t frames,
         const OfflineRenderCallbacks& callbacks,
-        bool continue_volume_ramps = false
+        bool continue_volume_ramps = false,
+        std::span<float> bus_tap = {}
     ) {
         mix_.assign(frames * kChannels, 0.0F);
         for (auto& inputs : bus_mix_)
@@ -747,13 +768,23 @@ class AssemblyMixer::Impl {
             auto& volume = bus_volume_[bus];
             if (!continue_volume_ramps)
                 volume.emplace(plan_.buses[bus].volume_automation, cursor_);
-            for (std::size_t frame = 0; frame < frames; ++frame) {
-                const float automated = volume->next();
-                // Combine the control coefficients before multiplying samples
-                // to preserve the neutral lane's mix rounding.
-                mix_[frame * 2] += inputs[frame * 2] * (bus_left_[bus].next() * automated);
-                mix_[frame * 2 + 1] += inputs[frame * 2 + 1] * (bus_right_[bus].next() * automated);
-            }
+            const auto sum_bus = [&]<bool Capture> {
+                for (std::size_t frame = 0; frame < frames; ++frame) {
+                    const float automated = volume->next();
+                    const float left = bus_left_[bus].next() * automated;
+                    const float right = bus_right_[bus].next() * automated;
+                    mix_[frame * 2] += inputs[frame * 2] * left;
+                    mix_[frame * 2 + 1] += inputs[frame * 2 + 1] * right;
+                    if constexpr (Capture) {
+                        bus_tap[frame * 2] = inputs[frame * 2] * left;
+                        bus_tap[frame * 2 + 1] = inputs[frame * 2 + 1] * right;
+                    }
+                }
+            };
+            if (!bus_tap.empty() && monitor_bus_ == bus)
+                sum_bus.template operator()<true>();
+            else
+                sum_bus.template operator()<false>();
         }
         for (std::size_t frame = 0; frame < frames; ++frame) {
             const float gain = master_.next();
@@ -766,6 +797,9 @@ class AssemblyMixer::Impl {
         const auto bounded = std::min(millis, (end_ - start_) / 48);
         cursor_ = start_ + bounded * 48;
         device_carry_frames_ = 0;
+        bus_monitor_carry_valid_ = false;
+        bus_monitor_frames_ = 0;
+        bus_monitor_skip_ = 0;
         device_offset_ = 0;
         for (auto& state : states_) {
             state.session.reset();
@@ -800,6 +834,11 @@ class AssemblyMixer::Impl {
     std::uint64_t start_ = 0, end_ = 0, cursor_ = 0;
     std::vector<float> mix_, scratch_, track_mix_;
     std::vector<std::vector<float>> bus_mix_;
+    std::optional<std::size_t> monitor_bus_;
+    std::array<float, (AssemblyMixer::block_frames + 2) * kChannels> bus_monitor_samples_{};
+    std::array<float, 2 * kChannels> bus_monitor_carry_{};
+    std::size_t bus_monitor_frames_ = 0, bus_monitor_skip_ = 0;
+    bool bus_monitor_carry_valid_ = false;
     std::vector<AssemblyInsertChain> track_inserts_, bus_inserts_;
     std::array<std::optional<SidechainKey>, kMaximumAssemblyTracks> sidechain_keys_;
     std::array<std::span<const float>, kMaximumAssemblyTracks> key_power_;
@@ -844,6 +883,18 @@ bool AssemblyMixer::has_dynamics() const {
 }
 AssemblyDynamicsMeters AssemblyMixer::dynamics_meters() const {
     return impl_->dynamics_meters();
+}
+void AssemblyMixer::set_monitor_bus(std::optional<std::size_t> bus) {
+    if (impl_->monitor_bus_ != bus) {
+        impl_->bus_monitor_carry_valid_ = false;
+        impl_->bus_monitor_frames_ = 0;
+        impl_->bus_monitor_skip_ = 0;
+        impl_->monitor_bus_ = bus;
+    }
+}
+std::span<const float> AssemblyMixer::monitored_bus_samples() const {
+    return std::span(impl_->bus_monitor_samples_)
+        .subspan(impl_->bus_monitor_skip_ * kChannels, impl_->bus_monitor_frames_ * kChannels);
 }
 AssemblyTrackPeaks AssemblyMixer::track_peaks() const {
     return impl_->peaks_;

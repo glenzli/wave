@@ -123,6 +123,7 @@ const ENGINE_ADDITIONAL_INPUTS: &[&str] = &[
     "include/echo/audio/assembly_playback.hpp",
     "include/echo/audio/playback_stream.hpp",
     "src/playback_frame_ring.hpp",
+    "src/assembly_loudness_monitor.hpp",
     "src/prepared_pcm_reader.hpp",
     "include/echo/audio/prepared_pcm_source.hpp",
     "include/echo/audio/offline_assembly_wav_renderer.hpp",

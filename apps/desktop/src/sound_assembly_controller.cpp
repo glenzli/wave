@@ -1,4 +1,5 @@
 #include "sound_assembly_controller.hpp"
+#include "assembly_audition_loudness.hpp"
 #include "assembly_impact_activity.hpp"
 #include "assembly_mix_projection.hpp"
 #include "assembly_render_space.hpp"
@@ -650,7 +651,15 @@ SoundAssemblyController::SoundAssemblyController(
     QObject* parent
 ) :
     QObject(parent), backend_(backend), player_(player),
-    preview_directory_(QDir::temp().filePath(QStringLiteral("echo-assembly-XXXXXX"))) {
+    preview_directory_(QDir::temp().filePath(QStringLiteral("echo-assembly-XXXXXX"))),
+    audition_loudness_(std::make_unique<AssemblyAuditionLoudness>([this] {
+        const auto& match = audition_loudness_->match();
+        player_.setAssemblyAuditionGains(
+            match ? match->first_gain : 1.0F,
+            match ? match->alternate_gain : 1.0F
+        );
+        emit auditionLoudnessChanged();
+    })) {
     preview_directory_.setAutoRemove(true);
 }
 
@@ -1494,15 +1503,45 @@ bool SoundAssemblyController::playPreview(qint64 startMillis) {
 }
 bool SoundAssemblyController::switchHandoffPreview(bool alternate) {
     const auto& plan = alternate ? alternate_preview_plan_ : preview_plan_;
-    return plan && player_.switchAssembly(*plan, preview_preparation_);
+    return plan && player_.switchAssembly(*plan, preview_preparation_, alternate);
 }
 void SoundAssemblyController::closeHandoffPreview() {
+    clearAuditionLoudness();
     player_.stop();
     if (running_)
         cancel();
     preview_plan_.reset();
     alternate_preview_plan_.reset();
     preview_revision_.clear();
+}
+
+bool SoundAssemblyController::canMatchAuditionLoudness() const {
+    return preview_plan_ && alternate_preview_plan_ && !running_ && !preview_preparation_;
+}
+
+void SoundAssemblyController::matchAuditionLoudness() {
+    if (canMatchAuditionLoudness() && player_.isActive())
+        audition_loudness_->measure(*preview_plan_, *alternate_preview_plan_, player_.position());
+}
+
+void SoundAssemblyController::clearAuditionLoudness() {
+    audition_loudness_->clear();
+}
+
+QVariantMap SoundAssemblyController::auditionLoudness() const {
+    const auto& match = audition_loudness_->match();
+    if (!match)
+        return audition_loudness_->measuring() ? QVariantMap{{QStringLiteral("measuring"), true}}
+                                               : QVariantMap{};
+    return {
+        {QStringLiteral("available"), match->available},
+        {QStringLiteral("firstLufs"), match->first_lufs},
+        {QStringLiteral("alternateLufs"), match->alternate_lufs},
+        {QStringLiteral("firstTrimDb"), 20.0F * std::log10(match->first_gain)},
+        {QStringLiteral("alternateTrimDb"), 20.0F * std::log10(match->alternate_gain)},
+        {QStringLiteral("startMillis"), match->start_millis},
+        {QStringLiteral("endMillis"), match->end_millis}
+    };
 }
 
 bool SoundAssemblyController::previewFaderGain(const QString& stripId, bool bus, int centibels) {
@@ -1584,6 +1623,8 @@ bool SoundAssemblyController::editPreviewDynamics(
                     {{bus, strip, static_cast<std::size_t>(slot)}, value}
                 ))
                 return false;
+            if (alternate_preview_plan_ && (updatePlayback || commit))
+                clearAuditionLoudness();
             if (commit) {
                 insert.settings = value;
                 if (!alternate) {
@@ -1740,6 +1781,7 @@ QString SoundAssemblyController::errorText() const {
 }
 
 void SoundAssemblyController::stopWorker() {
+    clearAuditionLoudness();
     generation_.fetch_add(1);
     if (worker_.joinable()) {
         worker_.request_stop();

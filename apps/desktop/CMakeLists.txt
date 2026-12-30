@@ -201,6 +201,8 @@ qt_add_executable(
     src/assembly_impact_activity.hpp
     src/assembly_impact_cache.cpp
     src/assembly_impact_cache.hpp
+    src/assembly_audition_loudness.cpp
+    src/assembly_audition_loudness.hpp
     src/sound_assembly_controller.cpp
     src/assembly_stem_export.cpp
     src/sound_assembly_controller.hpp
@@ -298,6 +300,8 @@ qt_add_qml_module(
         qml/AssemblyMixerSmoke.qml
         qml/AssemblyDynamicsSmoke.qml
         qml/AssemblyLiveDynamicsSmoke.qml
+        qml/AssemblyLoudnessPanel.qml
+        qml/AssemblyLoudnessSmoke.qml
         qml/IndependentInterviewSmoke.qml
         qml/IndependentDialogueSmoke.qml
         qml/IndependentImpactReuseSmoke.qml

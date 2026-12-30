@@ -130,6 +130,23 @@ Rectangle {
         && (!!insertAudition.switchingRole || !insertAudition.playingRole)
     readonly property var mixMeterPlayer: insertAuditionActive ? materialPlayer : playbackOwned ? player : null
     readonly property var trackMeterPeaks: mixMeterPlayer?.playing ? mixMeterPlayer.assemblyTrackPeaks : []
+    readonly property int mixLoudnessTarget: mixInspector.loudnessTarget
+    readonly property var insertLoudnessMatch: waveProposalMix.auditionLoudness
+    readonly property bool canMatchInsertLoudness: insertAuditionActive && !insertAuditionSwitching
+        && waveProposalMix.canMatchAuditionLoudness
+    readonly property bool insertAuditionFirstIsA: insertAudition.firstRole === "original"
+    onMixLoudnessTargetChanged: syncMixLoudness()
+    onInsertAuditionActiveChanged: syncMixLoudness()
+    function syncMixLoudness(reset = false): void {
+        player.monitorAssemblyLoudness(insertAuditionActive ? -2 : mixLoudnessTarget, reset && !insertAuditionActive);
+        materialPlayer.monitorAssemblyLoudness(insertAuditionActive ? mixLoudnessTarget : -2, reset && insertAuditionActive);
+    }
+    function toggleInsertLoudnessMatch(): void {
+        const match = insertLoudnessMatch;
+        waveProposalMix.clearAuditionLoudness();
+        if (!match.measuring && !match.available && canMatchInsertLoudness)
+            waveProposalMix.matchAuditionLoudness();
+    }
     WaveHandoffMixAudition {
         id: insertAudition
         renderer: waveProposalMix

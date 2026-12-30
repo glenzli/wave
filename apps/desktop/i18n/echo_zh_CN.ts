@@ -11102,6 +11102,26 @@ Role: %6</source>
     <context>
         <name>AssemblyMixInspector</name>
         <message>
+            <source>Loudness</source>
+            <translation>响度</translation>
+        </message>
+        <message>
+            <source>Match loudness</source>
+            <translation>匹配响度</translation>
+        </message>
+        <message>
+            <source>Measuring the same interval…</source>
+            <translation>正在测量相同区间…</translation>
+        </message>
+        <message>
+            <source>This interval could not be matched.</source>
+            <translation>无法匹配该区间的响度。</translation>
+        </message>
+        <message>
+            <source>Audition trim · A %1 dB · B %2 dB</source>
+            <translation>试听补偿 · A %1 dB · B %2 dB</translation>
+        </message>
+        <message>
             <source>Gain change</source>
             <translation>增益变化</translation>
         </message>
@@ -11926,6 +11946,33 @@ Role: %6</source>
         <message>
             <source>Edit %1</source>
             <translation>编辑%1</translation>
+        </message>
+    </context>
+    <context>
+        <name>AssemblyLoudnessPanel</name>
+        <message>
+            <source>Master output</source>
+            <translation>主输出</translation>
+        </message>
+        <message>
+            <source>Loudness measurement output</source>
+            <translation>响度监听输出</translation>
+        </message>
+        <message>
+            <source>Reset loudness and peak</source>
+            <translation>重置响度和峰值</translation>
+        </message>
+        <message>
+            <source>Short-term</source>
+            <translation>短时</translation>
+        </message>
+        <message>
+            <source>Integrated</source>
+            <translation>综合</translation>
+        </message>
+        <message>
+            <source>True peak</source>
+            <translation>真峰值</translation>
         </message>
     </context>
 </TS>

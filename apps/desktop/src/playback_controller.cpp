@@ -43,8 +43,23 @@ class PlaybackController::AssemblyTransition final : public echo::audio::Playbac
 
     AssemblyTransition(
         std::shared_ptr<echo::audio::AssemblyPlaybackSession> current,
-        std::shared_ptr<echo::audio::AssemblyPlaybackSession> target
-    ) : current_(std::move(current)), target_(std::move(target)) {}
+        std::shared_ptr<echo::audio::AssemblyPlaybackSession> target,
+        bool targetAlternate
+    ) :
+        current_(std::move(current)), target_(std::move(target)),
+        target_alternate_(targetAlternate) {}
+
+    void setAuditionGains(const std::array<float, 2>& gains) {
+        current_->set_audition_gain(gains[!target_alternate_]);
+        target_->set_audition_gain(gains[target_alternate_]);
+    }
+    void monitorLoudness(int target, bool reset) {
+        current_->monitor_loudness(target, reset);
+        target_->monitor_loudness(target, reset);
+    }
+    bool targetAlternate() const {
+        return target_alternate_;
+    }
 
     std::size_t read(float* output, std::size_t frames) override {
         if (seek_pending_.load(std::memory_order_acquire))
@@ -167,6 +182,7 @@ class PlaybackController::AssemblyTransition final : public echo::audio::Playbac
 
     const std::shared_ptr<echo::audio::AssemblyPlaybackSession> current_;
     const std::shared_ptr<echo::audio::AssemblyPlaybackSession> target_;
+    const bool target_alternate_;
     std::atomic<State> state_{State::Waiting};
     std::atomic_bool seek_pending_{false};
     // The callback publishes the handoff timing before changing the state to Switched.
@@ -698,13 +714,16 @@ bool PlaybackController::playAssembly(
     std::shared_ptr<const std::atomic_bool> preparingSources
 ) {
     try {
+        assembly_playing_alternate_ = false;
         return startStream(
             std::make_shared<echo::audio::AssemblyPlaybackSession>(
                 plan,
                 true,
                 static_cast<std::uint64_t>(std::max<qint64>(0, startMillis)),
                 echo::audio::AssemblyPlaybackSession::Mode::Device,
-                std::move(preparingSources)
+                std::move(preparingSources),
+                assembly_loudness_target_,
+                assembly_audition_gains_[0]
             ),
             0
         );
@@ -718,11 +737,12 @@ bool PlaybackController::playAssembly(
 
 bool PlaybackController::switchAssembly(
     const echo::audio::AssemblyMixPlan& plan,
-    std::shared_ptr<const std::atomic_bool> preparingSources
+    std::shared_ptr<const std::atomic_bool> preparingSources,
+    bool alternate
 ) {
     const auto current =
         std::dynamic_pointer_cast<echo::audio::AssemblyPlaybackSession>(current_session_);
-    if (!current || !isPlaying())
+    if (!current || !isPlaying() || alternate == assembly_playing_alternate_)
         return false;
     try {
         const auto start = current->handoff_start_millis();
@@ -731,11 +751,14 @@ bool PlaybackController::switchAssembly(
             true,
             start,
             echo::audio::AssemblyPlaybackSession::Mode::StandbyDevice,
-            std::move(preparingSources)
+            std::move(preparingSources),
+            assembly_loudness_target_,
+            assembly_audition_gains_[alternate]
         );
         if (start >= target->duration_millis())
             return false;
-        assembly_transition_ = std::make_shared<AssemblyTransition>(current, std::move(target));
+        assembly_transition_ =
+            std::make_shared<AssemblyTransition>(current, std::move(target), alternate);
         publishSession(assembly_transition_);
         assembly_switch_timer_.start();
         return true;
@@ -766,6 +789,8 @@ void PlaybackController::checkAssemblySwitch() {
     assembly_transition_.reset();
     const auto seek = std::exchange(deferred_switch_seek_, std::nullopt);
     const bool switched = state == State::Switched;
+    if (switched)
+        assembly_playing_alternate_ = transition->targetAlternate();
     if ((switched || seek) && ended_) {
         ended_ = false;
         position_timer_.start(kPositionUpdateMillis);
@@ -809,6 +834,30 @@ const echo::audio::AssemblyPlaybackSession* PlaybackController::meteredAssembly(
                : dynamic_cast<const echo::audio::AssemblyPlaybackSession*>(current_session_.get());
 }
 
+void PlaybackController::setAssemblyAuditionGains(float first, float alternate) {
+    assembly_audition_gains_ = {first, alternate};
+    if (assembly_transition_)
+        assembly_transition_->setAuditionGains(assembly_audition_gains_);
+    else if (
+        auto* stream = dynamic_cast<echo::audio::AssemblyPlaybackSession*>(current_session_.get())
+    )
+        stream->set_audition_gain(assembly_audition_gains_[assembly_playing_alternate_]);
+}
+
+void PlaybackController::monitorAssemblyLoudness(int target, bool reset) {
+    if (target == assembly_loudness_target_ && !reset)
+        return;
+    assembly_loudness_target_ = target;
+    if (assembly_transition_)
+        assembly_transition_->monitorLoudness(target, reset);
+    else if (
+        auto* stream = dynamic_cast<echo::audio::AssemblyPlaybackSession*>(current_session_.get())
+    )
+        stream->monitor_loudness(target, reset);
+    assembly_loudness_.clear();
+    emit meterChanged();
+}
+
 QVariant PlaybackController::assemblyDynamicsGainDb(bool bus, int strip, int slot) const {
     if (strip < 0 || slot < 0 || !isActive())
         return {};
@@ -826,6 +875,10 @@ bool PlaybackController::startStream(
     qint64 startMillis
 ) {
     assembly_track_peaks_.clear();
+    if (!assembly_loudness_.isEmpty()) {
+        assembly_loudness_.clear();
+        emit meterChanged();
+    }
     error_text_.clear();
     // Set the destination before the audio callback can borrow the new session.
     if (startMillis > 0)
@@ -1010,6 +1063,8 @@ void PlaybackController::togglePause() {
 
 void PlaybackController::stop() {
     assembly_track_peaks_.clear();
+    assembly_loudness_.clear();
+    assembly_audition_gains_ = {1.0F, 1.0F};
     position_timer_.stop();
     if (sink_ != nullptr) {
         sink_->suspend();
@@ -1034,6 +1089,10 @@ void PlaybackController::seek(qint64 millis) {
     if (!current_session_ || millis < 0)
         return;
     const auto target = static_cast<std::uint64_t>(millis);
+    if (!assembly_loudness_.isEmpty()) {
+        assembly_loudness_.clear();
+        emit meterChanged();
+    }
     if (const auto transition = assembly_transition_) {
         deferred_switch_seek_ = target;
         transition->cancelForSeek();
@@ -1211,6 +1270,7 @@ void PlaybackController::pumpPosition() {
     }
     if (session != nullptr) {
         QVariantList track_peaks;
+        QVariantMap program;
         const auto* assembly = meteredAssembly();
         if (assembly) {
             const auto peaks = assembly->track_peaks();
@@ -1221,6 +1281,18 @@ void PlaybackController::pumpPosition() {
                         {QStringLiteral("right"), peaks[i].right_dbfs}
                     }
                 );
+            if (assembly_loudness_target_ != echo::audio::kAssemblyLoudnessOff) {
+                if (const auto reading = assembly->program_loudness()) {
+                    program = {
+                        {QStringLiteral("measuredFrames"),
+                         static_cast<qulonglong>(reading->measured_frames)},
+                        {QStringLiteral("integratedLufs"), reading->integrated_lufs},
+                        {QStringLiteral("truePeakDbtp"), reading->true_peak_dbtp}
+                    };
+                    if (reading->short_term_lufs)
+                        program.insert(QStringLiteral("shortTermLufs"), *reading->short_term_lufs);
+                }
+            }
         }
         const auto snapshot = assembly ? assembly->meter_snapshot() : session->meter_snapshot();
         const bool changed =
@@ -1228,9 +1300,10 @@ void PlaybackController::pumpPosition() {
             || std::abs(output_peak_db_ - snapshot.output_peak_dbfs) > 0.05
             || std::abs(gain_reduction_db_ - snapshot.gain_reduction_decibels) > 0.05
             || std::abs(limiter_reduction_db_ - snapshot.limiter_reduction_decibels) > 0.05
-            || track_peaks != assembly_track_peaks_;
+            || track_peaks != assembly_track_peaks_ || program != assembly_loudness_;
         if (changed) {
             assembly_track_peaks_ = std::move(track_peaks);
+            assembly_loudness_ = std::move(program);
             momentary_lufs_ = snapshot.momentary_lufs;
             output_peak_db_ = snapshot.output_peak_dbfs;
             gain_reduction_db_ = snapshot.gain_reduction_decibels;
@@ -1242,6 +1315,13 @@ void PlaybackController::pumpPosition() {
         && session->buffered_frames() == 0 && !ended_) {
         ended_ = true;
         position_timer_.stop();
+        if (meteredAssembly() && assembly_loudness_target_ != echo::audio::kAssemblyLoudnessOff) {
+            // Allow the producer to finish measuring the last callback after the device drains.
+            QTimer::singleShot(20, this, [this, session] {
+                if (current_session_ == session && ended_)
+                    pumpPosition();
+            });
+        }
         // An entire short take can play before the first UI timer tick.
         emit positionChanged();
         emit stateChanged();
